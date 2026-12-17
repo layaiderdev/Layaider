@@ -14,16 +14,17 @@ All process control uses subprocess argv arrays with shell=False.
 
 import os
 import re
-import json
 import time
 import signal
 import socket
 import subprocess
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import config
+import core
 
-# Triage buckets (see SERVERS_PLAN.md):
+# Triage buckets:
 #   unreviewed  discovered, not yet triaged (default landing bucket)
 #   watch       live status only; Layaider never starts/stops/configures it
 #   managed     full lifecycle
@@ -104,44 +105,166 @@ def _alive(pid):
         return os.path.exists("/proc/%d" % pid)
 
 
-def _proc_uptime(pid):
+# Live status (pid/uptime/owner resolution) is a Linux /proc + `ss` capability;
+# off-Linux it degrades to a port-open probe (up, but no pid/uptime).
+
+def _is_local_bind(addr):
+    """True if a listener's bind address is reachable on this host (loopback or
+    wildcard). A LAN-only bind (e.g. 192.168.x) is NOT counted as locally 'up'."""
+    a = (addr or "").strip().strip("[]").lower()
+    if a in ("*", "0.0.0.0", "::", ""):
+        return True
+    if a == "::1" or a.startswith("127.") or a.startswith("::ffff:127."):
+        return True
+    return False
+
+
+def _ss_listen_rows():
+    """Parse `ss -ltnp` -> [{port, addr, pid, proc}]. Empty if ss missing/blocked."""
+    from core import sh
+    rows = []
+    out = sh(["ss", "-ltnp"], cwd="/")
+    if not out:
+        return rows
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[0].upper() != "LISTEN":
+            continue
+        addr, _, ps = parts[3].rpartition(":")
+        if not ps.isdigit():
+            continue
+        pid, proc = None, ""
+        m = re.search(r'\(\("([^"]+)",pid=(\d+)', line)
+        if m:
+            proc, pid = m.group(1), int(m.group(2))
+        rows.append({"port": int(ps), "addr": addr, "pid": pid, "proc": proc})
+    return rows
+
+
+def _hexaddr_is_local(hexaddr, v6):
+    h = (hexaddr or "").upper()
+    if not v6:
+        return h in ("00000000", "0100007F")            # 0.0.0.0 or 127.0.0.1
+    if h == "0" * 32:                                    # ::
+        return True
+    if h[:24] == "0" * 24 and h.endswith("01000000"):    # ::1
+        return True
+    return h.endswith("0100007F")                        # ::ffff:127.0.0.1
+
+
+def _procnet_rows():
+    """Fallback: /proc/net/tcp{,6} LISTEN sockets -> [{port, addr, v6, inode}]."""
+    from core import read_text
+    rows = []
+    for fn, v6 in (("/proc/net/tcp", False), ("/proc/net/tcp6", True)):
+        try:
+            lines = read_text(fn).splitlines()[1:]
+        except Exception:
+            continue
+        for ln in lines:
+            f = ln.split()
+            if len(f) < 10 or f[3] != "0A":              # 0A = TCP_LISTEN
+                continue
+            hexaddr, _, hexport = f[1].partition(":")
+            try:
+                rows.append({"port": int(hexport, 16), "addr": hexaddr,
+                             "v6": v6, "inode": int(f[9])})
+            except ValueError:
+                continue
+    return rows
+
+
+def _inode_pid_map(inodes):
+    """{socket_inode: pid} via /proc/*/fd. Bounded scan, only used when `ss` could
+    not supply owner pids (proot without -p)."""
+    want = {int(i) for i in inodes if i}
+    out = {}
+    if not want:
+        return out
     try:
-        from core import read_text
-        up = float(read_text("/proc/uptime").split()[0])
-        start = int(read_text("/proc/%d/stat" % pid).split()[21])
-        return int(up - start / os.sysconf("SC_CLK_TCK"))
+        pids = [e for e in os.listdir("/proc") if e.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        try:
+            fds = os.listdir("/proc/%s/fd" % pid)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                tgt = os.readlink("/proc/%s/fd/%s" % (pid, fd))
+            except OSError:
+                continue
+            if tgt.startswith("socket:[") and tgt[8:-1].isdigit():
+                ino = int(tgt[8:-1])
+                if ino in want and ino not in out:
+                    out[ino] = int(pid)
+        if len(out) >= len(want):
+            break
+    return out
+
+
+_DETAIL_CACHE = {"t": 0.0, "data": None}
+
+# Whether the kernel socket table was readable on the last scan. False on
+# Android/proot where BOTH `ss` and /proc/net/tcp{,6} are unavailable/denied —
+# there is then no listener table at all, and compute_status must fall back to a
+# loopback connect-probe to tell whether a watch/discovered server is up.
+_TABLE_READABLE = True
+
+
+def _listening_detail(ttl=1.5):
+    """{port: {"pid": int|None, "local": bool, "proc": str}} for TCP listeners.
+    Computed once per snapshot (and cached briefly so the three status entry points
+    in a poll cycle don't each re-scan). Primary source `ss -ltnp` (owner pid);
+    falls back to /proc/net/tcp{,6} with a bounded inode->pid scan under proot."""
+    global _TABLE_READABLE
+    now = time.time()
+    c = _DETAIL_CACHE
+    if c["data"] is not None and (now - c["t"]) < ttl:
+        return c["data"]
+    detail = {}
+    ss_rows = _ss_listen_rows()
+    pn_rows = _procnet_rows()
+    # If neither source produced a row, the kernel isn't exposing listeners on this
+    # host (no ss, /proc/net/tcp denied) — record that so compute_status can probe.
+    _TABLE_READABLE = bool(ss_rows or pn_rows)
+    for r in ss_rows:
+        d = detail.setdefault(r["port"], {"pid": None, "local": False, "proc": ""})
+        if r["pid"] and not d["pid"]:
+            d["pid"], d["proc"] = r["pid"], r["proc"]
+        if _is_local_bind(r["addr"]):
+            d["local"] = True
+    # procfs supplement: catches ss-missed/IPv6-only listeners; resolve pids by inode.
+    need = []
+    for r in pn_rows:
+        d = detail.setdefault(r["port"], {"pid": None, "local": False, "proc": ""})
+        if _hexaddr_is_local(r["addr"], r["v6"]):
+            d["local"] = True
+        if d["pid"] is None and r.get("inode"):
+            need.append((r["inode"], r["port"]))
+    if need:
+        imap = _inode_pid_map([i for i, _ in need])
+        for ino, port in need:
+            if ino in imap and detail.get(port, {}).get("pid") is None:
+                detail[port]["pid"] = imap[ino]
+    # The dashboard's own port: known-local, owned by us.
+    try:
+        dp = config.server_port()
+        d = detail.setdefault(dp, {"pid": None, "local": True, "proc": ""})
+        d["local"] = True
+        if d["pid"] is None:
+            d["pid"] = os.getpid()
     except Exception:
-        return None
+        pass
+    c["t"], c["data"] = now, detail
+    return detail
 
 
 def _listening_ports():
-    from core import sh, read_text
-    ports = set()
-    out = sh(["ss", "-ltn"], cwd="/")
-    if out:
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) >= 4 and parts[0].upper() == "LISTEN":
-                p = parts[3].rsplit(":", 1)[-1]
-                if p.isdigit():
-                    ports.add(int(p))
-    # Fall back to procfs whenever ss is missing, blocked (netlink under proot),
-    # or returns only a header — common in Termux/proot environments.
-    if not ports:
-        for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
-            try:
-                for line in read_text(fn).splitlines()[1:]:
-                    f = line.split()
-                    if len(f) >= 4 and f[3] == "0A":
-                        ports.add(int(f[1].split(":")[1], 16))
-            except Exception:
-                pass
-    # The dashboard's own port is known-listening; never miss it.
-    try:
-        ports.add(config.server_port())
-    except Exception:
-        pass
-    return ports
+    """All listening TCP ports (any bind) — used by port_check/port_suggest to
+    treat a port as taken regardless of interface."""
+    return set(_listening_detail())
 
 
 def _port_open(host, port):
@@ -165,26 +288,54 @@ def _http_ok(host, port, path):
         return False
 
 
-def compute_status(rec, listening=None):
-    """Live status for one record. Detection layers: managed pidfile -> port
-    listening -> process pattern. Health (optional) confirms it actually serves."""
-    if listening is None:
-        listening = _listening_ports()
+def compute_status(rec, detail=None):
+    """Live status for one record. Signals are ADDITIVE and cross-referenced so a
+    watch/discovered server (e.g. sshd) reports a real pid + uptime, not just
+    "a port is open": managed pidfile, process pattern, and the listening socket's
+    OWNER pid (from `detail`, a {port:{pid,local,proc}} map) all contribute. up =
+    any signal fired; pid = the best resolved owner. Health (optional) confirms it
+    actually serves. `detail` is threaded from the caller so a whole snapshot scans
+    listeners once."""
+    if detail is None:
+        detail = _listening_detail()
     sid = rec.get("id")
     match = rec.get("match") or {}
     by = match.get("by", "port")
     pid, up = None, False
 
+    # 1. managed pidfile
     mpid = _read_pid(sid)
     if mpid and _alive(mpid):
         pid, up = mpid, True
-    elif by == "pattern" and match.get("pattern"):
+
+    # 2. process pattern — confirms up and supplies a stable pid (exclude self+ppid)
+    if by == "pattern" and match.get("pattern"):
         from core import sh
         out = sh(["pgrep", "-f", str(match.get("pattern"))], cwd="/")
-        cand = [int(x) for x in (out or "").split() if x.isdigit() and int(x) != os.getpid()]
-        if cand:
-            pid, up = cand[0], True
-    elif rec.get("port") and rec["port"] in listening:
+        mine = {os.getpid(), os.getppid()}
+        cands = sorted(int(x) for x in (out or "").split()
+                       if x.isdigit() and int(x) not in mine)
+        if cands:
+            up = True
+            if pid is None:
+                pid = cands[0]
+
+    # 3. listening port — resolves the real owner pid for watch/discovered servers;
+    #    only a loopback/wildcard bind counts as locally up (so up and a loopback
+    #    health probe can't contradict).
+    port = rec.get("port")
+    d = detail.get(port) if port else None
+    if d and d.get("local"):
+        up = True
+        if pid is None:
+            pid = d.get("pid")
+
+    # 3b. connect-probe fallback — Android/proot has no readable socket table, so a
+    #     watch/discovered server (e.g. sshd on 8022) would read as down even though
+    #     discovery found it by connecting. Only when the table is unreadable, and no
+    #     other signal fired, confirm liveness by a bounded loopback connect. The
+    #     owner pid is unknowable without an inode->pid map, so this is up-without-pid.
+    if not up and port and not _TABLE_READABLE and _port_open(rec.get("host"), port):
         up = True
 
     health = "na"
@@ -196,14 +347,11 @@ def compute_status(rec, listening=None):
         elif htype == "port":
             health = "ok" if _port_open(rec.get("host"), hport) else "down"
 
-    return {"up": up, "pid": pid, "uptime": _proc_uptime(pid) if pid else None, "health": health}
+    return {"up": up, "pid": pid, "uptime": core.proc_uptime(pid) if pid else None, "health": health}
 
 
 def _load():
-    try:
-        data = json.loads(registry_path().read_text())
-    except Exception:
-        data = {}
+    data = core.read_json(registry_path(), {})
     if not isinstance(data, dict):
         data = {}
     servers = data.get("servers")
@@ -218,19 +366,7 @@ def _load():
 
 
 def _save(data):
-    p = registry_path()
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2))
-        os.replace(tmp, p)
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
-        return True
-    except Exception:
-        return False
+    return core.write_json_secure(registry_path(), data)
 
 
 def _gen_id(existing):
@@ -299,12 +435,12 @@ def snapshot():
     server, per-state counts, and manager settings."""
     data = _load()
     servers = [_norm(r) for r in data["servers"]]
-    listening = _listening_ports()
+    detail = _listening_detail()
     for r in servers:
         if r["state"] == "ignored":
             r["status"] = {"up": False, "pid": None, "uptime": None, "health": "na"}
         else:
-            r["status"] = compute_status(r, listening)
+            r["status"] = compute_status(r, detail)
     return {"servers": servers, "counts": counts(servers), "settings": data["settings"]}
 
 
@@ -468,10 +604,25 @@ def stop_server(sid):
     if not pid:
         stop = rec.get("stop") or {}
         if stop.get("by") == "pattern" and stop.get("pattern"):
-            from core import sh
-            sh(["pkill", "-f", str(stop.get("pattern"))], cwd="/")
+            # Resolve the pattern to concrete pids and kill them individually,
+            # NEVER our own (or parent) process — a loose pattern must not be able
+            # to take down the dashboard or sweep unrelated processes blindly.
+            from core import sh_full
+            ok, out = sh_full(["pgrep", "-f", str(stop.get("pattern"))], cwd="/")
+            mine = {os.getpid(), os.getppid()}
+            targets = [int(x) for x in (out or "").split()
+                       if x.isdigit() and int(x) not in mine]
+            if not targets:
+                return 200, {"ok": False, "output": "no other process matched the pattern"}
+            killed = []
+            for p in targets:
+                try:
+                    os.kill(p, signal.SIGTERM)
+                    killed.append(p)
+                except OSError:
+                    pass
             _clear_pid(sid)
-            return 200, {"ok": True, "output": "signalled by pattern"}
+            return 200, {"ok": True, "output": "signalled %s" % ", ".join(map(str, killed))}
         return 200, {"ok": False, "output": "not running"}
     try:
         os.kill(pid, signal.SIGTERM)
@@ -498,14 +649,14 @@ def pill_summary():
     """Cheap up/down for colour-allocated managed/watch servers — fed into
     build_status() for the header pills (no separate fetch needed)."""
     data = _load()
-    listening = _listening_ports()
+    detail = _listening_detail()
     out = []
     for r in data["servers"]:
         rec = _norm(r)
         if rec["state"] not in ("managed", "watch") or not rec["color"]:
             continue
         out.append({"name": rec["name"], "port": rec["port"], "color": rec["color"],
-                    "pillLabel": rec["pillLabel"], "up": compute_status(rec, listening)["up"]})
+                    "pillLabel": rec["pillLabel"], "up": compute_status(rec, detail)["up"]})
     return out
 
 
@@ -513,12 +664,12 @@ def boot():
     """Start managed servers flagged autostart that aren't already up. Called
     once when the Layaider dashboard starts. Never starts watch/ignored/self."""
     data = _load()
-    listening = _listening_ports()
+    detail = _listening_detail()
     started = []
     for r in data["servers"]:
         rec = _norm(r)
         if rec["state"] == "managed" and rec["autostart"] and not rec.get("self"):
-            if not compute_status(rec, listening)["up"]:
+            if not compute_status(rec, detail)["up"]:
                 _, res = start_server(rec["id"])
                 if res.get("ok"):
                     started.append(rec["id"])
@@ -549,42 +700,6 @@ def _proc_cmdline(pid):
         return []
 
 
-def _proc_cwd(pid):
-    try:
-        return os.readlink("/proc/%d/cwd" % pid)
-    except OSError:
-        return None
-
-
-def _ss_listeners():
-    """[{port, pid, proc}] for TCP listeners. Uses `ss -ltnp`; falls back to
-    port-only (via procfs) when ss is missing/blocked or returns no rows — common
-    under Termux/proot, where the dashboard's own port is still surfaced."""
-    from core import sh
-    res, seen = [], set()
-    out = sh(["ss", "-ltnp"], cwd="/")
-    if out:
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) < 4 or parts[0].upper() != "LISTEN":
-                continue
-            ps = parts[3].rsplit(":", 1)[-1]
-            if not ps.isdigit():
-                continue
-            port = int(ps)
-            if port in seen:
-                continue
-            seen.add(port)
-            pid, proc = None, ""
-            m = re.search(r'\(\("([^"]+)",pid=(\d+)', line)
-            if m:
-                proc, pid = m.group(1), int(m.group(2))
-            res.append({"port": port, "pid": pid, "proc": proc})
-    if not res:
-        res = [{"port": p, "pid": None, "proc": ""} for p in sorted(_listening_ports())]
-    return res
-
-
 def _guess_type(cmdline, proc):
     s = (" ".join(cmdline) + " " + (proc or "")).lower()
     if "sshd" in s:
@@ -602,10 +717,13 @@ def _guess_type(cmdline, proc):
 # common under Termux/proot). Union'd with ports parsed from process command
 # lines, the registry, and the dashboard port before probing.
 COMMON_PORTS = [
+    # daemons whose cmdline never names a port (must be probed by well-known value):
+    22, 53, 631, 5555, 5900,
+    # dev servers / databases / app runtimes:
     80, 443, 1234, 2222, 3000, 3001, 4000, 4200, 5000, 5050, 5173, 5432, 6006,
-    6379, 7070, 8000, 8008, 8050, 8080, 8081, 8088, 8443, 8501, 8888, 8022,
+    6379, 7070, 7095, 7096, 8000, 8008, 8050, 8080, 8081, 8088, 8443, 8501, 8888, 8022,
     9000, 9090, 11434, 3306, 27017, 5984,
-]
+]  # 7095/7096: Eddy dev ticket board (its port is only in eddy.config.json, never on argv)
 _PORT_PATTERNS = [
     re.compile(r'--?port[=\s]+(\d{2,5})', re.I),     # --port 8000 / --port=8000
     re.compile(r'\bhttp\.server\s+(\d{2,5})'),       # python -m http.server 8000
@@ -649,7 +767,14 @@ def _probe(port, timeout=0.25):
 
 
 def _probe_ports(cands):
-    return {p for p in cands if _valid_port(p) and _probe(p)}
+    # Probe candidates concurrently — serial probing costs up to 0.25s each and
+    # adds up to seconds across a full candidate set. Returns the same set shape.
+    ports = [p for p in cands if _valid_port(p)]
+    if not ports:
+        return set()
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        results = ex.map(_probe, ports)
+        return {p for p, ok in zip(ports, results) if ok}
 
 
 def _owner_for_port(procs, port):
@@ -659,6 +784,23 @@ def _owner_for_port(procs, port):
         if sp.search(p["cmd"]):
             return p
     return None
+
+
+def _whoami(port, timeout=0.35):
+    """Best-effort identity probe: GET http://127.0.0.1:port/whoami and return its
+    JSON dict, or None. Lets a cooperating tool (e.g. Eddy) name itself in
+    discovery instead of showing up as the bare interpreter (python3/node)."""
+    try:
+        import json as _json, urllib.request
+        req = urllib.request.Request("http://127.0.0.1:%d/whoami" % port,
+                                     headers={"User-Agent": "layaider-discover"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            if getattr(r, "status", 200) != 200:
+                return None
+            obj = _json.loads(r.read(4096).decode("utf-8", "replace"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
 
 
 def discover():
@@ -671,13 +813,14 @@ def discover():
         dash_port = 0
     now = _now()
     procs = _proc_list()
+    detail = _listening_detail()
 
     # Build candidate ports from every source, then CONFIRM by connecting — the
     # connect works with no ss and no /proc/net/tcp access.
     cand = set(COMMON_PORTS)
     for p in procs:
         cand |= _extract_ports(p["cmd"])
-    cand |= {L["port"] for L in _ss_listeners()}
+    cand |= set(detail)
     cand |= {_int(r.get("port")) for r in servers if _int(r.get("port"))}
     if dash_port:
         cand.add(dash_port)
@@ -692,18 +835,30 @@ def discover():
                     r["lastSeen"] = now
             continue
         is_self = bool(dash_port and port == dash_port)
-        owner = (next((p for p in procs if p["pid"] == os.getpid()), None) if is_self
-                 else _owner_for_port(procs, port))
+        if is_self:
+            owner = next((p for p in procs if p["pid"] == os.getpid()), None)
+        else:
+            # Prefer the listening socket's REAL owner pid over a cmdline-port regex.
+            opid = (detail.get(port) or {}).get("pid")
+            owner = next((p for p in procs if p["pid"] == opid), None) if opid else None
+            if owner is None and opid:
+                a = _proc_cmdline(opid)
+                if a:
+                    owner = {"pid": opid, "argv": a, "cmd": " ".join(a)}
+            if owner is None:
+                owner = _owner_for_port(procs, port)
         argv = owner["argv"] if owner else []
+        who = None if is_self else _whoami(port)
         name = ("Layaider dashboard" if is_self
-                else (argv[0].rsplit("/", 1)[-1] if argv else ("port %d" % port)))
+                else ((who or {}).get("name")
+                      or (argv[0].rsplit("/", 1)[-1] if argv else ("port %d" % port))))
         rec = _norm({
             "name": name,
             "state": "watch" if is_self else "unreviewed",
             "type": "generic" if is_self else _guess_type(argv, name),
             "host": "127.0.0.1",
             "port": port,
-            "directory": (_proc_cwd(owner["pid"]) or "") if owner else "",
+            "directory": (core.proc_cwd(owner["pid"]) or "") if owner else "",
             "command": argv[0] if argv else "",
             "args": argv[1:] if len(argv) > 1 else [],
             "match": {"by": "port"},

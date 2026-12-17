@@ -1,24 +1,13 @@
 {
-  "version": 1,
+  "_comment": "PROJECT config (config.json) — travels WITH Layaider between your devices. Device-specific paths/shell/active live separately in ~/.layaider/device.json (a local 'cookie', never copied), generated per device on first run.",
+  "version": 3,
   "server": {
     "host": "127.0.0.1",
-    "port": 7070
-  },
-  "paths": {
-    "install_path": "",
-    "debian_base_path": "/",
-    "git_workspace_root": "",
-    "project_hook_file": "project_hooks.py",
-    "state_dir": "~/.layaider"
-  },
-  "repos": {
-    "active": "",
-    "extra": [],
-    "scan_depth": 2
+    "port": 7070,
+    "allowed_hosts": []
   },
   "session": {
     "name": "la-aider",
-    "shell": "bash -lic",
     "engine": "aider"
   },
   "scan": {
@@ -27,5 +16,14 @@
       ".js",
       ".mjs"
     ]
+  },
+  "identity": {
+    "name": "",
+    "email": "",
+    "github_user": ""
+  },
+  "repos": {
+    "scan_depth": 2,
+    "list": []
   }
 }

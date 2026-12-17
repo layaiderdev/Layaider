@@ -5,16 +5,23 @@ confined to the active repo through core.safe_path; git pathspec arguments
 are validated by valid_file (argv-isolated, repo-confined by git itself).
 """
 
+import base64
+import json
 import os
 import re
-import json
 import shutil
+import shlex
 import subprocess
+import threading
+import urllib.error
+import urllib.request
+import uuid
 from pathlib import Path
 
 import config
 import session
-from core import safe_path, PathValidationError, sh, sh_full, sh_raw
+from core import (safe_path, PathValidationError, sh, sh_full, sh_raw,
+                  read_json, write_json_secure)
 
 
 def safe_fs(rel):
@@ -27,8 +34,6 @@ def safe_fs(rel):
 
 
 HEX = re.compile(r"^[0-9a-fA-F]{4,40}$")
-
-TAGRE = re.compile(r"^[\w][\w./-]{0,60}$")
 
 BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 
@@ -45,7 +50,7 @@ def valid_file(f):
 #     elsewhere (a user's project may legitimately track its own config.json),
 #     so they are only refused when the active repo *is* the Layaider install.
 NEVER_COMMIT_UNIVERSAL = {".env", "keys.list"}
-NEVER_COMMIT_SELF = {"config.json", "project_hooks.py", "DEV"}
+NEVER_COMMIT_SELF = {"config.json", "DEV"}
 
 
 def _is_self_repo():
@@ -55,11 +60,24 @@ def _is_self_repo():
         return False
 
 
+# Credential-bearing basenames refused in ANY repo (a safety net against
+# accidentally committing secrets through the UI).
+NEVER_COMMIT_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+                      ".netrc", "_netrc", ".npmrc", ".pypirc", "credentials"}
+_KEY_SUFFIXES = (".pem", ".key", ".pfx", ".p12")
+
+
 def _commit_block_reason(rel):
     """Return a human reason if ``rel`` must never be committed, else None."""
     base = rel.rsplit("/", 1)[-1]
-    if base in NEVER_COMMIT_UNIVERSAL:
+    low = base.lower()
+    if base in NEVER_COMMIT_UNIVERSAL or low in NEVER_COMMIT_NAMES:
         return base + " holds credentials and must never be committed"
+    if low.endswith(_KEY_SUFFIXES):
+        return base + " looks like a private key/certificate and must never be committed"
+    # *.env (prod.env, staging.env, …) but allow the safe templates.
+    if low.endswith(".env") and low not in (".env.example", ".env.sample"):
+        return base + " looks like an environment/secrets file and must never be committed"
     if base in NEVER_COMMIT_SELF and _is_self_repo():
         return base + " is a Layaider config/secret file and is gitignored in this repo"
     return None
@@ -82,8 +100,12 @@ def _branch():
     return sh(["git", "rev-parse", "--abbrev-ref", "HEAD"]) or "HEAD"
 
 
+def _is_work_tree():
+    return sh(["git", "rev-parse", "--is-inside-work-tree"]) == "true"
+
+
 def git_status():
-    if sh(["git", "rev-parse", "--is-inside-work-tree"]) != "true":
+    if not _is_work_tree():
         return {"repo": False}
     branch = _branch()
     last = sh(["git", "log", "-1", "--format=%h%x1f%s"])
@@ -115,18 +137,34 @@ def git_status():
     }
 
 
+# stub_scan runs on every /api/status poll; cache the per-file line count keyed
+# by (mtime, size) so unchanged files are stat'd but not re-read each tick.
+_STUB_CACHE = {}
+
+
 def stub_scan():
     listing = sh(["git", "ls-files"])
     if not listing:
         return []
+    repo = config.active_repo()
+    exts = config.stub_exts()
+    maxl = config.stub_max_lines()
     flagged = []
     for rel in listing.splitlines():
-        if not rel.endswith(config.stub_exts()):
+        if not rel.endswith(exts):
             continue
         try:
-            txt = (Path(config.active_repo()) / rel).read_text(errors="ignore")
-            lines = sum(1 for l in txt.splitlines() if l.strip())
-            if lines <= config.stub_max_lines():
+            p = Path(repo) / rel
+            stt = p.stat()
+            key = str(p)
+            cached = _STUB_CACHE.get(key)
+            if cached and cached[0] == stt.st_mtime and cached[1] == stt.st_size:
+                lines = cached[2]
+            else:
+                txt = p.read_text(errors="ignore")
+                lines = sum(1 for l in txt.splitlines() if l.strip())
+                _STUB_CACHE[key] = (stt.st_mtime, stt.st_size, lines)
+            if lines <= maxl:
                 flagged.append({"file": rel, "lines": lines})
         except Exception:
             pass
@@ -149,8 +187,13 @@ def _numstat(extra):
 
 
 def git_changes():
-    if sh(["git", "rev-parse", "--is-inside-work-tree"]) != "true":
-        return {"repo": False}
+    if not _is_work_tree():
+        # Not a git work tree. Surface the current folder + whether it can be
+        # `git init`ed in place, so the Git tab can offer to create a repo here
+        # (mirrors the Repositories tab's create-a-git action).
+        active = config.active_repo()
+        can_init = bool(active) and os.path.isdir(active) and not config.is_git_repo(active)
+        return {"repo": False, "path": active, "can_init": can_init}
     branch = _branch()
     untracked = [f for f in (sh(["git", "ls-files", "--others", "--exclude-standard"]) or "").splitlines() if f]
     ahead = behind = None
@@ -171,6 +214,37 @@ def git_changes():
 def git_diff(file, staged):
     args = ["git", "diff"] + (["--cached"] if staged else []) + ["--", file]
     return sh(args) or ""
+
+
+def _tags_from_refs(refs):
+    return [r.strip()[5:] for r in (refs or "").split(",") if r.strip().startswith("tag: ")]
+
+
+def _parse_log_shortstat(out):
+    """Parse `git log --shortstat --format=%h%x1f%s%x1f%cr%x1f%cs%x1f%an%x1f%D`
+    output into commit dicts. Shared by git_log and git_range_commits."""
+    commits = []
+    cur = None
+    if out:
+        for ln in out.splitlines():
+            if "\x1f" in ln:
+                p = ln.split("\x1f")
+                if len(p) >= 6:
+                    cur = {"hash": p[0], "subject": p[1], "rel": p[2],
+                           "date": p[3], "author": p[4], "tags": _tags_from_refs(p[5]),
+                           "files": 0, "additions": 0, "deletions": 0}
+                    commits.append(cur)
+            elif cur is not None and "changed" in ln:
+                m = re.search(r"(\d+) files? changed", ln)
+                if m:
+                    cur["files"] = int(m.group(1))
+                m = re.search(r"(\d+) insertions?\(\+\)", ln)
+                if m:
+                    cur["additions"] = int(m.group(1))
+                m = re.search(r"(\d+) deletions?\(-\)", ln)
+                if m:
+                    cur["deletions"] = int(m.group(1))
+    return commits
 
 
 def git_log(n=30, skip=0, grep=None, pickaxe=None, path=None, ctype=None, since=None, until=None):
@@ -196,30 +270,7 @@ def git_log(n=30, skip=0, grep=None, pickaxe=None, path=None, ctype=None, since=
         args.append("--until=" + until)
     if path:
         args += ["--", path]
-    out = sh(args)
-    commits = []
-    cur = None
-    if out:
-        for ln in out.splitlines():
-            if "\x1f" in ln:
-                p = ln.split("\x1f")
-                if len(p) >= 6:
-                    tags = [r.strip()[5:] for r in p[5].split(",") if r.strip().startswith("tag: ")]
-                    cur = {"hash": p[0], "subject": p[1], "rel": p[2],
-                           "date": p[3], "author": p[4], "tags": tags,
-                           "files": 0, "additions": 0, "deletions": 0}
-                    commits.append(cur)
-            elif cur is not None and "changed" in ln:
-                m = re.search(r"(\d+) files? changed", ln)
-                if m:
-                    cur["files"] = int(m.group(1))
-                m = re.search(r"(\d+) insertions?\(\+\)", ln)
-                if m:
-                    cur["additions"] = int(m.group(1))
-                m = re.search(r"(\d+) deletions?\(-\)", ln)
-                if m:
-                    cur["deletions"] = int(m.group(1))
-    return commits
+    return _parse_log_shortstat(sh(args))
 
 
 def _parse_numstat(out):
@@ -245,7 +296,7 @@ def git_commit_detail(h):
         parts.append("")
     short, author, adate, rel, parents, refs, subject = parts[:7]
     body = (sh(["git", "show", "-s", "--format=%b", h]) or "").strip()
-    tags = [r.strip()[5:] for r in refs.split(",") if r.strip().startswith("tag: ")]
+    tags = _tags_from_refs(refs)
     nstat = _parse_numstat(sh(["git", "show", "--numstat", "--format=", "-1", h]))
     ns = sh(["git", "show", "--name-status", "--format=", "-1", h])
     files = []
@@ -290,28 +341,40 @@ def git_file_meta(h, f):
         if len(head) >= 3:
             mode, _, blob = head[0], head[1], head[2]
     size = sh(["git", "cat-file", "-s", h + ":" + f])
-    content = sh(["git", "show", h + ":" + f])
-    lines = (content.count("\n") + 1) if content else None
-    binary = bool(content) and ("\x00" in content)
+    lines = binary = None
+    try:
+        raw = subprocess.run(["git", "show", h + ":" + f], cwd=config.active_repo(),
+                             shell=False, capture_output=True, timeout=4)
+        if raw.returncode == 0:
+            binary = b"\x00" in raw.stdout
+            lines = (raw.stdout.count(b"\n") + 1) if not binary else None
+    except (OSError, subprocess.SubprocessError):
+        pass
     return {
         "file": f, "mode": mode, "blob": blob,
         "size": int(size) if size and size.isdigit() else None,
-        "lines": lines, "binary": binary,
+        "lines": lines, "binary": bool(binary),
     }
 
 
 def git_show_file(h, f, cap=600000):
-    ok, out = sh_raw(["git", "show", h + ":" + f])
-    if not ok:
+    try:
+        raw = subprocess.run(["git", "show", h + ":" + f], cwd=config.active_repo(),
+                             shell=False, capture_output=True, timeout=4)
+    except (OSError, subprocess.SubprocessError):
         return {"file": f, "error": "this file does not exist at this commit"}
-    binary = "\x00" in out
-    truncated = len(out) > cap
+    if raw.returncode != 0:
+        return {"file": f, "error": "this file does not exist at this commit"}
+    data = raw.stdout
+    binary = b"\x00" in data
+    truncated = len(data) > cap
     if truncated:
-        out = out[:cap]
+        data = data[:cap]
+    content = "" if binary else data.decode("utf-8", "replace")
     return {
         "file": f, "binary": binary, "truncated": truncated,
-        "content": "" if binary else out,
-        "lines": (out.count("\n") + 1) if (out and not binary) else 0,
+        "content": content,
+        "lines": (content.count("\n") + 1) if (content and not binary) else 0,
     }
 
 
@@ -319,26 +382,98 @@ def valid_branch(b):
     return isinstance(b, str) and b and not b.startswith("-") and ".." not in b and BRANCH_RE.match(b)
 
 
+REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+
+
+def valid_remote_name(name):
+    return (isinstance(name, str) and not name.startswith(("-", "."))
+            and bool(REMOTE_NAME_RE.fullmatch(name)))
+
+
 def _upstream():
     return sh(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+
+
+def _valid_remote_url(url, *, allow_userinfo=True):
+    """Reject remote URLs that could execute code via git's transport helpers.
+    `ext::<cmd>` (and `fd::`) run an arbitrary command, so any URL containing `::`
+    is refused, as is a leading dash (option injection) and unknown schemes. Allows
+    the real transports: https/ssh/git/file(+ftp) and scp-like `user@host:path`."""
+    u = (url or "").strip()
+    if not u or len(u) > 2048 or "\n" in u or u.startswith("-"):
+        return False
+    if "::" in u:                       # ext::, fd::, transport-helper syntax -> RCE
+        return False
+    low = u.lower()
+    if not allow_userinfo and re.match(r"https?://[^/]*@", low):
+        return False
+    if low.startswith(("https://", "ssh://", "git://", "file://", "ftp://", "ftps://")):
+        return True
+    if re.match(r"^[A-Za-z0-9._-]+@[^:/\s]+:.+$", u):   # scp-like: git@host:owner/repo.git
+        return True
+    return False
+
+
+def _ssh_args(conn=None):
+    args = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ConnectTimeout=10"]
+    if conn and conn.get("sshKey"):
+        key = Path(conn["sshKey"]).expanduser().resolve()
+        if not key.is_file():
+            raise ValueError("SSH private key file is missing on this device.")
+        args += ["-F", os.devnull, "-o", "IdentitiesOnly=yes", "-i", str(key)]
+    return args
 
 
 def _git_net_env():
     # Never block on a credential prompt; make SSH non-interactive and time-bounded.
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+    env["GIT_SSH_COMMAND"] = shlex.join(_ssh_args())
+    # Defense in depth: allowlist real transports so a stored ext::/fd:: URL can't
+    # run a command even if one slipped past _valid_remote_url at store time.
+    env["GIT_ALLOW_PROTOCOL"] = "https:ssh:git:file:ftp:ftps"
     return env
 
 
-def _run_net(args, timeout=30):
-    """Run a network git command non-interactively. Returns (ok, combined_output)."""
+def _run_net(args, timeout=60, *, cwd=None, conn=None, url=None):
+    """Keep connection credentials in this Git process and scope them to its URL."""
+    env = _git_net_env()
+    overrides = {}
+    token = conn and conn.get("token")
+    encoded = None
+    if conn is not None and url and url.startswith("https://"):
+        overrides.update({"credential.helper": "", "credential.useHttpPath": "true",
+                          "http.followRedirects": "false", "http.extraHeader": ""})
+        for key in ("GIT_ASKPASS", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE", "GIT_TRACE2_CONFIG_PARAMS"):
+            env.pop(key, None)
+        overrides["core.askPass"] = ""
+        if token:
+            user = conn.get("username") or "x-access-token"
+            encoded = base64.b64encode(f"{user}:{token}".encode()).decode()
+            overrides["http." + url + ".extraHeader"] = "Authorization: Basic " + encoded
+    if conn and url and url.startswith("git@"):
+        try:
+            env["GIT_SSH_COMMAND"] = shlex.join(_ssh_args(conn))
+        except ValueError as e:
+            return False, str(e)
+    if overrides:
+        offset = int(env.get("GIT_CONFIG_COUNT", "0"))
+        for i, (key, value) in enumerate(overrides.items(), offset):
+            env[f"GIT_CONFIG_KEY_{i}"] = key
+            env[f"GIT_CONFIG_VALUE_{i}"] = value
+        env["GIT_CONFIG_COUNT"] = str(offset + len(overrides))
     try:
-        p = subprocess.run(args, cwd=config.active_repo(), shell=False,
-                           capture_output=True, text=True, timeout=timeout, env=_git_net_env())
-        return p.returncode == 0, ((p.stdout or "") + (p.stderr or "")).strip()
+        p = subprocess.run(args, cwd=cwd or config.active_repo() or config.state_dir(),
+                           capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
+        output = ((p.stdout or "") + (p.stderr or "")).strip()
+        if token:
+            output = output.replace(token, "[redacted]")
+            if encoded:
+                output = output.replace(encoded, "[redacted]")
+        return p.returncode == 0, session.redact_secrets(output)
     except (OSError, subprocess.SubprocessError) as e:
-        return False, str(e)
+        return False, session.redact_secrets(str(e))
 
 
 def _classify_git_error(text):
@@ -366,57 +501,165 @@ def _auth_path():
 
 
 def read_auths():
-    p = _auth_path()
-    try:
-        if p.is_file():
-            data = json.loads(p.read_text())
-            if isinstance(data, dict) and isinstance(data.get("auths"), list):
-                return data["auths"]
-    except (OSError, ValueError):
-        pass
+    data = read_json(_auth_path(), None)
+    if isinstance(data, dict) and isinstance(data.get("auths"), list):
+        return data["auths"]
     return []
 
 
 def write_auths(auths):
-    p = _auth_path()
+    # Connection tokens at rest. The 0600 mode is a POSIX single-user guarantee
+    # (Termux/Debian, the runtime target); on Windows the mode bits aren't enforced
+    # the same way, so a shared Windows box would not get the same protection.
+    write_json_secure(_auth_path(), {"auths": auths})
+
+
+# --- connections + targets (the repo<->remote model) -----------------------
+# A *connection* is a reusable host + credentials (+ optional commit identity) —
+# the same on-device 0600 store as the legacy auths. A *target* binds a
+# connection to a repo: which remote repository (owner/repo), branch, remote name
+# and label. Targets live per-repo in targets.json; a repo may hold several, one
+# default. Saving a target materializes a real git remote built from its
+# connection, so credentials never round-trip through the client.
+def _targets_path():
+    return Path(config.state_dir()) / "targets.json"
+
+
+def read_targets_all():
+    data = read_json(_targets_path(), None)
+    if isinstance(data, dict):
+        return data
+    return {}
+
+
+def write_targets_all(data):
+    write_json_secure(_targets_path(), data)
+
+
+def _repo_key():
+    r = config.active_repo()
+    if not r:
+        return ""   # no repo -> stable empty key, never the server cwd
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    tmp = str(p) + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(json.dumps({"auths": auths}, indent=2))
-    os.replace(tmp, str(p))
-    try:
-        os.chmod(str(p), 0o600)
-    except OSError:
-        pass
+        return str(Path(r).resolve())
+    except Exception:
+        return r
+
+
+def _connection(cid):
+    return next((c for c in read_auths() if c.get("id") == cid), None)
+
+
+def _parse_remote_url(u):
+    """Mirror the frontend parser: pull host/owner/repo out of a remote URL."""
+    m = re.match(r"^https?://(?:([^:@/]+)(?::([^@/]+))?@)?([^/]+)/(.+?)/([^/]+?)(?:\.git)?/?$", u or "")
+    if m:
+        return {"method": "https", "user": m.group(1) or "", "host": m.group(3), "owner": m.group(4), "repo": m.group(5)}
+    s = re.match(r"^git@([^:]+):(.+?)/([^/]+?)(?:\.git)?/?$", u or "")
+    if s:
+        return {"method": "ssh", "host": s.group(1), "owner": s.group(2), "repo": s.group(3)}
+    return None
+
+
+def _build_url(conn, owner, repo, method=None):
+    method = method or (conn.get("method") if conn else "") or "https"
+    host = (conn.get("host") if conn else "") or "github.com"
+    repo = re.sub(r"\.git$", "", repo or "")
+    if method == "ssh":
+        return "git@%s:%s/%s.git" % (host, owner, repo)
+    return "https://%s/%s/%s.git" % (host, owner, repo)
+
+
+def _migrate_target(key):
+    """Synthesize a default target from an existing git remote (CLI-created repos,
+    or anything set up before targets existed) so nothing breaks on first load."""
+    remotes = (sh(["git", "remote"], cwd=key) or "").split()
+    if not remotes:
+        return None
+    remote = "origin" if "origin" in remotes else remotes[0]
+    p = _parse_remote_url(sh(["git", "remote", "get-url", remote], cwd=key))
+    if not p:
+        return None
+    conn_id = None  # An existing remote does not identify the GitHub login.
+    up = sh(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd=key) or ""
+    local = sh(["git", "symbolic-ref", "--short", "HEAD"], cwd=key)
+    branch = up.split("/", 1)[1] if up.startswith(remote + "/") else local
+    t = {"id": 1, "connectionId": conn_id, "host": p["host"], "owner": p["owner"],
+         "repo": p["repo"], "branch": branch, "localBranch": local, "remoteName": remote, "label": "",
+         "method": p.get("method", "https")}
+    data = read_targets_all()
+    data[key] = {"default": 1, "targets": [t]}
+    write_targets_all(data)
+    return data[key]
+
+
+def ensure_targets(key=None):
+    """Return (entry, migrated) for a repo, migrating an existing remote if there
+    are no stored targets yet."""
+    key = key or _repo_key()
+    entry = read_targets_all().get(key)
+    if not entry or not entry.get("targets"):
+        m = _migrate_target(key)
+        if m:
+            return m, True
+    return (entry or {"default": None, "targets": []}), False
+
+
+def _default_target(entry):
+    return next((t for t in entry.get("targets", []) if t.get("id") == entry.get("default")), None)
 
 
 def git_sync_status():
-    if sh(["git", "rev-parse", "--is-inside-work-tree"]) != "true":
+    with _sync_lock:
+        return _git_sync_status()
+
+
+def _git_sync_status():
+    if not _is_work_tree():
         return {"repo": False}
     branch = _branch()
     has_commits = bool(sh(["git", "rev-parse", "--verify", "--quiet", "HEAD"]))
     remotes = (sh(["git", "remote"]) or "").split()
-    remote = "origin" if "origin" in remotes else (remotes[0] if remotes else None)
+    # The repo's default target decides which remote the sync UI follows; fall back
+    # to origin / first remote for repos that predate targets.
+    tgt_entry, _migrated = ensure_targets()
+    default_t = _default_target(tgt_entry)
+    if default_t and default_t.get("remoteName") in remotes:
+        remote = default_t["remoteName"]
+    elif "origin" in remotes:
+        remote = "origin"
+    else:
+        remote = remotes[0] if remotes else None
     url = sh(["git", "remote", "get-url", remote]) if remote else None
+    # Never ship an embedded token to the client on every poll — strip the userinfo
+    # and surface only whether a credential is stored. (maskUrl stays as defense.)
+    has_credential = bool(url and re.search(r'https?://[^/@]+@', url))
+    if url:
+        url = re.sub(r'(https?://)[^/@]+@', r'\1', url)
+    conn = _connection(default_t.get("connectionId")) if default_t else None
     upstream = _upstream()
+    tracking = upstream
+    target_branch = ""
+    if default_t and default_t.get("remoteName") == remote:
+        if default_t.get("localBranch") in (None, branch):
+            target_branch = default_t.get("branch") or branch
+            tracking = remote + "/" + target_branch
+        elif not upstream or not upstream.startswith(remote + "/"):
+            tracking = None
+    if tracking and not sh(["git", "rev-parse", "--verify", "refs/remotes/" + tracking]):
+        tracking = None
     ahead = behind = None
     unrelated = False
-    if upstream:
-        lr = sh(["git", "rev-list", "--left-right", "--count", "@{u}...HEAD"])
+    if tracking and has_commits:
+        ref = "refs/remotes/" + tracking
+        lr = sh(["git", "rev-list", "--left-right", "--count", ref + "...HEAD"])
         if lr:
-            parts = lr.split()
-            if len(parts) == 2:
-                behind, ahead = int(parts[0]), int(parts[1])
-        # no shared ancestor => unrelated histories (fresh local meeting non-empty remote)
-        if not sh(["git", "merge-base", "HEAD", "@{u}"]):
-            unrelated = True
-    last_fetch = None
-    fh = Path(config.active_repo()) / ".git" / "FETCH_HEAD"
-    if fh.is_file():
-        last_fetch = int(fh.stat().st_mtime)
+            behind, ahead = map(int, lr.split())
+        unrelated = not bool(sh(["git", "merge-base", "HEAD", ref]))
+    fetch_path = sh(["git", "rev-parse", "--git-path", "FETCH_HEAD"])
+    fh = Path(config.active_repo()) / fetch_path if fetch_path else None
+    last_fetch = int(fh.stat().st_mtime) if fh and fh.is_file() else None
+    conflict = bool(_operation_in_progress(_repo_key()))
     name = sh(["git", "config", "user.name"])
     email = sh(["git", "config", "user.email"])
     ghuser = ""
@@ -433,7 +676,7 @@ def git_sync_status():
         state = "no remote"
     elif not has_commits:
         state = "empty"
-    elif not upstream:
+    elif not tracking:
         state = "no upstream"
     elif ahead and behind:
         state = "diverged"
@@ -444,39 +687,36 @@ def git_sync_status():
     else:
         state = "up to date"
     return {
-        "repo": True, "branch": branch, "remote": remote, "url": url,
-        "upstream": upstream, "ahead": ahead, "behind": behind,
+        "repo": True, "repoPath": _repo_key(), "branch": branch, "remote": remote, "url": url,
+        "hasCredential": has_credential,
+        "upstream": upstream, "tracking": tracking, "targetBranch": target_branch,
+        "ahead": ahead, "behind": behind,
         "lastFetch": last_fetch, "state": state, "unrelated": unrelated,
-        "hasCommits": has_commits,
+        "hasCommits": has_commits, "conflict": conflict,
         "name": name or "", "email": email or "", "tools": tools, "ghuser": ghuser,
+        "target": default_t, "targets": tgt_entry.get("targets", []),
+        "connected": bool(default_t),
+        "connectionLabel": (conn.get("label") if conn else None),
+        "connectionId": (default_t.get("connectionId") if default_t else None),
+        # B2: surface both identities so the UI can show them and flag a mismatch.
+        "connName": (conn.get("name") if conn else "") or "",
+        "connEmail": (conn.get("email") if conn else "") or "",
+        "identityPref": (conn.get("identityPref", "connection") if conn else "connection"),
+        "identityMismatch": bool(conn and ((conn.get("name") or "") != (name or "")
+                                           or (conn.get("email") or "") != (email or ""))),
+        "repoName": Path(config.active_repo()).name,
     }
 
 
 def git_range_commits(rng):
-    out = sh(["git", "log", "--no-color", "--shortstat",
-              "--format=%h%x1f%s%x1f%cr%x1f%cs%x1f%an%x1f%D", rng])
-    commits = []
-    cur = None
-    if out:
-        for ln in out.splitlines():
-            if "\x1f" in ln:
-                p = ln.split("\x1f")
-                if len(p) >= 6:
-                    tags = [r.strip()[5:] for r in p[5].split(",") if r.strip().startswith("tag: ")]
-                    cur = {"hash": p[0], "subject": p[1], "rel": p[2], "date": p[3],
-                           "author": p[4], "tags": tags, "files": 0, "additions": 0, "deletions": 0}
-                    commits.append(cur)
-            elif cur is not None and "changed" in ln:
-                m = re.search(r"(\d+) files? changed", ln)
-                if m:
-                    cur["files"] = int(m.group(1))
-                m = re.search(r"(\d+) insertions?\(\+\)", ln)
-                if m:
-                    cur["additions"] = int(m.group(1))
-                m = re.search(r"(\d+) deletions?\(-\)", ln)
-                if m:
-                    cur["deletions"] = int(m.group(1))
-    return commits
+    with _sync_lock:
+        state = _git_sync_status()
+        if not state.get("tracking") or not state.get("hasCommits"):
+            return []
+        rng = rng.replace("@{u}", "refs/remotes/" + state["tracking"])
+        out = sh(["git", "log", "--no-color", "--shortstat",
+                  "--format=%h%x1f%s%x1f%cr%x1f%cs%x1f%an%x1f%D", rng], cwd=state["repoPath"])
+        return _parse_log_shortstat(out)
 
 
 def git_branches():
@@ -487,10 +727,10 @@ def git_branches():
         if ln:
             local.append(ln)
     remote = []
-    for ln in (sh(["git", "branch", "-r", "--format=%(refname:short)"]) or "").splitlines():
-        ln = ln.strip()
-        if ln and "->" not in ln:
-            remote.append(ln)
+    for line in (sh(["git", "branch", "-r", "--format=%(refname:short)%09%(symref)"]) or "").splitlines():
+        name, _, symbolic = line.partition("\t")
+        if name and not symbolic:
+            remote.append(name)
     return {"current": cur, "local": local, "remote": remote}
 
 
@@ -505,7 +745,13 @@ def dedup_tag(name):
 
 
 def _files_root():
-    return Path(config.active_repo()).resolve()
+    # With no repo selected, active_repo() is "" and Path("").resolve() would be
+    # the server's own cwd (the Layaider checkout) — refuse rather than root the
+    # file browser there. safe_fs() maps this to None; API callers to a no-repo state.
+    r = config.active_repo()
+    if not r:
+        raise PathValidationError("no active repository")
+    return Path(r).resolve()
 
 
 def _work_status_map():
@@ -540,9 +786,9 @@ def _is_stub(p):
 
 def files_list(rel, show):
     base = safe_fs(rel)
-    root = _files_root()
     if base is None or not base.is_dir():
         return {"error": "bad path"}
+    root = _files_root()
     status = _work_status_map()
     entries = []
     try:
@@ -664,7 +910,7 @@ def _ignored_map(relpaths):
 
 
 def do_files(action, body):
-    if sh(["git", "rev-parse", "--is-inside-work-tree"]) != "true":
+    if not _is_work_tree():
         return 400, {"ok": False, "error": "no repo"}
     if session.aider_status()["active"]:
         return 423, {"ok": False, "error": "locked", "reason": "aider is running"}
@@ -677,17 +923,29 @@ def do_files(action, body):
         if not valid_file(to) or safe_fs(to) is None:
             return 400, {"ok": False, "error": "bad target"}
         tp = safe_fs(to)
+        made_dir = not tp.parent.exists()
         try:
             os.makedirs(tp.parent, exist_ok=True)
         except Exception:
-            pass
+            made_dir = False
         ok, out = sh_full(["git", "mv", "--", rel, to])
         if not ok:
+            # git mv failed (e.g. dest not tracked). Fall back to a plain rename,
+            # then sync the index so it doesn't desync from the working tree.
             try:
                 os.rename(p, tp)
-                ok, out = True, "renamed"
             except Exception as e:
+                # Total failure: remove the dir we just created if it's now empty,
+                # so no stray directory is left behind.
+                if made_dir:
+                    try:
+                        os.rmdir(tp.parent)
+                    except OSError:
+                        pass
                 return 200, {"ok": False, "output": str(e)}
+            sh_full(["git", "rm", "--cached", "--", rel])
+            sh_full(["git", "add", "--", to])
+            ok, out = True, "renamed"
         return 200, {"ok": ok, "output": out, "to": to}
     if action == "chmod":
         ex = bool(body.get("exec"))
@@ -761,18 +1019,605 @@ def do_files(action, body):
     return 400, {"ok": False, "error": "unknown action"}
 
 
+def _remote_result(ok, output, **details):
+    return 200, {"ok": ok, "output": output, "message": output, **details}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _github_api(path, token, payload=None):
+    request = urllib.request.Request(
+        "https://api.github.com" + path,
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                 "Content-Type": "application/json", "User-Agent": "Layaider",
+                 "X-GitHub-Api-Version": "2022-11-28"},
+    )
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=20) as response:
+            return json.load(response), ""
+    except urllib.error.HTTPError as e:
+        try:
+            error = json.load(e)
+            detail = error.get("message", "")
+            errors = error.get("errors") or []
+            detail += "".join(" " + item.get("message", "") for item in errors if isinstance(item, dict))
+        except (ValueError, OSError):
+            detail = ""
+        return None, f"GitHub returned HTTP {e.code}. " + session.redact_secrets(detail.replace(token, "[redacted]"))
+    except (OSError, ValueError):
+        return None, "GitHub could not be reached or its response was incomplete. Check GitHub before retrying creation."
+
+
+def _remote_spec(body, github=False):
+    owner = (body.get("owner") or "").strip()
+    repo = (body.get("repo") or "").strip().removesuffix(".git")
+    if github and body.get("url"):
+        parsed = _parse_remote_url(body["url"].strip())
+        if not parsed or parsed["host"].lower() != "github.com" or parsed.get("user"):
+            return None, "Use a GitHub repository URL such as https://github.com/owner/repo."
+        owner, repo = parsed["owner"], parsed["repo"]
+    if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", part) or part in (".", "..")
+           for part in (owner, repo)):
+        return None, "Enter a valid owner and repository."
+    cid = body.get("connectionId")
+    conn = _connection(cid) if cid is not None else None
+    if cid is not None and conn is None:
+        return None, "Select an existing connection."
+    host = (conn or {}).get("host") or "github.com"
+    if (github and host.lower() != "github.com") or not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", host):
+        return None, "Use a connection for this repository’s host."
+    method = (conn or {}).get("method") or "https"
+    if method == "manual":
+        method = "https"
+    branch = (body.get("branch") or "").strip()
+    remote = (body.get("remoteName") or "origin").strip()
+    if method not in ("https", "ssh") or not valid_remote_name(remote):
+        return None, "Invalid remote name or connection method."
+    if branch and (not valid_branch(branch) or sh(["git", "check-ref-format", "refs/heads/" + branch],
+                                                  cwd=config.state_dir()) is None):
+        return None, "Invalid branch name."
+    return {"owner": owner, "repo": repo, "host": host, "method": method, "branch": branch,
+            "remoteName": remote, "connectionId": cid}, ""
+
+
+def _remote_heads(url, conn, cwd):
+    ok, output = _run_net(["git", "ls-remote", "--symref", url, "HEAD", "refs/heads/*"],
+                          cwd=cwd, conn=conn, url=url)
+    if not ok:
+        return None, {}, output
+    default = None
+    heads = {}
+    for line in output.splitlines():
+        value, _, ref = line.partition("\t")
+        if ref == "HEAD" and value.startswith("ref: refs/heads/"):
+            default = value[len("ref: refs/heads/"):]
+        elif ref.startswith("refs/heads/") and re.fullmatch(r"[0-9a-f]{40,64}", value):
+            heads[ref[len("refs/heads/"):]] = value
+    return default, heads, ""
+
+
+def _apply_identity(conn, cwd):
+    if conn and conn.get("identityPref", "connection") == "connection":
+        for field in ("name", "email"):
+            if conn.get(field):
+                ok, output = sh_full(["git", "config", "--local", "user." + field, conn[field]], cwd=cwd)
+                if not ok:
+                    return output or "Could not save the local commit identity."
+    return ""
+
+
+def _save_target(spec, body, cwd):
+    data = read_targets_all()
+    entry = data.setdefault(cwd, {"default": None, "targets": []})
+    targets = entry["targets"]
+    target = next((t for t in targets if t["remoteName"] == spec["remoteName"]), None)
+    if target is None and body.get("id") is not None:
+        target = next((t for t in targets if t["id"] == body["id"]), None)
+    if target is None:
+        target = {"id": max((t["id"] for t in targets), default=0) + 1}
+        targets.append(target)
+    target.update(spec, label=(body.get("label") or target.get("label") or "")[:60])
+    if body.get("makeDefault", True) or entry["default"] is None:
+        entry["default"] = target["id"]
+    write_targets_all(data)
+    return {"id": target["id"], "default": entry["default"], "targets": targets}
+
+
+def _setup_remote(action, body):
+    spec, error = _remote_spec(body, action.startswith("github-"))
+    if error:
+        return _remote_result(False, error)
+    conn = _connection(spec["connectionId"]) if spec["connectionId"] is not None else {}
+    url = _build_url(spec, spec["owner"], spec["repo"])
+    remote, branch = spec["remoteName"], spec["branch"]
+    cwd = _repo_key()
+    if action in ("target-save", "github-setup"):
+        if not cwd or (body.get("expectedRepo") and body["expectedRepo"] != cwd):
+            return _remote_result(False, "Select the local repository again.")
+    if action != "target-test" and session.aider_status()["active"]:
+        return 423, {"ok": False, "error": "locked", "reason": "aider is running"}
+
+    token = (conn or {}).get("token")
+    if token and spec["host"].lower() == "github.com" and spec["method"] == "https":
+        account, error = _github_api("/user", token)
+        if error:
+            return _remote_result(False, error)
+        login = account["login"]
+        if conn.get("username") and login.casefold() != conn["username"].casefold():
+            return _remote_result(False, f"This token belongs to {login}. Check the selected connection’s username.")
+    else:
+        login = None
+    if spec["host"].lower() == "github.com" and spec["method"] == "ssh" and conn.get("username"):
+        try:
+            args = _ssh_args(conn)
+        except ValueError as e:
+            return _remote_result(False, str(e))
+        # GitHub authenticates successfully with a greeting and exit status 1.
+        _, output = _run_net(args + ["-T", "git@github.com"], cwd=cwd or config.state_dir(), timeout=20)
+        match = re.search(r"Hi ([^!]+)!", output)
+        if not match:
+            return _remote_result(False, output or "GitHub could not verify the SSH key.")
+        login = match.group(1)
+        if login.casefold() != conn["username"].casefold():
+            return _remote_result(False, f"GitHub authenticated SSH as {login}. Select the key for {conn['username']}.")
+
+    if action == "github-create":
+        if not token or spec["method"] != "https" or not login:
+            return _remote_result(False, "Choose a GitHub HTTPS connection with an access token.")
+        slug = spec["owner"] + "/" + spec["repo"]
+        private = body.get("private") is not False
+        confirmation = {"repository": slug, "login": login, "private": private, "connectionId": spec["connectionId"]}
+        if "confirmation" not in body:
+            return _remote_result(True, "Review the repository details.", confirmation=confirmation)
+        if body["confirmation"] != confirmation:
+            return _remote_result(False, "The creation details changed. Review them again.")
+        endpoint = "/user/repos" if spec["owner"].casefold() == login.casefold() else "/orgs/" + spec["owner"] + "/repos"
+        created, error = _github_api(endpoint, token, {"name": spec["repo"], "private": private, "auto_init": False})
+        if error:
+            return _remote_result(False, error)
+        return _remote_result(True, f"Created {created['full_name']}. Connect it to a local repo to publish your first commit.",
+                              repository=created["full_name"])
+
+    network_dir = config.state_dir() if action == "github-clone" else cwd or config.state_dir()
+    if sh(["git", "ls-remote", "--get-url", url], cwd=network_dir) != url:
+        return _remote_result(False, "Git URL rules rewrite this destination. Review your Git configuration first.")
+    default, heads, error = _remote_heads(url, conn, network_dir)
+    if error:
+        return _remote_result(False, error, kind=_classify_git_error(error))
+    if action == "target-test":
+        return _remote_result(True, "Repository access verified.", heads=len(heads), defaultBranch=default, login=login)
+    branch = branch or default or ("main" if not heads else "")
+    remote_exists = branch in heads
+    new_branch = action != "github-clone" and body.get("publishBranch") is True and bool(spec["branch"])
+    if not branch or (heads and not remote_exists and not new_branch):
+        return _remote_result(False, "Choose an existing remote branch or explicitly allow a new branch. Available: "
+                              + ", ".join(sorted(heads)))
+    spec["branch"] = branch
+    spec["anonymous"] = spec["connectionId"] is None
+
+    if action == "github-clone":
+        path = (body.get("path") or "").strip()
+        if not path:
+            return _remote_result(False, "Enter a new local folder for the clone.")
+        dest = Path(path).expanduser()
+        if not dest.is_absolute():
+            dest = Path(config.git_workspace_root()) / dest
+        dest = dest.parent.resolve() / dest.name
+        try:
+            dest.mkdir()
+        except OSError as e:
+            return _remote_result(False, "Choose a folder that does not exist whose parent already exists. " + str(e))
+        args = ["git", "clone", "--origin", remote]
+        if heads:
+            args += ["--branch", branch]
+        ok, output = _run_net(args + ["--", url, str(dest)], timeout=300, cwd=network_dir, conn=conn, url=url)
+        if not ok:
+            try:
+                dest.rmdir()
+            except OSError:
+                pass
+            return _remote_result(False, output)
+        cwd = str(dest)
+        if not heads:
+            sh_full(["git", "symbolic-ref", "HEAD", "refs/heads/" + branch], cwd=cwd)
+        spec["localBranch"] = branch
+        _save_target(spec, body, cwd)
+        error = _apply_identity(conn, cwd)
+        config.set_active(cwd)
+        config.add_to_catalog(cwd)
+        return _remote_result(True, "Cloned " + url + " into " + cwd + ".", active=cwd, warning=error)
+
+    local_branch = sh(["git", "symbolic-ref", "--short", "HEAD"], cwd=cwd)
+    if not local_branch:
+        return _remote_result(False, "Switch to a local branch before connecting.")
+    current = sh(["git", "config", "--local", "--get", f"remote.{remote}.url"], cwd=cwd)
+    if current and _parse_remote_url(current) != _parse_remote_url(url):
+        left, right = _parse_remote_url(current), _parse_remote_url(url)
+        if not left or any(left[k].casefold() != right[k].casefold() for k in ("host", "owner", "repo")):
+            return _remote_result(False, f"{remote} already points to a different repository. Choose another remote name.")
+    if remote_exists:
+        ref = f"refs/heads/{branch}:refs/remotes/{remote}/{branch}"
+        ok, output = _run_net(["git", "fetch", "--no-tags", url, "+" + ref], cwd=cwd, conn=conn, url=url)
+        if not ok:
+            return _remote_result(False, output)
+    command = "set-url" if current else "add"
+    ok, output = sh_full(["git", "remote", command, remote, url], cwd=cwd)
+    if not ok:
+        return _remote_result(False, session.redact_secrets(output))
+    spec["localBranch"] = local_branch
+    details = _save_target(spec, body, cwd)
+    error = ""
+    if details["id"] == details["default"]:
+        if remote_exists and sh(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd):
+            ok, output = sh_full(["git", "branch", "--set-upstream-to=" + remote + "/" + branch, local_branch], cwd=cwd)
+            if not ok:
+                error = output
+        error = "; ".join(filter(None, [error, _apply_identity(conn, cwd)]))
+    return _remote_result(True, f"Connected {remote}/{branch}.", branch=branch, login=login, warning=error,
+                          stage="linked" if remote_exists else "nobranch", **details)
+
+
+def _sync_destination(cwd):
+    local = sh(["git", "symbolic-ref", "--short", "HEAD"], cwd=cwd)
+    if not local:
+        return None, "Switch to a local branch before syncing."
+    entry, _ = ensure_targets(cwd)
+    target = _default_target(entry)
+    upstream_remote = sh(["git", "config", "--get", f"branch.{local}.remote"], cwd=cwd)
+    upstream_ref = sh(["git", "config", "--get", f"branch.{local}.merge"], cwd=cwd) or ""
+    if target:
+        remote = target["remoteName"]
+        bound = target.get("localBranch")
+        if bound and bound != local:
+            if upstream_remote != remote or not upstream_ref.startswith("refs/heads/"):
+                return None, f"The target is linked to {bound}. Connect this branch explicitly, or switch back to {bound}."
+            branch = upstream_ref.removeprefix("refs/heads/")
+        else:
+            branch = target.get("branch") or local
+    else:
+        remotes = (sh(["git", "remote"], cwd=cwd) or "").splitlines()
+        remote = upstream_remote or ("origin" if "origin" in remotes else next(iter(remotes), ""))
+        branch = upstream_ref.removeprefix("refs/heads/") or local
+    if not valid_remote_name(remote) or not valid_branch(branch):
+        return None, "Connect a remote and select a valid branch before syncing."
+    url = sh(["git", "remote", "get-url", remote], cwd=cwd)
+    if not url:
+        return None, f"Remote {remote} is missing. Connect it again."
+    cid = target.get("connectionId") if target else None
+    conn = _connection(cid) if cid is not None else ({} if target and target.get("anonymous") else None)
+    if cid is not None and not conn:
+        return None, "The saved connection is missing. Select a connection and reconnect."
+    if cid is not None:
+        method = "https" if conn.get("method") == "manual" else conn.get("method")
+        if (conn.get("host", "").casefold() != target.get("host", "").casefold()
+                or method != target.get("method")):
+            return None, "The connection’s host or method changed. Reconnect this repository."
+    if target and conn is not None:
+        canonical = _build_url(target, target["owner"], target["repo"])
+        parsed = _parse_remote_url(url)
+        expected = _parse_remote_url(canonical)
+        if not parsed or any(parsed[k].casefold() != expected[k].casefold() for k in ("host", "owner", "repo", "method")):
+            return None, "The Git remote differs from the saved target. Reconnect before syncing."
+        if url != canonical:
+            # Migrate the credential-bearing URLs from earlier releases, or stop
+            # for a configured rewrite instead of sending credentials elsewhere.
+            raw = sh(["git", "config", "--local", "--get", f"remote.{remote}.url"], cwd=cwd)
+            if url == raw and parsed.get("user"):
+                ok, _ = sh_full(["git", "remote", "set-url", remote, canonical], cwd=cwd)
+                if not ok or sh(["git", "remote", "get-url", remote], cwd=cwd) != canonical:
+                    return None, "Could not remove the old credentials from this remote. Reconnect."
+                url = canonical
+            else:
+                return None, "A Git URL rewrite is changing the saved destination. Review Git config and reconnect."
+    if url.startswith("-") or "::" in url or ("://" in url and not _valid_remote_url(url)):
+        return None, "The remote uses an unsupported transport."
+    return (local, remote, branch, url, conn), ""
+
+
+def _operation_in_progress(cwd):
+    for name in ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"):
+        path = sh(["git", "rev-parse", "--git-path", name], cwd=cwd)
+        if path and (Path(cwd) / path).exists():
+            return name
+    return ""
+
+
+def _outbound_paths(cwd, head, tip, url):
+    revision = f"{tip}..{head}" if tip else head
+    files = sh(["git", "log", "-m", "--format=", "--name-only", "-z", revision, "--"], cwd=cwd)
+    if files is None:
+        return None
+    destination = _parse_remote_url(url)
+    public_layaider = (destination and destination["host"].casefold() == "github.com"
+                       and destination["owner"].casefold() == "layaiderdev"
+                       and destination["repo"].casefold() == "layaider")
+    blocked = set()
+    for path in filter(None, files.split("\0")):
+        if (_commit_block_reason(path) or (public_layaider and
+                (path.startswith(("internal/", ".claude/")) or path in ("DEV", "config.json")))):
+            blocked.add(path)
+    return sorted(blocked)
+
+
+def _sync_remote(action, body):
+    cwd = _repo_key()
+    if body.get("expectedRepo") and body["expectedRepo"] != cwd:
+        return _remote_result(False, "The active repository changed. Open Sync again.")
+    if action not in ("fetch", "test-write", "preview") and session.aider_status()["active"]:
+        return 423, {"ok": False, "error": "locked", "reason": "aider is running"}
+    destination, error = _sync_destination(cwd)
+    if error:
+        return _remote_result(False, error)
+    local, remote, branch, url, conn = destination
+    tracking = f"refs/remotes/{remote}/{branch}"
+    ref = f"refs/heads/{branch}"
+    # Always refresh the exact destination before deciding whether an update is safe.
+    ok, output = _run_net(["git", "fetch", "--no-tags", "--prune", url,
+                           f"+refs/heads/*:refs/remotes/{remote}/*"], cwd=cwd, conn=conn, url=url)
+    if not ok:
+        return _remote_result(False, output, kind=_classify_git_error(output))
+    if action == "fetch":
+        return _remote_result(True, f"Fetched {remote}.")
+    if sh(["git", "symbolic-ref", "--short", "HEAD"], cwd=cwd) != local:
+        return _remote_result(False, "The local branch changed during Fetch. Preview again.")
+    head = sh(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd)
+    tip = sh(["git", "rev-parse", "--verify", tracking], cwd=cwd)
+    status = sh(["git", "status", "--porcelain", "--untracked-files=all"], cwd=cwd)
+    if status is None:
+        return _remote_result(False, "Could not read the working tree.")
+    dirty = bool(status)
+    ahead = behind = 0
+    shared = True
+    if head and tip:
+        counts = sh(["git", "rev-list", "--left-right", "--count", f"{head}...{tip}"], cwd=cwd)
+        if not counts:
+            return _remote_result(False, "Could not compare the two branches.")
+        ahead, behind = map(int, counts.split())
+        shared = bool(sh(["git", "merge-base", head, tip], cwd=cwd))
+    elif head or tip:
+        count = sh(["git", "rev-list", "--count", head or tip], cwd=cwd)
+        if not count:
+            return _remote_result(False, "Could not count the commits being transferred.")
+        ahead, behind = (int(count), 0) if head else (0, int(count))
+    operation = body.get("operation") if action in ("apply", "preview") else action
+    if action == "test-write":
+        operation = "push"
+    if operation not in ("pull", "push", "populate"):
+        return _remote_result(False, "Choose Pull, Push or Populate.")
+    if body.get("force"):
+        return _remote_result(False, "Use a branch based on GitHub’s history to publish these files.")
+    if _operation_in_progress(cwd):
+        return _remote_result(False, "Finish or abort the current Git operation first.")
+    if head and tip and not shared:
+        return _remote_result(False, "The histories are unrelated. Clone GitHub, then copy and review your ZIP changes in the clone.")
+    mode = "rebase" if body.get("mode") == "rebase" else "ff"
+    tag = (body.get("tag") or "").strip() if operation == "push" else ""
+    if operation == "push":
+        if conn == {}:
+            return _remote_result(False, "Select a writable GitHub connection before pushing.")
+        if not head:
+            return _remote_result(False, "Create a local commit before pushing.")
+        if behind:
+            return _remote_result(False, f"{remote}/{branch} has {behind} incoming commit(s). Pull and review them before pushing.")
+        blocked = _outbound_paths(cwd, head, tip, url)
+        if blocked is None:
+            return _remote_result(False, "Could not inspect the commits being pushed.")
+        if blocked:
+            return _remote_result(False, "Push blocked by protected paths in outgoing history: " + ", ".join(blocked[:12]))
+        if tag and (not valid_branch(tag) or sh(["git", "check-ref-format", "refs/tags/" + tag], cwd=cwd) is None
+                    or sh(["git", "rev-parse", "--verify", "refs/tags/" + tag], cwd=cwd)):
+            return _remote_result(False, "Choose a valid tag name that is unused locally.")
+        push_url = sh(["git", "remote", "get-url", "--all", "--push", remote], cwd=cwd)
+        if push_url != url:
+            return _remote_result(False, "The push URL differs from the fetch URL. Review this remote’s URLs before pushing.")
+        push = ["git", "push", "--no-follow-tags", "--recurse-submodules=no"]
+        refs = [head + ":" + ref]
+        if tag:
+            push.append("--atomic")
+            refs.append(head + ":refs/tags/" + tag)
+        ok, output = _run_net(push + ["--dry-run", url] + refs, cwd=cwd, conn=conn, url=url)
+        if not ok:
+            return _remote_result(False, output, kind=_classify_git_error(output))
+    else:
+        if not tip:
+            return _remote_result(False, f"{remote}/{branch} has no commits to pull.")
+        if dirty:
+            return _remote_result(False, "Commit, stash, or move local changes and untracked files before pulling.")
+        if operation == "populate" and head:
+            return _remote_result(False, "This repo already has commits. Use Pull to update it.")
+        if operation == "pull" and not head:
+            return _remote_result(False, "Use Pull into empty repo to check out the remote.")
+        if operation == "pull" and ahead and behind and mode != "rebase":
+            return _remote_result(False, f"Branches diverged ({ahead} ahead, {behind} behind). Preview Pull with rebase to replay local commits.")
+        if mode == "rebase" and ahead and behind:
+            ignored = sh(["git", "ls-files", "-o", "-i", "--exclude-standard", "-z"], cwd=cwd)
+            paths = sh(["git", "ls-tree", "-rz", "--name-only", tip], cwd=cwd)
+            if ignored is None or paths is None:
+                return _remote_result(False, "Could not check ignored files for collisions.")
+            remote_paths = set(paths.split("\0")) - {""}
+            for path in filter(None, ignored.split("\0")):
+                if (set(str(p) for p in Path(path).parents) & remote_paths or
+                        any(p == path or p.startswith(path + "/") for p in remote_paths)):
+                    return _remote_result(False, "Move the ignored file " + path + " before rebasing.")
+
+    preview = {"repo": cwd, "local": local, "remote": remote, "branch": branch,
+               "url": re.sub(r"(https?://)[^/@]+@", r"\1", url),
+               "connection": conn.get("label", "") if conn else "",
+               "connectionId": conn.get("id") if conn else None,
+               "connectionRevision": conn.get("revision") if conn else None, "head": head, "tip": tip,
+               "ahead": ahead, "behind": behind, "dirty": dirty,
+               "operation": operation, "mode": mode, "tag": tag}
+    if action != "apply":
+        return _remote_result(True, "Git validation completed.", preview=preview, dry=True)
+    if body.get("preview") != preview:
+        return _remote_result(False, "The branch, remote or working state changed since preview. Review a fresh preview.")
+    if session.aider_status()["active"]:
+        return 423, {"ok": False, "error": "locked", "reason": "aider is running"}
+    if (sh(["git", "symbolic-ref", "--short", "HEAD"], cwd=cwd) != local
+            or sh(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd) != head):
+        return _remote_result(False, "The local branch changed. Review a fresh preview.")
+
+    if operation == "push":
+        ok, output = _run_net(push + [url] + refs, cwd=cwd, conn=conn, url=url)
+        if ok:
+            sh_full(["git", "update-ref", tracking, head, tip or "0" * len(head)], cwd=cwd)
+            if tag:
+                tag_ok, tag_output = sh_full(["git", "tag", tag, head], cwd=cwd)
+                if not tag_ok:
+                    output += "\nRemote tag created. Local tag failed: " + tag_output
+    elif operation == "populate":
+        checkout = branch if local in ("main", "master") else local
+        ok, output = _run_net(["git", "checkout", "--no-overwrite-ignore", "-b", checkout, tip], cwd=cwd)
+        if ok:
+            local = checkout
+            entry, _ = ensure_targets(cwd)
+            target = _default_target(entry)
+            if target and (target.get("remoteName"), target.get("branch")) == (remote, branch):
+                target["localBranch"] = local
+                data = read_targets_all()
+                data[cwd] = entry
+                write_targets_all(data)
+    elif mode == "rebase" and ahead and behind:
+        ok, output = _run_net(["git", "rebase", "--no-autostash", "--rebase-merges", tip], cwd=cwd)
+    else:
+        ok, output = _run_net(["git", "merge", "--ff-only", "--no-overwrite-ignore", tip], cwd=cwd)
+    if ok:
+        linked, link_output = sh_full(["git", "branch", "--set-upstream-to=" + remote + "/" + branch, local], cwd=cwd)
+        if not linked:
+            output += "\nUpdate succeeded. Could not set upstream: " + link_output
+    return _remote_result(ok, output or ("Update completed." if ok else "Git update failed."), branch=local)
+
+
+_sync_lock = threading.RLock()
+
+
 def do_sync(action, body):
-    if sh(["git", "rev-parse", "--is-inside-work-tree"]) != "true":
+    with _sync_lock:
+        return _do_sync(action, body or {})
+
+
+def _do_sync(action, body):
+
+    # Connections are device-wide (reusable host credentials, not repo-specific),
+    # so they are managed with NO repo selected — this is what lets the Connections
+    # tab work standalone.
+    if action == "connection-list":
+        return 200, {"ok": True, "connections": read_auths()}
+    if action == "connection-save":
+        conns = read_auths()
+        label = (body.get("label") or "").strip()[:60]
+        if not label:
+            return 400, {"ok": False, "error": "label required"}
+        ipref = body.get("identityPref")
+        fields = {
+            "label": label,
+            "method": (body.get("method") or "https").strip()[:12],
+            "host": (body.get("host") or "github.com").strip()[:120],
+            "username": (body.get("username") or "").strip()[:120],
+            "name": (body.get("name") or "").strip()[:120],
+            "email": (body.get("email") or "").strip()[:160],
+            "sshKey": (body.get("sshKey") or "").strip()[:1024],
+            "revision": uuid.uuid4().hex,
+            "identityPref": ipref if ipref in ("connection", "git") else "connection",
+        }
+        token = body.get("token") or ""
+        if (not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", fields["host"])
+                or fields["method"] not in ("https", "ssh", "manual")
+                or any(ch in token for ch in "\r\n")):
+            return 400, {"ok": False, "error": "invalid connection host, method or token"}
+        cid = body.get("id")
+        existing = next((c for c in conns if c.get("id") == cid), None) if cid is not None else None
+        if existing:
+            existing.update(fields)
+            if token:  # empty token on edit keeps the stored one
+                existing["token"] = token
+        else:
+            referenced = [t.get("connectionId") for entry in read_targets_all().values()
+                          if isinstance(entry, dict) for t in entry.get("targets", [])]
+            known = [c.get("id") for c in conns] + referenced
+            cid = max((value for value in known if isinstance(value, int)), default=0) + 1
+            fields["id"] = cid
+            fields["token"] = token
+            conns.append(fields)
+        write_auths(conns)
+        return 200, {"ok": True, "id": cid, "connections": conns}
+    if action == "connection-delete":
+        cid = body.get("id")
+        write_auths([c for c in read_auths() if c.get("id") != cid])
+        return 200, {"ok": True, "connections": read_auths()}
+
+    if action == "targets-all":
+        # Device-wide read: every repo's default target + the connection it uses,
+        # so the Repositories/Connections tabs can show associations for ALL repos,
+        # not just the active one.
+        conns = {c.get("id"): c for c in read_auths()}
+        out = {}
+        for key, entry in read_targets_all().items():
+            if not isinstance(entry, dict):
+                continue
+            targets = entry.get("targets") or []
+            dt = next((t for t in targets if t.get("id") == entry.get("default")), None)
+            conn = conns.get(dt.get("connectionId")) if dt else None
+            out[key] = {
+                "repoName": Path(key).name,
+                "count": len(targets),
+                "default": ({"owner": dt.get("owner"), "repo": dt.get("repo"),
+                             "branch": dt.get("branch"), "remoteName": dt.get("remoteName"),
+                             "connectionId": dt.get("connectionId")} if dt else None),
+                "connectionId": (dt.get("connectionId") if dt else None),
+                "connectionLabel": (conn.get("label") if conn else None),
+            }
+        return 200, {"ok": True, "repos": out}
+
+    if action in ("github-setup", "github-create", "github-clone"):
+        return _setup_remote(action, body)
+    if action == "ssh-pubkey":
+        key = (body.get("sshKey") or "").strip()
+        pub = os.path.expanduser(key + ".pub" if key else "~/.ssh/id_ed25519.pub")
+        if os.path.isfile(pub):
+            try:
+                public_key = Path(pub).read_text()[:8192].strip()
+                if re.match(r"^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)", public_key):
+                    return 200, {"ok": True, "pubkey": public_key, "path": pub}
+            except OSError:
+                pass
+        return 200, {"ok": False, "pubkey": "", "path": pub}
+
+    if action == "ssh-keygen":
+        home = os.path.expanduser("~")
+        sshdir = os.path.join(home, ".ssh")
+        key = os.path.join(sshdir, "id_ed25519")
+        pub = key + ".pub"
+        try:
+            os.makedirs(sshdir, exist_ok=True)
+            os.chmod(sshdir, 0o700)
+        except OSError:
+            pass
+        if not os.path.isfile(key):
+            comment = (body.get("comment") or "layaider").strip()[:120] or "layaider"
+            ok, out = sh_full(["ssh-keygen", "-t", "ed25519", "-q", "-N", "", "-f", key, "-C", comment], cwd=home)
+            if not os.path.isfile(pub):
+                return 200, {"ok": False, "output": out or "ssh-keygen failed"}
+        try:
+            return 200, {"ok": True, "pubkey": open(pub).read().strip(), "path": pub}
+        except OSError as e:
+            return 200, {"ok": False, "output": str(e)}
+
+    if not _is_work_tree():
         return 400, {"ok": False, "error": "no repo"}
 
-    # fetch is safe (no working-tree change) and stays available even while aider runs
-    if action == "fetch":
-        ok, out = sh_full(["git", "fetch", "--prune"])
-        return 200, {"ok": ok, "output": out}
+    if action in ("fetch", "preview", "apply", "pull", "push", "populate", "test-write"):
+        return _sync_remote(action, body)
 
     # test validates a connection without changing anything (read-only).
     if action == "test":
         url = (body.get("url") or "").strip()
+        if url and not _valid_remote_url(url):   # a raw client URL -> reject ext::/-opt injection
+            return 200, {"ok": False, "kind": "error", "message": "unsupported remote URL"}
         ok, out = _run_net(["git", "ls-remote", "--heads", url or "origin"], timeout=25)
         if ok:
             heads = len([ln for ln in out.splitlines() if ln.strip()])
@@ -785,9 +1630,11 @@ def do_sync(action, body):
     if action == "connect":
         url = (body.get("url") or "").strip()
         name = (body.get("name") or "origin").strip()
-        if not re.match(r"^[A-Za-z0-9._-]{1,40}$", name):
+        if not valid_remote_name(name):
             return 400, {"ok": False, "error": "bad remote name"}
         if url:
+            if not _valid_remote_url(url, allow_userinfo=False):
+                return 400, {"ok": False, "error": "unsupported remote URL"}
             remotes = (sh(["git", "remote"]) or "").split()
             if name in remotes:
                 sh_full(["git", "remote", "set-url", name, url])
@@ -808,181 +1655,99 @@ def do_sync(action, body):
                      "message": "fetched OK, but the remote has no '" + branch
                                 + "' branch yet — push to publish it and set tracking"}
 
-    # explicit write-permission probe on the configured remote; transfers nothing.
-    if action == "test-write":
-        name = (body.get("name") or "origin").strip()
-        if not re.match(r"^[A-Za-z0-9._-]{1,40}$", name):
-            return 400, {"ok": False, "error": "bad remote name"}
-        branch = _branch()
-        ok, out = _run_net(["git", "push", "--dry-run", name, branch + ":" + branch], timeout=30)
-        if ok:
-            return 200, {"ok": True, "kind": "ok", "message": "push access confirmed (dry run)"}
-        return 200, {"ok": False, "kind": _classify_git_error(out), "message": out[:600]}
+    # --- targets (a connection applied to this repo) ---
+    if action == "targets-list":
+        entry, migrated = ensure_targets()
+        return 200, {"ok": True, "default": entry.get("default"),
+                     "targets": entry.get("targets", []), "connections": read_auths(),
+                     "migrated": migrated}
 
-    if action == "ssh-pubkey":
-        pub = os.path.expanduser("~/.ssh/id_ed25519.pub")
-        if os.path.isfile(pub):
-            try:
-                return 200, {"ok": True, "pubkey": open(pub).read().strip(), "path": pub}
-            except OSError:
-                pass
-        return 200, {"ok": False, "pubkey": "", "path": pub}
+    if action in ("target-test", "target-save"):
+        return _setup_remote(action, body)
 
-    if action == "auth-list":
-        return 200, {"ok": True, "auths": read_auths()}
+    if action == "target-default":
+        key = _repo_key()
+        data = read_targets_all()
+        entry = data.get(key) or {"default": None, "targets": []}
+        t = next((x for x in entry["targets"] if x.get("id") == body.get("id")), None)
+        if not t:
+            return 400, {"ok": False, "error": "unknown target"}
+        entry["default"] = t.get("id")
+        data[key] = entry
+        write_targets_all(data)
+        rb = (t.get("remoteName") or "origin") + "/" + (t.get("branch") or _branch())
+        if sh(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/" + rb]):
+            sh_full(["git", "branch", "--set-upstream-to=" + rb])
+        return 200, {"ok": True, "default": entry["default"], "targets": entry["targets"]}
 
-    if action == "auth-save":
-        auths = read_auths()
-        label = (body.get("label") or "").strip()[:60]
-        if not label:
-            return 400, {"ok": False, "error": "label required"}
-        scopes = body.get("scopes") or []
-        if not isinstance(scopes, list):
-            scopes = []
-        scopes = [str(x).strip()[:200] for x in scopes if str(x).strip()][:50]
-        fields = {
-            "label": label,
-            "method": (body.get("method") or "https").strip()[:12],
-            "host": (body.get("host") or "github.com").strip()[:120],
-            "username": (body.get("username") or "").strip()[:120],
-            "name": (body.get("name") or "").strip()[:120],
-            "email": (body.get("email") or "").strip()[:160],
-            "scopes": scopes,
-        }
-        token = body.get("token") or ""
-        aid = body.get("id")
-        existing = next((a for a in auths if a.get("id") == aid), None) if aid is not None else None
-        if existing:
-            existing.update(fields)
-            if token:  # an empty token on edit keeps the stored one
-                existing["token"] = token
-        else:
-            aid = (max([a.get("id", 0) for a in auths] or [0]) + 1)
-            fields["id"] = aid
-            fields["token"] = token
-            auths.append(fields)
-        write_auths(auths)
-        return 200, {"ok": True, "id": aid, "auths": auths}
-
-    if action == "auth-delete":
-        aid = body.get("id")
-        write_auths([a for a in read_auths() if a.get("id") != aid])
-        return 200, {"ok": True, "auths": read_auths()}
-
-    if action == "ssh-keygen":
-        home = os.path.expanduser("~")
-        sshdir = os.path.join(home, ".ssh")
-        key = os.path.join(sshdir, "id_ed25519")
-        pub = key + ".pub"
-        try:
-            os.makedirs(sshdir, exist_ok=True)
-            os.chmod(sshdir, 0o700)
-        except OSError:
-            pass
-        if not os.path.isfile(key):
-            comment = (body.get("comment") or "layaider").strip()[:120] or "layaider"
-            ok, out = sh_full(["ssh-keygen", "-t", "ed25519", "-q", "-N", "", "-f", key, "-C", comment])
-            if not os.path.isfile(pub):
-                return 200, {"ok": False, "output": out or "ssh-keygen failed"}
-        try:
-            return 200, {"ok": True, "pubkey": open(pub).read().strip(), "path": pub}
-        except OSError as e:
-            return 200, {"ok": False, "output": str(e)}
+    if action == "target-delete":
+        key = _repo_key()
+        data = read_targets_all()
+        entry = data.get(key) or {"default": None, "targets": []}
+        t = next((x for x in entry["targets"] if x.get("id") == body.get("id")), None)
+        was_default = entry.get("default") == body.get("id")
+        entry["targets"] = [x for x in entry["targets"] if x.get("id") != body.get("id")]
+        if was_default:
+            entry["default"] = entry["targets"][0]["id"] if entry["targets"] else None
+        data[key] = entry
+        write_targets_all(data)
+        if was_default:
+            # The branch may have been tracking the deleted target's remote. Repoint
+            # the upstream to the new default (or drop it) BEFORE removing the remote,
+            # so the branch isn't left tracking a remote that no longer exists.
+            nd = next((x for x in entry["targets"] if x.get("id") == entry["default"]), None)
+            rb = (nd.get("remoteName") or "origin") + "/" + (nd.get("branch") or _branch()) if nd else None
+            if rb and sh(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/" + rb]):
+                sh_full(["git", "branch", "--set-upstream-to=" + rb])
+            else:
+                sh_full(["git", "branch", "--unset-upstream"])
+        if t and body.get("removeRemote"):
+            rn = t.get("remoteName") or "origin"
+            if rn in (sh(["git", "remote"]) or "").split():
+                sh_full(["git", "remote", "remove", rn])
+        return 200, {"ok": True, "default": entry["default"], "targets": entry["targets"]}
 
     if session.aider_status()["active"]:
         return 423, {"ok": False, "error": "locked", "reason": "aider is running"}
 
-    if action == "pull":
-        mode = body.get("mode", "ff")
-        if body.get("dry"):
-            # pull has no real --dry-run; fetch and report what WOULD integrate.
-            ok, out = _run_net(["git", "fetch", "--prune"], timeout=40)
-            if not ok:
-                return 200, {"ok": False, "dry": True, "kind": _classify_git_error(out), "output": out[:600]}
-            n = 0
-            lr = sh(["git", "rev-list", "--count", "HEAD..@{u}"])
-            if lr and lr.isdigit():
-                n = int(lr)
-            return 200, {"ok": True, "dry": True,
-                         "output": "dry run: fetched. " + str(n) + " commit(s) would be integrated by a "
-                                   + ("rebase" if mode == "rebase" else "fast-forward") + " pull. Turn off dry run to apply."}
-        args = ["git", "pull", "--rebase"] if mode == "rebase" else ["git", "pull", "--ff-only"]
-        ok, out = sh_full(args)
-        return 200, {"ok": ok, "output": out}
-
-    if action == "populate":
-        # Fill an empty (or to-be-overwritten) local branch from the remote — the
-        # "pull a GitHub into an empty git" path. checkout -B resets the branch to
-        # the remote, so the UI only offers this when the local has no commits.
-        name = (body.get("name") or "origin").strip()
-        if not re.match(r"^[A-Za-z0-9._-]{1,40}$", name):
-            return 400, {"ok": False, "error": "bad remote name"}
-        ok_f, out_f = _run_net(["git", "fetch", "--prune", name], timeout=40)
-        if not ok_f:
-            return 200, {"ok": False, "stage": "fetch", "kind": _classify_git_error(out_f), "message": out_f[:600]}
-        branch = (body.get("branch") or _branch() or "main").strip()
-        rb = name + "/" + branch
-        if not sh(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/" + rb]):
-            head = sh(["git", "rev-parse", "--abbrev-ref", name + "/HEAD"])  # e.g. origin/main
-            if head and "/" in head:
-                branch = head.split("/", 1)[1]
-                rb = name + "/" + branch
-        if not sh(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/" + rb]):
-            return 200, {"ok": False, "message": "the remote has no branch to pull in yet"}
-        ok, out = sh_full(["git", "checkout", "-B", branch, rb])
-        return 200, {"ok": ok, "output": out, "branch": branch}
-
-    if action == "push":
-        branch = _branch()
-        base = ["git", "push"] + (["--dry-run"] if body.get("dry") else []) + (["--force"] if body.get("force") else [])
-        if _upstream():
-            ok, out = sh_full(base)
-        else:
-            ok, out = sh_full(base + ["-u", "origin", branch])
-        if body.get("dry"):
-            return 200, {"ok": ok, "dry": True,
-                         "output": ("dry run: " + (out or "push would succeed")) if ok
-                                   else (out or "dry run failed")}
-        result = {"ok": ok, "output": out}
-        tag = (body.get("tag") or "").strip()
-        if ok and tag:
-            if not valid_branch(tag):
-                result["tagError"] = "invalid tag name"
-            else:
-                t = dedup_tag(tag)
-                sh(["git", "tag", t])
-                tok, tout = sh_full(["git", "push", "origin", t])
-                result["tag"] = t
-                result["tagOk"] = tok
-                result["tagOutput"] = tout
-        return 200, result
-
     if action == "abort":
-        sh(["git", "merge", "--abort"])
-        sh(["git", "rebase", "--abort"])
-        return 200, {"ok": True}
+        cwd = _repo_key()
+        if body.get("expectedRepo") and body["expectedRepo"] != cwd:
+            return _remote_result(False, "The active repository changed. Open Sync again.")
+        pending = _operation_in_progress(cwd)
+        command = {"MERGE_HEAD": "merge", "rebase-merge": "rebase", "rebase-apply": "rebase",
+                   "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}.get(pending)
+        if not command:
+            return _remote_result(False, "There is no Git operation to abort.")
+        ok, output = sh_full(["git", command, "--abort"], cwd=cwd)
+        return _remote_result(ok, output)
 
-    if action == "switch":
-        b = body.get("branch")
-        if not valid_branch(b):
+    if action in ("switch", "create"):
+        cwd = _repo_key()
+        if body.get("expectedRepo") and body["expectedRepo"] != cwd:
+            return _remote_result(False, "The active repository changed. Open Sync again.")
+        branch = body.get("branch") if action == "switch" else body.get("name")
+        if not valid_branch(branch):
             return 400, {"ok": False, "error": "bad branch"}
-        short = b.split("/", 1)[1] if b.startswith("origin/") else b
-        ok, out = sh_full(["git", "checkout", short])
-        return 200, {"ok": ok, "output": out}
-
-    if action == "create":
-        b = body.get("name")
-        if not valid_branch(b):
-            return 400, {"ok": False, "error": "bad branch name"}
-        ok, out = sh_full(["git", "checkout", "-b", b])
-        return 200, {"ok": ok, "output": out}
+        if action == "create":
+            args = ["git", "switch", "-c", branch]
+        elif body.get("remoteRef") is True:
+            if "/" not in branch:
+                return 400, {"ok": False, "error": "bad remote branch"}
+            args = ["git", "switch", "--track", "-c", branch.split("/", 1)[1], branch]
+        else:
+            args = ["git", "switch", branch]
+        ok, output = sh_full(args, cwd=cwd)
+        return _remote_result(ok, output)
 
     if action == "remote":
         url = (body.get("url") or "").strip()
         name = (body.get("name") or "origin").strip()
         if not url:
             return 400, {"ok": False, "error": "empty url"}
-        if not re.match(r"^[A-Za-z0-9._-]{1,40}$", name):
+        if not _valid_remote_url(url, allow_userinfo=False):
+            return 400, {"ok": False, "error": "unsupported remote URL"}
+        if not valid_remote_name(name):
             return 400, {"ok": False, "error": "bad remote name"}
         remotes = (sh(["git", "remote"]) or "").split()
         if name in remotes:
@@ -1012,12 +1777,23 @@ def do_sync(action, body):
     if action == "identity":
         name = (body.get("name") or "").strip()
         email = (body.get("email") or "").strip()
+        scope = body.get("scope") or "repo"
+        if scope not in ("repo", "global"):
+            return 400, {"ok": False, "error": "bad scope"}
         if not name or not email or "\n" in name or "\n" in email \
                 or len(name) > 120 or len(email) > 160:
             return 400, {"ok": False, "error": "name and email required"}
-        ok1, o1 = sh_full(["git", "config", "user.name", name])
-        ok2, o2 = sh_full(["git", "config", "user.email", email])
-        return 200, {"ok": ok1 and ok2, "output": (o1 + " " + o2).strip()}
+        # Capture before/after so the UI can show the consequence (precaution for a
+        # config-mutating action). scope "global" writes ~/.gitconfig; "repo" writes
+        # the active repo's .git/config.
+        gargs = ["git", "config"] + (["--global"] if scope == "global" else [])
+        before = {"name": sh(gargs + ["user.name"]) or "",
+                  "email": sh(gargs + ["user.email"]) or ""}
+        ok1, o1 = sh_full(gargs + ["user.name", name])
+        ok2, o2 = sh_full(gargs + ["user.email", email])
+        return 200, {"ok": ok1 and ok2, "scope": scope,
+                     "before": before, "after": {"name": name, "email": email},
+                     "output": (o1 + " " + o2).strip()}
 
     return 400, {"ok": False, "error": "unknown action"}
 
@@ -1083,7 +1859,7 @@ def do_write(action, body):
 
     if action == "tag":
         name = body.get("name") or ""
-        if not (h and HEX.match(h)) or not TAGRE.match(name):
+        if not (h and HEX.match(h)) or not valid_branch(name):
             return 400, {"ok": False, "error": "bad args"}
         return 200, {"ok": sh(["git", "tag", name, h]) is not None}
 

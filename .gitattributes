@@ -1,0 +1,5 @@
+# Layaider runs on Linux (Debian/Termux). Keep shell scripts and Python source
+# LF-only so a Windows checkout (core.autocrlf=true) never ships CRLF that would
+# break `bash tests/run.sh` / shebang scripts on the device.
+*.sh   text eol=lf
+*.py   text eol=lf

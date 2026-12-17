@@ -1,0 +1,44 @@
+# Layaider — release manifest (single source of truth for "what ships public").
+#
+# The dev repo (DevLayaider) tracks EVERYTHING, including internal/ working docs.
+# The PUBLIC repo (layaiderdev/Layaider) must only ever receive the [ship] set.
+# scripts/release_prep.sh reads this file, classifies every tracked file, and:
+#   - if any tracked file matches NEITHER list (or BOTH) -> it is a SURPRISE:
+#     nothing is copied; the surprises are written to tests/results/
+#     release-review-needed.txt for you to classify here first.
+#   - only when every tracked file is classified 1:1 does it copy the [ship]
+#     set into the release folder and secret-scan the copy.
+#
+# Globs match repo-relative paths; `*` matches across '/', so `dir/**` = whole subtree.
+# Keep this file in sync with internal/FILE_TREE.md's visibility tags. Adding a new
+# top-level file or folder will (by design) surface as a surprise until classified.
+#
+# One axis: [ship] / [no-ship] — release classification (every tracked file must be in
+# exactly one). release_prep.sh enforces this 1:1. Copying Layaider to the phone is now
+# ProCo's job (its dev/working profiles), so there is no [phone-exclude] axis here.
+
+[ship]
+main.py
+README.md
+LICENSE
+.gitignore
+.gitattributes
+config.example.json
+docs/**
+src/**
+public/**
+tests/run.sh
+tests/test_security.py
+scripts/validate.sh
+scripts/public_check.sh
+scripts/release_prep.sh
+scripts/release.manifest
+
+[no-ship]
+internal/**
+.claude/**
+scripts/public_check.local
+scripts/public_check.allow
+scripts/.public_check_ref
+DEV
+config.json

@@ -44,11 +44,18 @@ tmux -V
 ## 2. Get the code
 
 Place Layaider where you want it to live (the install path you will confirm at
-first run, e.g. `~/layaider`):
+first run, e.g. `~/layaider`). Clone the repository:
 
 ```sh
-git clone <your-fork-url> ~/layaider      # or copy the files into ~/layaider
+git clone https://github.com/layaiderdev/Layaider ~/layaider
 cd ~/layaider
+```
+
+(Or clone your own fork, or just copy the files into `~/layaider` by hand.) To
+update an existing install later, pull the latest from inside the install dir:
+
+```sh
+cd ~/layaider && git pull
 ```
 
 ## 3. First-time initialization
@@ -72,7 +79,6 @@ the default):
 What it does:
 
 - validates each path (read/write test) and creates the workspace directory;
-- generates `project_hooks.py` if absent (see section 6);
 - if Layaider is nested inside another git repository (including a root
   checkout at `/`), appends an isolation block to that repo's `.gitignore` so it
   never tracks Layaider's tree;
@@ -131,70 +137,110 @@ can attach a terminal to watch it directly:
 tmux attach -t la-aider
 ```
 
-## 6. project_hooks.py
+## 6. Managing services and servers
 
-`project_hooks.py` holds your own, project-specific start/stop macros and
-service definitions. It is auto-generated with safe no-op defaults, so a fresh
-install has zero coupling to any particular project. Edit it to declare services
-that appear under the Processes/System views:
+Internal servers and services are managed natively from the **Servers** tab — add,
+start/stop/restart, discover what's listening (with the listening socket's owner
+PID for live status), set health checks, and pin status to the header. Layaider
+keeps its own registry at `~/.layaider/servers.json` and never reads or writes any
+other tool's configuration. (There is no `project_hooks.py` — that earlier coupling
+has been removed.)
 
-```python
-def list_services(ctx):
-    return [{"id": "web", "name": "web", "type": "http", "port": 8000}]
+The **Bashrc** tab edits `~/.bashrc` directly: every save is syntax-checked with
+`bash -n` and snapshots the current file onto a rolling 5-slot backup queue under
+`~/.rcman_backups/` (plus manual snapshots), so you can view, diff, and restore.
 
-def service_status(ctx, service_id):
-    # return {"id": ..., "up": bool, "detail": str}
-    ...
+## 7. config reference (two files)
 
-def start_service(ctx, service_id):
-    import subprocess
-    if service_id == "web":
-        subprocess.Popen(["python3", "-m", "http.server", "8000"],
-                         cwd=ctx["git_workspace_root"], shell=False,
-                         stdin=subprocess.DEVNULL)
-        return {"ok": True, "output": "started"}
-    return {"ok": False, "output": "unknown service"}
-```
+Config is split into **two files** so the same install runs unedited on Windows, WSL,
+and the phone:
 
-Rule: never build shell command strings — always use `subprocess` argument
-arrays with `shell=False`. `ctx` gives you `install_path`, `debian_base_path`,
-`git_workspace_root`, `active_repo`, and `session_name`.
+- **`config.json`** — the **project config**, in the install dir. Device-agnostic
+  settings + the repo **roster**. Travels *with* Layaider between your devices.
+- **`~/.layaider/device.json`** — the **device config**, a local *cookie*: this
+  machine's paths, shell, label. **Never copied** — each device generates its own.
 
-## 7. config.json reference
+### `config.json` (travels)
 
 ```jsonc
 {
-  "version": 1,
-  "server": { "host": "127.0.0.1", "port": 7070 },
-  "paths": {
-    "install_path": "",            // Layaider source root
-    "debian_base_path": "/",       // proot/Debian root filesystem
-    "git_workspace_root": "",      // default managed-projects directory
-    "project_hook_file": "project_hooks.py",
-    "state_dir": "~/.layaider"     // owned state (keys, history, live log)
+  "version": 3,
+  "server": {
+    "host": "127.0.0.1", "port": 7070,
+    "allowed_hosts": []              // extra Host names to accept (reverse-proxy only)
   },
-  "repos": { "active": "", "extra": [], "scan_depth": 2 },
   "session": {
-    "name": "la-aider",            // tmux session name
-    "shell": "bash -lic",          // login+interactive wrapper for PATH
-    "engine": "aider"              // native aider adapter
+    "name": "la-aider",             // tmux session name
+    "engine": "aider"               // native aider adapter
   },
-  "scan": { "stub_max_lines": 2, "stub_exts": [".js", ".mjs"] }
+  "scan": { "stub_max_lines": 2, "stub_exts": [".js", ".mjs"] },
+  "identity": { "name": "", "email": "", "github_user": "" },
+  "repos": {
+    "scan_depth": 2,                // how deep to scan the workspace for repos
+    "list": [                       // the roster: one entry per PHYSICAL project,
+      {                             // with its access path per environment
+        "id": "dreamblob-3f9c",
+        "name": "DreamBlob",
+        "paths": {                  // same files, reached differently per device
+          "windows-laptop": "Z:\\root\\DreamBlob",
+          "linux-phone":    "/root/DreamBlob"
+        }
+      }
+    ]
+  }
 }
 ```
 
-`install_path` and `git_workspace_root` are filled at first run; leaving either
-empty makes Layaider treat the config as unconfigured and re-run setup.
+### `~/.layaider/device.json` (local, never copied)
+
+```jsonc
+{
+  "env": "windows-laptop",          // this device's id: <platform>-<hostname>
+  "label": "",                      // optional friendly name (click the env chip to set)
+  "paths": {
+    "install_path": "",             // Layaider source root on THIS device
+    "debian_base_path": "/",        // proot/Debian root filesystem
+    "git_workspace_root": "",       // default managed-projects directory
+    "state_dir": "~/.layaider"      // owned state (keys, history, live log)
+  },
+  "session": { "shell": "bash -lic" }  // this device's shell wrapper for PATH
+}
+```
+
+The device is *configured* once its `install_path` is set (filled at first run).
+`git_workspace_root` is optional — a repository is chosen **after the page loads**, not
+at launch. A project reached at different paths on different devices (e.g. via a mounted
+drive) is **one** roster entry with a path per environment; a project only present in
+one environment shows greyed ("not on this device") until you link a local folder to it.
 
 ## 8. Run the tests
+
+The full runner validates a build end to end — environment/tools, Python syntax,
+backend import smoke, JS syntax, and the guardrail unit suite — with a single
+PASS/FAIL banner (it writes a log to `tests/results/`, which is gitignored):
+
+```sh
+bash tests/run.sh
+```
+
+Tip — run it from anywhere with an alias that also drops you into the install dir
+first. Replace `~/layaider` with your install path. Add to `~/.bashrc`:
+
+```sh
+alias laytest='cd ~/layaider && bash tests/run.sh'
+alias laycheck='cd ~/layaider && bash scripts/public_check.sh'
+```
+
+To run just the unit suite directly:
 
 ```sh
 python3 tests/test_security.py
 ```
 
-Expect the path-validation, repository-discovery, `.gitignore`-guardrail,
-init, secret-handling, and session-lifecycle checks to pass. git-dependent and
-tmux-dependent tests skip automatically if those tools are missing.
+Expect the path-validation, repository-discovery, `.gitignore`-guardrail, init,
+secret-handling, session-lifecycle, and server-registry checks to pass.
+git-dependent and tmux-dependent tests skip automatically if those tools are
+missing.
 
 ## 9. Troubleshooting
 
@@ -211,58 +257,16 @@ tmux-dependent tests skip automatically if those tools are missing.
 
 ## 10. Release checklist (for publishing a fork)
 
-- Add a `LICENSE` file (Layaider ships without one).
-- Remove the retired monolith `layaider.py` if present in your tree.
-- Run `python3 tests/test_security.py` on-device.
-- Confirm no secrets are committed: `config.json` carries none, and
-  `~/.layaider` (state, keys) is outside the repo.
+- Layaider is licensed under Apache-2.0 (`LICENSE`); update the copyright line to
+  your name/org if you fork.
+- Run the full suite on-device: `bash tests/run.sh` (alias `laytest`) — or the
+  lighter `python3 tests/test_security.py`.
+- Confirm no secrets/personal data are committed — run `bash scripts/public_check.sh`
+  (alias `laycheck`). `config.json` carries no keys, and `~/.layaider` (state,
+  keys) lives outside the repo.
 
-## Connecting a remote (GitHub and others)
+## GitHub and Git sync
 
-The Sync tab has a guided **Connect a remote** panel with three methods. Each
-builds the correct URL for you and has a **test connection** button (a
-read-only `git ls-remote`) so you can confirm credentials before saving.
-Required fields are marked; the remote name defaults to `origin` but you can set
-your own.
-
-GitHub removed password authentication for git in 2021 — you authenticate with a
-token (HTTPS) or an SSH key, not your account password.
-
-### Method 1 — HTTPS + token (simplest)
-
-1. Create a token: a [fine-grained token](https://github.com/settings/personal-access-tokens)
-   (give it the target repository, Contents: read & write) — or a
-   [classic token](https://github.com/settings/tokens) with the `repo` scope.
-   Copy it immediately; GitHub shows it only once.
-2. In the panel, fill Owner, Repository, your GitHub username, and the token.
-   The URL is assembled as `https://USERNAME:TOKEN@github.com/OWNER/REPO.git` —
-   you never type that format yourself.
-3. **Test connection** → fix anything it flags → **save remote**.
-
-The token is stored only in this repo's git config on this device. To change
-wrong credentials later, just re-enter and save again.
-
-### Method 2 — SSH key (no token, good for repeated use)
-
-1. **show / generate key** creates an Ed25519 key on the device (if one doesn't
-   exist) and shows the **public** key.
-2. Copy it and add it at [GitHub → SSH keys](https://github.com/settings/keys)
-   (New SSH key).
-3. Fill Owner + Repository (URL becomes `git@github.com:OWNER/REPO.git`),
-   **test connection**, then **save remote**.
-
-### Method 3 — Manual URL (any host)
-
-Paste a complete remote URL (GitHub Enterprise, GitLab, Bitbucket, a private
-server, etc.) and save. Use this if you already have the exact URL.
-
-### Higher-level options (not required)
-
-If `gh` (GitHub CLI) is installed, the panel notes you can also run
-`gh auth login` in a terminal for a browser-based login; Git Credential Manager
-is another option. Layaider doesn't require either, and doesn't use OAuth.
-
-### git identity
-
-Set **git identity** (name + email) in the same tab — commits use it, and a
-missing identity can cause pushes to be rejected or mis-attributed.
+Use [GitHub setup and sync](GIT_SYNC.md) to connect a local repository, clone,
+create a GitHub repo, or review updates between devices. The guide also covers
+publishing changes from a downloaded ZIP while preserving Git history.

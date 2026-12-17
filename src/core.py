@@ -9,12 +9,14 @@ source files when falling back to the install root (pre-Phase-3).
 """
 
 import os
+import re
 import json
 import time
 import socket
 import shutil
 import mimetypes
 import subprocess
+import concurrent.futures
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -76,11 +78,17 @@ def probe_port(port):
         return False
 
 
+# When no explicit cwd is given these run against the active repo. With no repo
+# selected the cwd would fall back to the server's own working directory (the
+# Layaider checkout, itself a git repo), so a bare git command could operate on
+# Layaider instead. Guard that: no repo context => no-op, never the server cwd.
 def sh(args, cwd=None):
+    rc = cwd or config.active_repo()
+    if not rc:
+        return None
     try:
         out = subprocess.run(
-            args, cwd=cwd or config.active_repo(),
-            capture_output=True, text=True, timeout=4,
+            args, cwd=rc, capture_output=True, text=True, timeout=4,
         )
         return out.stdout.rstrip("\r\n") if out.returncode == 0 else None
     except Exception:
@@ -88,8 +96,11 @@ def sh(args, cwd=None):
 
 
 def sh_full(args, cwd=None):
+    rc = cwd or config.active_repo()
+    if not rc:
+        return False, "no active repository"
     try:
-        out = subprocess.run(args, cwd=cwd or config.active_repo(),
+        out = subprocess.run(args, cwd=rc,
                              capture_output=True, text=True, timeout=8)
         return out.returncode == 0, ((out.stdout or "") + (out.stderr or "")).strip()
     except Exception as e:
@@ -97,12 +108,107 @@ def sh_full(args, cwd=None):
 
 
 def sh_raw(args, cwd=None):
+    rc = cwd or config.active_repo()
+    if not rc:
+        return False, ""
     try:
-        out = subprocess.run(args, cwd=cwd or config.active_repo(),
+        out = subprocess.run(args, cwd=rc,
                              capture_output=True, text=True, timeout=8)
         return out.returncode == 0, out.stdout
     except Exception:
         return False, ""
+
+
+# --- JSON state store (atomic + 0600) ---------------------------------------
+# Shared by git.py (git_auth.json / targets.json) and servers.py (servers.json).
+# The 0600 mode is a POSIX single-user guarantee (Termux/Debian, the runtime
+# target); on Windows the bits aren't enforced the same way. read_json keeps
+# only IO + JSON parsing here — shape validation stays in each caller.
+
+def read_json(path, default):
+    try:
+        p = Path(path)
+        if p.is_file():
+            return json.loads(p.read_text())
+    except (OSError, ValueError):
+        pass
+    return default
+
+
+def write_json_secure(path, obj):
+    p = Path(path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    tmp = str(p) + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            f.write(json.dumps(obj, indent=2))
+        os.replace(tmp, str(p))
+    except OSError:
+        return False
+    try:
+        os.chmod(str(p), 0o600)
+    except OSError:
+        pass
+    return True
+
+
+# --- /proc process helpers --------------------------------------------------
+# Shared by api.py and servers.py. pid is normalized to str internally so both
+# int and str pids work; any failure (missing proc, parse error) -> None.
+
+def proc_cwd(pid):
+    try:
+        return os.readlink("/proc/%s/cwd" % pid)
+    except Exception:
+        return None
+
+
+def proc_uptime(pid):
+    try:
+        up = float(read_text("/proc/uptime").split()[0])
+        blob = read_text("/proc/%s/stat" % pid)
+        # comm (field 2) is parenthesized and may contain spaces/parens; parse the
+        # fields AFTER the last ')'. starttime is field 22 -> index 19 of the rest.
+        rest = blob[blob.rindex(")") + 1:].split()
+        start = int(rest[19])
+        return int(up - start / os.sysconf("SC_CLK_TCK"))
+    except Exception:
+        return None
+
+
+# --- listening TCP ports (plain set) ----------------------------------------
+# The ss + procfs + dashboard-port union. Returns a set; callers apply their own
+# ordering/contract. servers.py keeps its richer _listening_detail (owner-pid map)
+# and only delegates here for the plain port-set fallback.
+
+def listening_ports():
+    ports = set()
+    out = sh(["ss", "-ltn"], cwd="/")
+    if out:
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[0].upper() == "LISTEN":
+                p = parts[3].rsplit(":", 1)[-1]
+                if p.isdigit():
+                    ports.add(int(p))
+    # Always union procfs too — ss can silently miss listeners (IPv6-only or
+    # permission-limited under proot), e.g. sshd on :22 reading as not-listening.
+    for fn in ["/proc/net/tcp", "/proc/net/tcp6"]:
+        try:
+            for line in read_text(fn).splitlines()[1:]:
+                f = line.split()
+                if len(f) >= 4 and f[3] == "0A":
+                    ports.add(int(f[1].split(":")[1], 16))
+        except Exception:
+            pass
+    try:
+        ports.add(config.server_port())
+    except Exception:
+        pass
+    return ports
 
 
 # Domain modules imported after the helpers above are defined (avoids cycles).
@@ -111,9 +217,67 @@ import session
 import storage
 import api
 import servers
+import bashrc
+import scan
+import themes
+
+
+# --- request origin guard (DNS-rebinding + cross-site defense) ---------------
+# Layaider binds 127.0.0.1 only, but a malicious web page can still try to drive
+# the local API from the victim's browser (CSRF) or via DNS-rebinding (a hostile
+# domain re-resolved to 127.0.0.1). We require the Host header to be a known-local
+# name and reject any cross-origin Origin/Referer. Reverse-proxy deployments add
+# their public host to server.allowed_hosts in config.json.
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _norm_host(h):
+    """Bare hostname from a Host header / URL host: strip brackets + port, lower."""
+    h = (h or "").strip().lower()
+    if h.startswith("["):                       # [::1]:7070 or [::1]
+        return h[1:].split("]", 1)[0]
+    return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+
+def request_origin_ok(host_hdr, origin, referer, allowed):
+    """True if a request is same-origin / local. The Host header's host must be in
+    the allowlist (blocks DNS-rebinding evil.com -> 127.0.0.1) and any Origin or
+    Referer host must be too (blocks a foreign site driving the local API). Pure
+    and testable; the Handler supplies the request headers + configured allowlist."""
+    allow = {_norm_host(a) for a in allowed}
+    host = _norm_host(host_hdr)
+    if host and host not in allow:
+        return False
+    src = origin or referer
+    if src:
+        try:
+            sh = (urlparse(src).hostname or "").lower()
+        except Exception:
+            sh = ""
+        if sh and sh not in allow:
+            return False
+    return True
+
+
+def allowed_hosts():
+    hosts = set(LOOPBACK_HOSTS)
+    try:
+        srv = config.get_config().get("server", {}) or {}
+        if srv.get("host"):
+            hosts.add(str(srv["host"]))
+        extra = srv.get("allowed_hosts")
+        if isinstance(extra, list):
+            hosts.update(str(x) for x in extra)
+    except Exception:
+        pass
+    return hosts
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _origin_ok(self):
+        return request_origin_ok(self.headers.get("Host"), self.headers.get("Origin"),
+                                 self.headers.get("Referer"), allowed_hosts())
     def log_message(self, *args):
         pass
 
@@ -176,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
                     drained_rounds = 0
                     continue  # keep reading while there's a backlog
                 # caught up: heartbeat + end-detection
-                if not session._tmux_has_session(CONFIG["AIDER_SESSION"]):
+                if not session._tmux_has_session(config.session_name()):
                     drained_rounds += 1
                     if drained_rounds >= 2:  # ~1s grace for pipe-pane's trailing flush
                         self.wfile.write(b"event: end\ndata: end\n\n")
@@ -195,6 +359,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
     def do_GET(self):
+        if not self._origin_ok():
+            return self._send(403, "text/plain", b"forbidden")
         parsed = urlparse(self.path)
         path, q = parsed.path, parse_qs(parsed.query)
         if path == "/api/ping":
@@ -216,6 +382,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(session.read_aider_history())
         if path == "/api/aider/stream":
             return self._sse_aider_stream()
+        if path == "/api/settings":
+            try:
+                return self._json(api.settings_info())
+            except Exception as e:
+                return self._json({"error": str(e)}, 500)
+        if path == "/api/themes":
+            return self._json(themes.list_themes())
+        if path == "/api/themes/read":
+            return self._json(themes.read_theme(q.get("name", [""])[0]))
         if path == "/api/status":
             try:
                 self._json(api.build_status())
@@ -224,10 +399,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/repos":
             repos = config.discover_repos()
-            for r in repos:
-                r["branch"] = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=r["path"])
+
+            def _branch(r):
+                if not config.is_git_repo(r["path"]):
+                    return None
+                return sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=r["path"])
+
+            if repos:
+                with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=min(8, len(repos))) as ex:
+                    branches = list(ex.map(_branch, repos))
+                for r, b in zip(repos, branches):
+                    r["branch"] = b
             act = config.active_repo()
-            return self._json({"repos": repos, "active": act, "active_valid": config.is_git_repo(act)})
+            return self._json({"repos": repos, "active": act,
+                               "active_valid": config.is_git_repo(act),
+                               "env": config.current_env(), "envLabel": config.env_label(),
+                               "environments": config.known_environments()})
         if path == "/api/git/changes":
             return self._json(git.git_changes())
         if path == "/api/git/log":
@@ -282,6 +470,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(git.files_list(q.get("path", [""])[0], q.get("show", ["0"])[0] == "1"))
         if path == "/api/servers":
             return self._json(servers.snapshot())
+        if path == "/api/bashrc":
+            return self._json(bashrc.snapshot())
+        if path == "/api/scan":
+            return self._json(scan.snapshot())
         if path == "/api/system":
             return self._json(api.system_info())
         if path == "/api/system/procs":
@@ -321,6 +513,8 @@ class Handler(BaseHTTPRequestHandler):
         self._serve_static(path)
 
     def do_POST(self):
+        if not self._origin_ok():
+            return self._send(403, "text/plain", b"forbidden")
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
@@ -328,9 +522,22 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except Exception:
             body = {}
+        if path == "/api/themes":
+            code, payload = themes.do_themes(body)
+            return self._json(payload, code)
         if path == "/api/repo":
-            ok = config.set_active(body.get("path"))
-            return self._json({"ok": ok, "active": config.active_repo()}, 200 if ok else 400)
+            p = body.get("path")
+            if config.set_active(p):
+                config.add_to_catalog(p)   # record in the shared, env-tagged catalog
+                return self._json({"ok": True, "active": config.active_repo()})
+            # Not switched — tell the client whether the path is a real folder that
+            # simply lacks git (offer to init it in place) vs a missing/new path
+            # (offer to create one), so the repo picker can prompt instead of dead-ending.
+            rp = str(Path(p).expanduser()) if isinstance(p, str) and p else ""
+            exists = bool(rp) and os.path.isdir(rp)
+            return self._json({"ok": False, "active": config.active_repo(), "path": rp,
+                               "exists": exists,
+                               "can_init": exists and not config.is_git_repo(rp)}, 400)
         if path == "/api/repo/init":
             p = body.get("path")
             if not p or not isinstance(p, str):
@@ -344,14 +551,34 @@ class Handler(BaseHTTPRequestHandler):
                 sh(["git", "init"], cwd=rp)
             if config.is_git_repo(rp):
                 config.set_active(rp)
+                config.add_to_catalog(rp)
                 return self._json({"ok": True, "active": config.active_repo()})
             return self._json({"ok": False, "error": "init failed"}, 400)
         if path == "/api/repo/forget":
-            p = body.get("path")
-            if not p or not isinstance(p, str):
-                return self._json({"ok": False, "error": "bad path"}, 400)
-            config.forget_repo(p)
+            # ref = a roster id (preferred) or a path. Optional env: drop only that
+            # environment's access path (prune a greyed entry); otherwise drop the
+            # whole project + clear the active selection if it pointed here.
+            ref = body.get("id") or body.get("path")
+            if not ref or not isinstance(ref, str):
+                return self._json({"ok": False, "error": "bad id/path"}, 400)
+            env = body.get("env") if isinstance(body.get("env"), str) and body.get("env") else None
+            if env:
+                config.remove_from_catalog(ref, env)
+            else:
+                p = body.get("path")
+                if isinstance(p, str) and p:
+                    config.forget_repo(p)   # clear the active selection if it matches
+                config.remove_from_catalog(ref)
             return self._json({"ok": True, "active": config.active_repo()})
+        if path == "/api/repo/associate":
+            # Declare a local path to be the SAME physical project as an existing
+            # roster entry (e.g. the phone's /root/proj == Windows' Z:\root\proj).
+            rid = body.get("id")
+            p = body.get("path")
+            if not rid or not isinstance(rid, str) or not p or not isinstance(p, str):
+                return self._json({"ok": False, "error": "id and path required"}, 400)
+            ok = config.associate_path(rid, p)
+            return self._json({"ok": bool(ok), "active": config.active_repo()})
         if path == "/api/repo/deinit":
             # Remove the .git folder (de-init), keeping the files. Only for repos
             # Layaider already manages, so it can't be aimed at arbitrary paths.
@@ -371,6 +598,20 @@ class Handler(BaseHTTPRequestHandler):
             action = path[len("/api/servers/"):]
             try:
                 code, payload = servers.do_servers(action, body)
+            except Exception as e:
+                code, payload = 500, {"ok": False, "error": str(e)}
+            return self._json(payload, code)
+        if path.startswith("/api/bashrc/"):
+            action = path[len("/api/bashrc/"):]
+            try:
+                code, payload = bashrc.do_bashrc(action, body)
+            except Exception as e:
+                code, payload = 500, {"ok": False, "error": str(e)}
+            return self._json(payload, code)
+        if path.startswith("/api/scan/"):
+            action = path[len("/api/scan/"):]
+            try:
+                code, payload = scan.do_scan(action, body)
             except Exception as e:
                 code, payload = 500, {"ok": False, "error": str(e)}
             return self._json(payload, code)
@@ -419,6 +660,8 @@ class Handler(BaseHTTPRequestHandler):
                     code, payload = storage.do_aider_blueprint(body)
                 elif path == "/api/aider/options":
                     code, payload = storage.do_aider_options(body)
+                elif path == "/api/aider/preset":
+                    code, payload = storage.do_aider_preset(body)
                 elif path == "/api/aider/launch":
                     code, payload = session.do_aider_launch(body)
                 elif path.startswith("/api/aider/list/"):
@@ -454,7 +697,10 @@ def run_server(cfg=None):
         config.set_config(cfg)
     host, port = config.server_host(), config.server_port()
     srv = ThreadingHTTPServer((host, port), Handler)
-    print("Layaider: http://%s:%d   repo: %s" % (host, port, config.active_repo()))
+    # No repo is resolved at boot: the app starts with none selected and the
+    # remembered repo (if any) is applied after the page loads. Show the
+    # environment instead of a repo so a phone config can't print a phone path.
+    print("Layaider: http://%s:%d   [env: %s]" % (host, port, config.current_env()))
     try:
         started = servers.boot()   # start autostart-enabled managed servers
         if started:

@@ -4,9 +4,6 @@
 # The committed template is config.example.json.
 config.json
 
-# User-owned project hooks (auto-generated on first run; holds your own macros).
-project_hooks.py
-
 # Owned state directory, if it ever resolves inside the repo.
 .layaider/
 
@@ -21,6 +18,16 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# Test-runner output (tests/run.sh writes logs here; the runner itself is tracked).
+tests/results/
+
+# Public-readiness scanner: local literal needles (personal strings/secrets) and
+# the saved release-folder reference. The engine (scripts/public_check.sh) is
+# tracked; these two never ship.
+scripts/public_check.local
+scripts/public_check.allow
+scripts/.public_check_ref
+
 # Editor / OS cruft.
 .DS_Store
 *.swp
@@ -28,10 +35,16 @@ __pycache__/
 # Developer-mode sentinel (never commit; users must not inherit dev mode).
 DEV
 
-# Internal dev/working docs — never published. Anything dropped in internal/
-# (ledgers, planning, reviews, audits, prior-architecture notes) is ignored
-# automatically; see internal/README.md.
-/internal/
+# Internal dev/working docs are TRACKED in the dev repo (DevLayaider) now, and kept
+# out of PUBLIC releases by scripts/release.manifest ([no-ship] internal/**) + the
+# scripts/release_prep.sh gate — not by gitignore. Only generated captures stay out.
+internal/**/*.log
+internal/dev/real-live-buffer.log
 
 # Local dev tooling (WSL preview launch config, local settings).
 /.claude/
+
+# Eddy dev ticket board moved to its own repo (C:\Projects\_eddy). If that external
+# tool is ever pointed at a project in THIS repo, it writes a per-project .eddy/ store —
+# never commit it.
+.eddy/

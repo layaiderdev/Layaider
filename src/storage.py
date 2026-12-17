@@ -7,9 +7,31 @@ its own native paths.
 import os
 import re
 import json
-from pathlib import Path
+import threading
+import urllib.request
+import urllib.error
 
 import config
+
+
+# Serializes the read-modify-write cycles of the pipe-delimited state writers so
+# concurrent updates can't lose each other's changes.
+_write_lock = threading.Lock()
+
+
+def _atomic_write_text(path, text):
+    """Write text to <path>.tmp, chmod it 0600 *before* swapping it into place,
+    then os.replace onto path. Mirrors git.write_auths' tmp->os.replace pattern,
+    but chmods the temp file first so the secret keys file never exists with
+    default perms — even for a moment."""
+    tmp = str(path) + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, str(path))
 
 
 def aider_dir():
@@ -28,10 +50,6 @@ def aider_dir():
             except Exception:
                 pass
     return d
-
-
-# Back-compat alias for any external caller; prefer aider_dir().
-orch_dir = aider_dir
 
 
 AIDER_LISTS = {
@@ -220,7 +238,7 @@ def read_list(name):
 def write_list(name, rows):
     aider_dir().mkdir(parents=True, exist_ok=True)
     lines = ["|".join(r) for r in rows]
-    _list_path(name).write_text("\n".join(lines) + ("\n" if lines else ""))
+    _atomic_write_text(_list_path(name), "\n".join(lines) + ("\n" if lines else ""))
 
 
 def _validate_row(name, values):
@@ -299,30 +317,27 @@ def _bp_role_model(b, role):
 def write_keys(rows):
     aider_dir().mkdir(parents=True, exist_ok=True)
     lines = ["|".join((r.get(k, "") or "") for k in KEYS_FIELDS) for r in rows]
-    p = _keys_path()
-    p.write_text("\n".join(lines) + ("\n" if lines else ""))
-    try:
-        os.chmod(p, 0o600)
-    except OSError:
-        pass
+    _atomic_write_text(_keys_path(), "\n".join(lines) + ("\n" if lines else ""))
 
 
 def set_key(nick, var, token, desc):
-    rows = read_keys_raw()
-    for r in rows:
-        if r["nick"] == nick:
-            r["var"] = var
-            if token != "":          # blank token on edit = keep existing secret
-                r["token"] = token
-            r["desc"] = desc
-            write_keys(rows)
-            return
-    rows.append({"nick": nick, "var": var, "token": token, "desc": desc})
-    write_keys(rows)
+    with _write_lock:
+        rows = read_keys_raw()
+        for r in rows:
+            if r["nick"] == nick:
+                r["var"] = var
+                if token != "":      # blank token on edit = keep existing secret
+                    r["token"] = token
+                r["desc"] = desc
+                write_keys(rows)
+                return
+        rows.append({"nick": nick, "var": var, "token": token, "desc": desc})
+        write_keys(rows)
 
 
 def delete_key(nick):
-    write_keys([r for r in read_keys_raw() if r["nick"] != nick])
+    with _write_lock:
+        write_keys([r for r in read_keys_raw() if r["nick"] != nick])
 
 
 def read_blueprints():
@@ -340,7 +355,8 @@ def read_blueprints():
 def write_blueprints(rows):
     aider_dir().mkdir(parents=True, exist_ok=True)
     lines = ["|".join(r[k] for k in BLUEPRINT_FIELDS) for r in rows]
-    (aider_dir() / "blueprints.list").write_text("\n".join(lines) + ("\n" if lines else ""))
+    _atomic_write_text(aider_dir() / "blueprints.list",
+                       "\n".join(lines) + ("\n" if lines else ""))
 
 
 def _ids(name):
@@ -414,7 +430,102 @@ def read_bp_options():
 
 def write_bp_options(d):
     aider_dir().mkdir(parents=True, exist_ok=True)
-    _bp_options_path().write_text(json.dumps(d, indent=2))
+    _atomic_write_text(_bp_options_path(), json.dumps(d, indent=2))
+
+
+# --- Free-model routing (per-blueprint OpenRouter fallback list) --------------
+# A blueprint's entry, keyed by name (mirrors blueprint_options.json), holds the
+# ordered *bare* OpenRouter model ids used as the extra_body.models fallback array
+# for in-process 429 failover. A non-empty "fallbacks" is the single signal that a
+# blueprint is a "free-model" blueprint (drives .aider.model.settings.yml emission
+# and the CONVENTIONS read-injection). This is a non-secret file — plain write_text.
+
+def _bp_routing_path():
+    return aider_dir() / "blueprint_routing.json"
+
+
+def read_bp_routing():
+    return _read_json(_bp_routing_path(), {})
+
+
+def write_bp_routing(d):
+    aider_dir().mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(_bp_routing_path(), json.dumps(d, indent=2))
+
+
+def blueprint_is_free(name):
+    # A blueprint is "free-model" iff it carries a routing entry (drives the
+    # .aider.model.settings.yml emission + CONVENTIONS injection at launch).
+    return name in read_bp_routing()
+
+
+def blueprint_fallbacks(name):
+    r = read_bp_routing().get(name) or {}
+    fb = r.get("fallbacks")
+    return [str(x) for x in fb] if isinstance(fb, list) else []
+
+
+def _strip_openrouter_prefix(s):
+    # OpenRouter's own model ids carry no "openrouter/" prefix — that segment is an
+    # aider/litellm routing artifact. Entries inside extra_body.models are sent
+    # verbatim, so they must be bare; strip exactly one leading "openrouter/".
+    s = (s or "").strip()
+    return s[len("openrouter/"):] if s.startswith("openrouter/") else s
+
+
+# --- CONVENTIONS scaffolding (Layaider-managed, referenced by absolute path) ---
+# Reinforces aider's own `whole` edit format for weak/free models. aider's WholeFileCoder
+# parses each file as: a path line, then a fenced ``` block holding the whole file — it takes
+# the filename from the line IMMEDIATELY BEFORE the opening fence (wholefile_coder.py:
+# `fname = lines[i-1]`). A prior version of this file told the model NOT to use fences, which
+# contradicted that parser: with no clean "path then fence" anchor, aider grabbed a line of
+# content as the filename (e.g. `<html>` from a new HTML file, which has no in-chat fallback) and
+# wrote to a garbage path. So this file now MATCHES aider's format instead of fighting it. Stored
+# under state (repo-independent, never mutates the user's tree); blueprint_effective injects its
+# absolute path into the effective `read` list for free-model blueprints.
+
+CONVENTIONS_FREE_MODEL = """# How to output files (follow EXACTLY — this is literally how your changes get saved)
+For every file you create or change, write the file path alone on one line, then the ENTIRE
+file inside a fenced code block. Use this exact shape:
+
+path/to/file.ext
+```
+...the entire file, first line to last...
+```
+
+- The path line is JUST the path — no backticks, bold, quotes, punctuation or comments around it.
+- Open the block with a line of three backticks and close it with a line of three backticks.
+- Always return the WHOLE file. Never abbreviate or elide — no "// ... rest unchanged ...",
+  "# existing code", or any placeholder.
+- Output only the files that must change; do not restate unmodified files.
+- If a change is impossible or unclear, say so in one sentence and make no edit.
+
+# Coding rules
+- Make the smallest change that satisfies the request. Do not refactor unrelated code.
+- Keep each file's existing language, style, imports, and formatting.
+- Do not add dependencies unless explicitly asked.
+- Preserve behavior for anything not mentioned in the request.
+
+# Response shape
+- Briefly (1-2 sentences) state what you will change, then output the file listing(s) above.
+- No preamble, no apologies, no post-code summary.
+"""
+
+
+def conventions_path():
+    return aider_dir() / "conventions" / "free-model.md"
+
+
+def write_conventions(force=False):
+    """Materialize the shared CONVENTIONS file. Writes only when absent unless
+    `force` (the seeder forces a refresh; launch just ensures it exists so a
+    user's edits survive)."""
+    p = conventions_path()
+    if p.is_file() and not force:
+        return p
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(p, CONVENTIONS_FREE_MODEL)
+    return p
 
 
 def read_defaults_aider():
@@ -426,7 +537,7 @@ def read_defaults_aider():
 
 def write_defaults_aider(d):
     aider_dir().mkdir(parents=True, exist_ok=True)
-    _defaults_path_aider().write_text(json.dumps(d, indent=2))
+    _atomic_write_text(_defaults_path_aider(), json.dumps(d, indent=2))
 
 
 def _validate_options(values):
@@ -512,9 +623,22 @@ def blueprint_effective(i):
     merged.update(roles)
     merged.update(bo)
     merged.update(defs["override"])
+    # Free-model blueprints (those carrying a routing entry) get the managed
+    # CONVENTIONS file injected into `read` by absolute path, so the same effective
+    # config a launch writes is what Preview shows.
+    routing = read_bp_routing()
+    is_free = b["name"] in routing
+    fallbacks = [str(x) for x in ((routing.get(b["name"]) or {}).get("fallbacks") or [])]
+    if is_free:
+        conv = str(conventions_path())
+        reads = [x for x in (merged.get("read") or [])]
+        if conv not in reads:
+            reads.append(conv)
+        merged["read"] = reads
     return {
         "name": b["name"], "options": merged,
         "flags": expand_flags(b["flags"]), "files": expand_files(b["files"]),
+        "fallbacks": fallbacks, "free_model": is_free,
         "layers": {"base": defs["base"], "roles": roles, "blueprint": bo, "override": defs["override"]},
     }
 
@@ -529,19 +653,21 @@ def do_aider_options(body):
         name = (body.get("name") or "").strip()
         if not name:
             return 400, {"ok": False, "error": "missing blueprint name"}
-        d = read_bp_options()
-        old = (body.get("oldName") or "").strip()
-        if old and old != name:
-            d.pop(old, None)
-        if values:
-            d[name] = values
-        else:
-            d.pop(name, None)
-        write_bp_options(d)
+        with _write_lock:   # read-modify-write shared state, like do_aider_blueprint
+            d = read_bp_options()
+            old = (body.get("oldName") or "").strip()
+            if old and old != name:
+                d.pop(old, None)
+            if values:
+                d[name] = values
+            else:
+                d.pop(name, None)
+            write_bp_options(d)
     elif scope in ("base", "override"):
-        d = read_defaults_aider()
-        d[scope] = values
-        write_defaults_aider(d)
+        with _write_lock:
+            d = read_defaults_aider()
+            d[scope] = values
+            write_defaults_aider(d)
     else:
         return 400, {"ok": False, "error": "unknown scope"}
     return 200, {"ok": True}
@@ -549,67 +675,80 @@ def do_aider_options(body):
 
 def do_aider_blueprint(body):
     op = body.get("op")
-    rows = read_blueprints()
-    if op in ("add", "update"):
-        raw = body.get("values") or {}
-        b = {k: str(raw.get(k, "")) for k in BLUEPRINT_FIELDS}
-        err = _validate_blueprint(b)
-        if err:
-            return 400, {"ok": False, "error": err}
-        if op == "add":
-            rows.append(b)
-        else:
+    with _write_lock:
+        rows = read_blueprints()
+        if op in ("add", "update"):
+            raw = body.get("values") or {}
+            b = {k: str(raw.get(k, "")) for k in BLUEPRINT_FIELDS}
+            err = _validate_blueprint(b)
+            if err:
+                return 400, {"ok": False, "error": err}
+            if op == "add":
+                rows.append(b)
+            else:
+                i = body.get("index")
+                if not isinstance(i, int) or i < 0 or i >= len(rows):
+                    return 400, {"ok": False, "error": "bad index"}
+                old_name = rows[i]["name"]
+                rows[i] = b
+                if old_name != b["name"]:
+                    bo = read_bp_options()
+                    if old_name in bo:
+                        bo[b["name"]] = bo.pop(old_name)
+                        write_bp_options(bo)
+                    rt = read_bp_routing()
+                    if old_name in rt:
+                        rt[b["name"]] = rt.pop(old_name)
+                        write_bp_routing(rt)
+        elif op == "delete":
             i = body.get("index")
             if not isinstance(i, int) or i < 0 or i >= len(rows):
                 return 400, {"ok": False, "error": "bad index"}
-            old_name = rows[i]["name"]
-            rows[i] = b
-            if old_name != b["name"]:
-                bo = read_bp_options()
-                if old_name in bo:
-                    bo[b["name"]] = bo.pop(old_name)
-                    write_bp_options(bo)
-    elif op == "delete":
-        i = body.get("index")
-        if not isinstance(i, int) or i < 0 or i >= len(rows):
-            return 400, {"ok": False, "error": "bad index"}
-        removed = rows.pop(i)
-        bo = read_bp_options()
-        if removed["name"] in bo:
-            bo.pop(removed["name"])
-            write_bp_options(bo)
-    elif op == "clone":
-        i = body.get("index")
-        if not isinstance(i, int) or i < 0 or i >= len(rows):
-            return 400, {"ok": False, "error": "bad index"}
-        src = rows[i]
-        existing = {r["name"] for r in rows}
-        base = src["name"] + " copy"
-        name = base
-        n = 2
-        while name in existing:
-            name = base + " " + str(n)
-            n += 1
-        clone = dict(src)
-        clone["name"] = name
-        rows.insert(i + 1, clone)
-        bo = read_bp_options()
-        if src["name"] in bo:
-            bo[name] = dict(bo[src["name"]])
-            write_bp_options(bo)
-    elif op in ("default", "move"):
-        i = body.get("index")
-        to = 0 if op == "default" else body.get("to")
-        if (not isinstance(i, int) or i < 0 or i >= len(rows)
-                or not isinstance(to, int) or to < 0 or to >= len(rows)):
-            return 400, {"ok": False, "error": "bad index"}
-        rows.insert(to, rows.pop(i))
-    else:
-        return 400, {"ok": False, "error": "unknown op"}
-    try:
-        write_blueprints(rows)
-    except Exception as e:
-        return 200, {"ok": False, "output": str(e)}
+            removed = rows.pop(i)
+            bo = read_bp_options()
+            if removed["name"] in bo:
+                bo.pop(removed["name"])
+                write_bp_options(bo)
+            rt = read_bp_routing()
+            if removed["name"] in rt:
+                rt.pop(removed["name"])
+                write_bp_routing(rt)
+        elif op == "clone":
+            i = body.get("index")
+            if not isinstance(i, int) or i < 0 or i >= len(rows):
+                return 400, {"ok": False, "error": "bad index"}
+            src = rows[i]
+            existing = {r["name"] for r in rows}
+            base = src["name"] + " copy"
+            name = base
+            n = 2
+            while name in existing:
+                name = base + " " + str(n)
+                n += 1
+            clone = dict(src)
+            clone["name"] = name
+            rows.insert(i + 1, clone)
+            bo = read_bp_options()
+            if src["name"] in bo:
+                bo[name] = dict(bo[src["name"]])
+                write_bp_options(bo)
+            rt = read_bp_routing()
+            if src["name"] in rt:
+                rt[name] = {"fallbacks": list((rt[src["name"]] or {}).get("fallbacks") or [])}
+                write_bp_routing(rt)
+        elif op in ("default", "move"):
+            i = body.get("index")
+            to = 0 if op == "default" else body.get("to")
+            if (not isinstance(i, int) or i < 0 or i >= len(rows)
+                    or not isinstance(to, int) or to < 0 or to >= len(rows)):
+                return 400, {"ok": False, "error": "bad index"}
+            rows.insert(to, rows.pop(i))
+        else:
+            return 400, {"ok": False, "error": "unknown op"}
+        try:
+            write_blueprints(rows)
+        except Exception as e:
+            return 200, {"ok": False, "output": str(e)}
     return 200, {"ok": True}
 
 
@@ -689,39 +828,40 @@ def do_aider_list(name, body):
     if name not in AIDER_LISTS:
         return 404, {"ok": False, "error": "unknown list"}
     op = body.get("op")
-    rows = read_list(name)
-    if op == "add":
-        values = [str(x) for x in (body.get("values") or [])]
-        err = _validate_row(name, values)
-        if err:
-            return 400, {"ok": False, "error": err}
-        rows.append(values)
-    elif op == "update":
-        i = body.get("index")
-        if not isinstance(i, int) or i < 0 or i >= len(rows):
-            return 400, {"ok": False, "error": "bad index"}
-        values = [str(x) for x in (body.get("values") or [])]
-        err = _validate_row(name, values)
-        if err:
-            return 400, {"ok": False, "error": err}
-        rows[i] = values
-    elif op == "delete":
-        i = body.get("index")
-        if not isinstance(i, int) or i < 0 or i >= len(rows):
-            return 400, {"ok": False, "error": "bad index"}
-        rows.pop(i)
-    elif op == "move":
-        i, to = body.get("index"), body.get("to")
-        if (not isinstance(i, int) or not isinstance(to, int) or i < 0 or i >= len(rows)
-                or to < 0 or to >= len(rows)):
-            return 400, {"ok": False, "error": "bad index"}
-        rows.insert(to, rows.pop(i))
-    else:
-        return 400, {"ok": False, "error": "unknown op"}
-    try:
-        write_list(name, rows)
-    except Exception as e:
-        return 200, {"ok": False, "output": str(e)}
+    with _write_lock:
+        rows = read_list(name)
+        if op == "add":
+            values = [str(x) for x in (body.get("values") or [])]
+            err = _validate_row(name, values)
+            if err:
+                return 400, {"ok": False, "error": err}
+            rows.append(values)
+        elif op == "update":
+            i = body.get("index")
+            if not isinstance(i, int) or i < 0 or i >= len(rows):
+                return 400, {"ok": False, "error": "bad index"}
+            values = [str(x) for x in (body.get("values") or [])]
+            err = _validate_row(name, values)
+            if err:
+                return 400, {"ok": False, "error": err}
+            rows[i] = values
+        elif op == "delete":
+            i = body.get("index")
+            if not isinstance(i, int) or i < 0 or i >= len(rows):
+                return 400, {"ok": False, "error": "bad index"}
+            rows.pop(i)
+        elif op == "move":
+            i, to = body.get("index"), body.get("to")
+            if (not isinstance(i, int) or not isinstance(to, int) or i < 0 or i >= len(rows)
+                    or to < 0 or to >= len(rows)):
+                return 400, {"ok": False, "error": "bad index"}
+            rows.insert(to, rows.pop(i))
+        else:
+            return 400, {"ok": False, "error": "unknown op"}
+        try:
+            write_list(name, rows)
+        except Exception as e:
+            return 200, {"ok": False, "output": str(e)}
     return 200, {"ok": True}
 
 
@@ -744,3 +884,138 @@ def do_aider_keys(body):
     else:
         return 400, {"ok": False, "error": "unknown op"}
     return 200, {"ok": True}
+
+
+# --- Free-model preset -------------------------------------------------------
+# Curated preference order (bare OpenRouter ids, dated 2026-07-02). At seed time we
+# intersect this with the LIVE catalog so we never seed a dead id; if the fetch
+# fails (offline) we fall back to this dated list as-is. The :free roster churns
+# ~monthly, so re-seeding refreshes the model strings against the current catalog.
+FREE_EDITOR_PREF = [
+    "openai/gpt-oss-120b:free",
+    "qwen/qwen3-coder:free",
+    "qwen/qwen3-next-80b-a3b-instruct:free",
+    "nvidia/nemotron-3-super-120b-a12b:free",
+]
+FREE_WEAK_PREF = [
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "openai/gpt-oss-20b:free",
+    "google/gemma-4-31b-it:free",
+]
+_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+FREE_KEY_NICK = "or-free"
+FREE_BLUEPRINT_NAME = "free-model"
+PRESET_MS_TAG = "free-model preset"   # modelstrings description tag → pruned/refreshed on re-seed
+
+
+def _fetch_free_models(timeout=6):
+    """Return the set of live bare ':free' OpenRouter model ids, or None on any
+    failure (offline / timeout / parse). The catalog endpoint is public (no key)."""
+    try:
+        req = urllib.request.Request(_OPENROUTER_MODELS_URL, headers={"User-Agent": "Layaider"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    items = data.get("data") if isinstance(data, dict) else None
+    out = set()
+    for m in (items or []):
+        mid = m.get("id") if isinstance(m, dict) else None
+        if isinstance(mid, str) and mid.endswith(":free"):
+            out.add(mid)
+    return out or None
+
+
+def _preset_select(live):
+    """Pick (primary, fallbacks, weak) bare ids from the curated prefs, keeping only
+    live ones when the catalog is available and falling back to the dated list if the
+    roster fully churned or we're offline."""
+    def pick(pref):
+        if live is None:
+            return list(pref)
+        keep = [m for m in pref if m in live]
+        return keep or list(pref)
+    eds = pick(FREE_EDITOR_PREF)
+    wks = pick(FREE_WEAK_PREF)
+    return eds[0], eds[1:], wks[0]
+
+
+def do_aider_preset(body):
+    """Seed a ready-to-run free-model blueprint: curated free models, tuned options,
+    the OpenRouter fallback list, a CONVENTIONS scaffold, and an OpenRouter key
+    placeholder. Idempotent (upserts by id/name/nick) — re-running refreshes the model
+    strings against the current roster without duplicating anything. Holds _write_lock
+    and uses the non-locking write primitives directly (set_key would re-enter the lock)."""
+    live = _fetch_free_models()
+    primary, fallbacks, weak = _preset_select(live)
+    source = "offline" if live is None else "live"
+
+    def mstr(mid):  # bare id -> aider/litellm model string
+        return "openrouter/" + mid
+
+    with _write_lock:
+        # models list: the two rows the blueprint references (by id); preserve order.
+        rows = read_list("models") or []
+        by_id = {r[0]: r for r in rows}
+        order = [r[0] for r in rows]
+        by_id["free-editor"] = ["free-editor", mstr(primary), "7", "7", "0"]
+        by_id["free-weak"] = ["free-weak", mstr(weak), "0", "0", "6"]
+        for nid in ("free-editor", "free-weak"):
+            if nid not in order:
+                order.append(nid)
+        write_list("models", [by_id[i] for i in order])
+
+        # modelstrings catalog: primary + fallbacks + weak (autocomplete/visibility).
+        # Rows are tagged with the PRESET_MS_TAG description; drop previously-seeded ones
+        # first so the roster stays bounded across re-seeds as the live :free list churns
+        # (a user's own model strings, tagged differently, are kept untouched).
+        catalog = [(mstr(primary), PRESET_MS_TAG + " — primary editor")]
+        catalog += [(mstr(m), PRESET_MS_TAG + " — OpenRouter fallback") for m in fallbacks]
+        catalog += [(mstr(weak), PRESET_MS_TAG + " — weak/utility")]
+        kept = [r for r in (read_list("modelstrings") or [])
+                if not (len(r) > 1 and str(r[1]).startswith(PRESET_MS_TAG))]
+        ms_by = {r[0]: r for r in kept}
+        ms_order = [r[0] for r in kept]
+        for s, desc in catalog:
+            if s not in ms_by:
+                ms_order.append(s)
+            ms_by[s] = [s, desc]
+        write_list("modelstrings", [ms_by[s] for s in ms_order])
+
+        # key placeholder — blank token, so readiness fails until the user pastes one.
+        kraw = read_keys_raw()
+        if not any(r["nick"] == FREE_KEY_NICK for r in kraw):
+            kraw.append({"nick": FREE_KEY_NICK, "var": "OPENROUTER_API_KEY",
+                         "token": "", "desc": "OpenRouter free-tier key (sk-or-v1-...)"})
+            write_keys(kraw)
+
+        # blueprint (upsert by name); validate against the just-written models/keys.
+        bps = read_blueprints()
+        bp = {"name": FREE_BLUEPRINT_NAME, "desc": "free OpenRouter models w/ 429 fallback",
+              "arch": "free-editor", "editor": "", "weak": "free-weak",
+              "arch_key": FREE_KEY_NICK, "editor_key": FREE_KEY_NICK, "weak_key": FREE_KEY_NICK,
+              "flags": "", "files": ""}
+        err = _validate_blueprint(bp)
+        if err:
+            return 400, {"ok": False, "error": "preset invalid: " + err}
+        idx = next((i for i, r in enumerate(bps) if r["name"] == FREE_BLUEPRINT_NAME), -1)
+        if idx >= 0:
+            bps[idx] = bp
+        else:
+            bps.append(bp)
+        write_blueprints(bps)
+
+        # tuned options (every key exists in AIDER_OPTIONS).
+        bo = read_bp_options()
+        bo[FREE_BLUEPRINT_NAME] = {"edit-format": "whole", "map-tokens": 0,
+                                   "auto-commits": False, "auto-lint": False, "auto-test": False}
+        write_bp_options(bo)
+
+        # routing fallback list (bare ids) + the CONVENTIONS scaffold.
+        rt = read_bp_routing()
+        rt[FREE_BLUEPRINT_NAME] = {"fallbacks": list(fallbacks)}
+        write_bp_routing(rt)
+        write_conventions(force=True)
+
+    return 200, {"ok": True, "blueprint": FREE_BLUEPRINT_NAME, "primary": primary,
+                 "fallbacks": fallbacks, "weak": weak, "source": source}

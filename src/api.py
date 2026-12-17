@@ -1,70 +1,57 @@
 #!/usr/bin/env python3
 # DEV-AWARE: build_status() emits an extra "dev" diagnostics block only when
 # app_mode is "dev". In user mode that block is never produced or sent.
-"""Layaider host-metrics drivers and status orchestration, plus the optional
-project_hooks service bridge. The native server manager lives in servers.py.
-All process control uses subprocess argv arrays with shell=False; the
-self-restart path spawns a detached python process (no shell).
+"""Layaider host-metrics drivers and status orchestration. The native server
+manager lives in servers.py. All process control uses subprocess argv arrays
+with shell=False; the self-restart path spawns a detached python process (no shell).
 """
 
 import os
 import sys
 import time
 import signal
+import shutil
 import subprocess
 from pathlib import Path
 
 import config
 import git
 import session
-import storage
 import servers
-from core import read_text, probe_port, sh, safe_path
+from core import read_text, sh, safe_path
+import core
 
 
-def _hook_services():
-    hooks = config.load_project_hooks()
-    ctx = config.hook_ctx()
-    out = []
+def _read_loadavg():
+    """Real 1/5/15-min load average. os.getloadavg() is unimplemented on
+    Android/Bionic (silently yields 0), but /proc/loadavg IS readable in the proot,
+    so read the file first and only fall back to getloadavg off-Linux."""
     try:
-        services = hooks.list_services(ctx) or []
+        parts = read_text("/proc/loadavg").split()
+        if len(parts) >= 3:
+            return [round(float(parts[i]), 2) for i in range(3)]
+    except (ValueError, IndexError):
+        pass
+    try:
+        return [round(x, 2) for x in os.getloadavg()]
     except Exception:
-        return out
-    for s in services:
-        if not isinstance(s, dict):
-            continue
-        sid = str(s.get("id", ""))
-        entry = {"id": sid, "name": s.get("name", sid),
-                 "type": s.get("type", ""), "port": s.get("port", 0)}
-        try:
-            st = hooks.service_status(ctx, sid) or {}
-            entry["up"] = bool(st.get("up"))
-            entry["detail"] = st.get("detail", "")
-        except Exception:
-            entry["up"] = False
-            entry["detail"] = ""
-        out.append(entry)
-    return out
+        return [0.0, 0.0, 0.0]
+
+
+def _uptime_load_cpus():
+    # "uptime" is Layaider's OWN uptime (since server start), not the host's: under
+    # Termux/proot /proc/uptime is a static fake that never advances, so host uptime
+    # is meaningless there. Process uptime (core.START_TS) is real on every platform.
+    uptime = max(0.0, time.time() - core.START_TS / 1000.0)
+    return uptime, _read_loadavg(), os.cpu_count() or 1
 
 
 def system_status():
-    try:
-        uptime = float(read_text("/proc/uptime").split()[0])
-    except Exception:
-        uptime = 0.0
-    mem_total = mem_avail = 0
-    for line in read_text("/proc/meminfo").splitlines():
-        if line.startswith("MemTotal:"):
-            mem_total = int(line.split()[1]) * 1024
-        elif line.startswith("MemAvailable:"):
-            mem_avail = int(line.split()[1]) * 1024
-    try:
-        load = [round(x, 2) for x in os.getloadavg()]
-    except Exception:
-        load = [0, 0, 0]
+    uptime, load, cpus = _uptime_load_cpus()
+    mem = _meminfo()
     return {
-        "uptime": uptime, "load": load, "cpus": os.cpu_count() or 1,
-        "memUsed": mem_total - mem_avail, "memTotal": mem_total,
+        "uptime": uptime, "load": load, "cpus": cpus,
+        "memUsed": mem["used"], "memTotal": mem["total"],
     }
 
 
@@ -75,6 +62,40 @@ def disk_status():
         return {"total": u.total, "used": u.used, "capacity": cap}
     except Exception:
         return None
+
+
+def settings_info():
+    """Admin reference for the Settings page: where everything is stored on this
+    device, plus dev status and the config schema version. Read-only."""
+    sd = Path(config.state_dir())
+    ip = config.install_path()
+    items = [
+        ("config.json", os.path.join(ip, "config.json")),
+        ("state dir", str(sd)),
+        ("connections", str(sd / "git_auth.json")),
+        ("targets", str(sd / "targets.json")),
+        ("servers", str(sd / "servers.json")),
+        ("aider keys", str(sd / "aider" / "keys.list")),
+        ("install path", str(ip)),
+        ("active repo", str(config.active_repo())),
+        ("public dir", str(config.public_dir())),
+    ]
+    paths = []
+    for label, p in items:
+        try:
+            ex = os.path.exists(p)
+        except Exception:
+            ex = False
+        paths.append({"label": label, "path": p, "exists": ex})
+    try:
+        dev = config.dev_available()
+    except Exception:
+        dev = False
+    try:
+        ver = config.get_config().get("version")
+    except Exception:
+        ver = None
+    return {"paths": paths, "dev": dev, "configVersion": ver}
 
 
 def _meminfo():
@@ -106,24 +127,6 @@ def _disks():
     return out
 
 
-def _proc_runtime(pid):
-    try:
-        up = float(read_text("/proc/uptime").split()[0])
-        fields = read_text("/proc/%s/stat" % pid).split()
-        start = int(fields[21])
-        hz = os.sysconf("SC_CLK_TCK")
-        return int(up - start / hz)
-    except Exception:
-        return None
-
-
-def _proc_cwd(pid):
-    try:
-        return os.readlink("/proc/%s/cwd" % pid)
-    except Exception:
-        return None
-
-
 def aider_detail():
     out = sh(["pgrep", "-af", "aider"], cwd="/")
     procs = []
@@ -136,52 +139,62 @@ def aider_detail():
             if "pgrep" in cmd:
                 continue
             procs.append({"pid": int(pid), "cmd": cmd[:300],
-                          "runtime": _proc_runtime(pid), "cwd": _proc_cwd(pid)})
+                          "runtime": core.proc_uptime(pid), "cwd": core.proc_cwd(pid)})
     return {"active": len(procs) > 0, "procs": procs}
 
 
 def listening_ports():
-    ports = set()
-    out = sh(["ss", "-ltn"], cwd="/")
-    if out:
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) >= 4 and parts[0].upper() == "LISTEN":
-                p = parts[3].rsplit(":", 1)[-1]
-                if p.isdigit():
-                    ports.add(int(p))
-    # ss can be missing/blocked or header-only under Termux/proot — fall back to
-    # procfs whenever it yielded nothing, and always include our own port.
-    if not ports:
-        for fn in ["/proc/net/tcp", "/proc/net/tcp6"]:
-            try:
-                for line in read_text(fn).splitlines()[1:]:
-                    f = line.split()
-                    if len(f) >= 4 and f[3] == "0A":
-                        ports.add(int(f[1].split(":")[1], 16))
-            except Exception:
-                pass
+    return sorted(core.listening_ports())
+
+
+def _native_services():
+    """Compact view of the native Servers registry (managed/watch) for the System
+    page — name/addr/status + a link, not a second control surface."""
     try:
-        ports.add(config.server_port())
+        snap = servers.snapshot()
+    except Exception:
+        return []
+    out = []
+    for r in snap.get("servers", []):
+        if r.get("state") not in ("managed", "watch"):
+            continue
+        out.append({
+            "id": r.get("id"), "name": r.get("name"), "host": r.get("host"),
+            "port": r.get("port"), "type": r.get("type"),
+            "up": bool((r.get("status") or {}).get("up")),
+            "dash": bool(r.get("self")), "auto": bool(r.get("autostart")),
+        })
+    return out
+
+
+def ports_overview():
+    """Listening ports cross-referenced with the registry: live (listening),
+    monitored-but-not-live (a registered server's port that isn't listening), or a
+    plain unregistered listener. Registered ports link back to the Servers tab."""
+    listening = set(listening_ports())
+    by_port = {}
+    try:
+        for r in servers.list_servers():
+            if r.get("state") in ("managed", "watch") and r.get("port"):
+                by_port.setdefault(int(r["port"]), r)
     except Exception:
         pass
-    return sorted(ports)
+    out = []
+    for p in sorted(set(listening) | set(by_port.keys())):
+        s = by_port.get(p)
+        out.append({"port": p, "live": p in listening,
+                    "server": (s.get("name") if s else None),
+                    "serverId": (s.get("id") if s else None)})
+    return out
 
 
 def system_info():
-    try:
-        uptime = float(read_text("/proc/uptime").split()[0])
-    except Exception:
-        uptime = 0.0
-    try:
-        load = [round(x, 2) for x in os.getloadavg()]
-    except Exception:
-        load = [0, 0, 0]
+    uptime, load, cpus = _uptime_load_cpus()
     return {
-        "uptime": uptime, "load": load, "cpus": os.cpu_count() or 1,
+        "uptime": uptime, "load": load, "cpus": cpus,
         "mem": _meminfo(), "disks": _disks(),
-        "aider": aider_detail(), "servers": _hook_services(),
-        "ports": listening_ports(), "dashPid": os.getpid(),
+        "aider": aider_detail(), "servers": _native_services(),
+        "ports": ports_overview(), "dashPid": os.getpid(),
     }
 
 
@@ -239,8 +252,7 @@ def read_doc(rel):
 
 
 def build_status():
-    # serverPills come from the native server manager (servers.py); the optional
-    # "servers" list still reflects any project_hooks-declared services.
+    # serverPills come from the native server manager (servers.py).
     st = {
         "time": int(time.time() * 1000),
         "mode": config.app_mode(),
@@ -248,7 +260,7 @@ def build_status():
         "devSuppressed": config.dev_suppressed(),
         "system": system_status(), "disk": disk_status(),
         "aider": session.aider_status(),
-        "servers": _hook_services(), "git": git.git_status(), "stubs": git.stub_scan(),
+        "servers": _native_services(), "git": git.git_status(), "stubs": git.stub_scan(),
     }
     try:
         st["serverPills"] = servers.pill_summary()   # native server-manager pills
@@ -269,6 +281,100 @@ def build_status():
         except Exception:
             st["dev"] = {}
     return st
+
+
+# --- dev-mode read-only inspectors (DEV_MODE_OPTIONS group A) ----------------
+# All §0-safe: no secrets, a curated tool/path set, safe_path only *reports* its
+# verdict. Served only when effective mode is "dev" (see do_system "dev-info").
+
+def _detect_tools():
+    specs = [("python3", [sys.executable or "python3", "--version"]),
+             ("git", ["git", "--version"]), ("tmux", ["tmux", "-V"]),
+             ("node", ["node", "--version"]), ("aider", ["aider", "--version"]),
+             ("gh", ["gh", "--version"]), ("bash", ["bash", "--version"]),
+             ("ssh-keygen", ["ssh-keygen", "-A"])]
+    out = {}
+    for name, cmd in specs:
+        path = shutil.which(cmd[0])
+        ver = ""
+        if path and name != "ssh-keygen":
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                line = (r.stdout or r.stderr or "").splitlines()
+                ver = line[0].strip() if line else ""
+            except Exception:
+                ver = ""
+        out[name] = {"present": bool(path), "path": path or "", "version": ver}
+    return out
+
+
+def _path_facts():
+    items = [("install", config.install_path()),
+             ("state_dir", str(config.state_dir())),
+             ("workspace", config.git_workspace_root()),
+             ("debian_base", config.debian_base_path()),
+             ("public", str(config.public_dir())),
+             ("active_repo", config.active_repo())]
+    out = {}
+    for name, p in items:
+        exists = bool(p) and os.path.exists(p)
+        out[name] = {
+            "path": p or "",
+            "exists": exists,
+            "readable": exists and os.access(p, os.R_OK),
+            "writable": exists and os.access(p, os.W_OK),
+        }
+    return out
+
+
+_SECRETISH = ("token", "secret", "password", "passwd", "key")
+
+
+def _redact(obj):
+    if isinstance(obj, dict):
+        red = {}
+        for k, v in obj.items():
+            if isinstance(k, str) and any(s in k.lower() for s in _SECRETISH) and isinstance(v, str) and v:
+                red[k] = "***"
+            else:
+                red[k] = _redact(v)
+        return red
+    if isinstance(obj, list):
+        return [_redact(x) for x in obj]
+    return obj
+
+
+def _safe_path_probe(rel):
+    from core import safe_path
+    root = config.active_repo()
+    if not root:
+        return {"input": rel, "root": "", "allowed": False, "resolved": "",
+                "reason": "no active repo to resolve against"}
+    try:
+        resolved = safe_path(root, rel)
+        return {"input": rel, "root": root, "allowed": True,
+                "resolved": str(resolved), "reason": "resolves inside the workspace"}
+    except Exception as e:
+        return {"input": rel, "root": root, "allowed": False, "resolved": "",
+                "reason": "%s: %s" % (type(e).__name__, e)}
+
+
+def dev_info(probe=None):
+    import copy
+    try:
+        platform = " ".join(os.uname()) if hasattr(os, "uname") else sys.platform
+    except Exception:
+        platform = sys.platform
+    info = {
+        "python": sys.version.split()[0],
+        "platform": platform,
+        "tools": _detect_tools(),
+        "paths": _path_facts(),
+        "config": _redact(copy.deepcopy(config.get_config())),
+    }
+    if probe is not None:
+        info["probe"] = _safe_path_probe(str(probe))
+    return info
 
 
 _RELAUNCH_SRC = (
@@ -300,24 +406,6 @@ def do_system(action, body):
         except Exception as e:
             return 200, {"ok": False, "output": str(e)}
         return 200, {"ok": True}
-    if action in ("server-start", "server-stop"):
-        sid = str(body.get("id", ""))
-        hooks = config.load_project_hooks()
-        ctx = config.hook_ctx()
-        try:
-            if action == "server-start":
-                res = hooks.start_service(ctx, sid)
-            else:
-                res = hooks.stop_service(ctx, sid)
-        except Exception as e:
-            return 200, {"ok": False, "output": str(e)}
-        if not isinstance(res, dict):
-            res = {"ok": False, "output": "hook returned no result"}
-        return 200, {"ok": bool(res.get("ok")), "output": res.get("output", "")}
-    if action in ("server-config", "server-meta"):
-        # Superseded by the native server manager — see /api/servers/* (servers.py).
-        return 400, {"ok": False,
-                     "error": "use the Servers tab (/api/servers)"}
     if action in ("dev-suppress", "dev-enable"):
         # Suppression toggles dev surfaces off/on *within* an available install.
         # Availability (the DEV sentinel) is file-only and is never raised here,
@@ -330,6 +418,12 @@ def do_system(action, body):
         return 200, {"ok": ok, "mode": config.app_mode(),
                      "devAvailable": True,
                      "devSuppressed": config.dev_suppressed()}
+    if action == "dev-info":
+        # Read-only dev inspectors. Withheld entirely unless effective mode is
+        # "dev" (same guarantee as the diagnostics block in build_status).
+        if config.app_mode() != "dev":
+            return 403, {"ok": False, "error": "dev mode not active"}
+        return 200, {"ok": True, "info": dev_info(body.get("probe"))}
     if action == "restart":
         script = os.path.abspath(sys.argv[0])
         cwd = config.install_path() or os.getcwd()
@@ -348,4 +442,12 @@ def do_system(action, body):
         except Exception as e:
             return 200, {"ok": False, "output": str(e)}
         return 200, {"ok": True}
+    if action == "env-label":
+        # Rename the CURRENT environment (custom friendly name). Persisted to this
+        # device's section only; "" clears it back to the raw env id.
+        label = body.get("label")
+        if label is not None and not isinstance(label, str):
+            return 400, {"ok": False, "error": "bad label"}
+        config.set_env_label((label or "")[:80])
+        return 200, {"ok": True, "env": config.current_env(), "envLabel": config.env_label()}
     return 400, {"ok": False, "error": "unknown action"}

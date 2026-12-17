@@ -1,19 +1,39 @@
 <!doctype html>
-<!-- DEV-AWARE: contains dev-mode-only elements (#devBadge, #devCard), shown only when mode is "dev". -->
+<!-- DEV-AWARE: contains dev-mode-only elements (#devToggle, #devCard), shown only when mode is "dev". -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Layaider — control</title>
 <link rel="stylesheet" href="style.css">
+<script>
+/* Apply the saved per-device colour override BEFORE first paint so custom colours don't
+   flash the built-in defaults while ui-kit.js loads. Reads the same localStorage key/format
+   ui-kit writes ('layaider_theme' → { "--token": "#hex", … }); ui-kit's themeApply() re-applies
+   the same map once it loads and stays authoritative. Guarded + inert on any failure. */
+(function () {
+  try {
+    var m = JSON.parse(localStorage.getItem('layaider_theme') || '{}');
+    if (!m || typeof m !== 'object') return;
+    var s = document.documentElement.style;
+    for (var k in m) {
+      if (Object.prototype.hasOwnProperty.call(m, k)
+          && typeof k === 'string' && k.indexOf('--') === 0
+          && typeof m[k] === 'string') s.setProperty(k, m[k]);
+    }
+  } catch (e) {}
+})();
+</script>
 </head>
 <body>
 
 <header class="bar">
   <button id="menuBtn" class="icon-btn" aria-label="Open menu" aria-expanded="false"><span class="burger"></span></button>
   <h1 id="pageTitle" class="title">Status</h1>
-  <span id="devBadge" class="devbadge" hidden title="Developer mode (DEV sentinel present)">DEV</span>
   <button id="devToggle" class="devtoggle" hidden aria-label="Toggle developer mode"></button>
+  <button id="qsBtn" class="icon-btn qs-btn" aria-label="Quick switcher" title="Quick switcher (Ctrl/⌘-K)">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+  </button>
   <button id="notifBtn" class="icon-btn notif-btn" aria-label="Notifications" title="Notifications">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
     <span id="notifCount" class="notif-count" hidden>0</span>
@@ -28,20 +48,26 @@
   <div class="drawer-head">Tools</div>
   <a class="nav-item" href="#status">Status</a>
   <a class="nav-item" href="#git">Git</a>
+  <a class="nav-item" href="#repos">Repositories</a>
+  <a class="nav-item" href="#connections">Connections</a>
   <a class="nav-item" href="#sync">Sync</a>
   <a class="nav-item" href="#aider">aider</a>
   <a class="nav-item" href="#live">Live</a>
   <a class="nav-item" href="#chathistory">Chat history</a>
   <a class="nav-item" href="#files">Files</a>
   <a class="nav-item" href="#servers">Servers</a>
+  <a class="nav-item" href="#bashrc">Bashrc</a>
+  <a class="nav-item" href="#security">Security</a>
   <a class="nav-item" href="#system">System</a>
+  <a class="nav-item nav-dev" href="#dev" id="navDev" hidden>Dev</a>
+  <a class="nav-item" href="#settings">Settings</a>
 </nav>
 <div id="scrim" class="scrim" hidden></div>
 
 <main class="content">
 
   <div class="repobar-wrap">
-    <button class="repobar" id="repoBtn">repo: <span id="repoName">…</span> <span class="rchev">▾</span></button>
+    <button class="repobar" id="repoBtn">repo: <span id="repoName">…</span> <span class="rchev">▾</span><span class="envchip" id="envChip" hidden title="environment — click to rename; toggle labels in Settings" role="button" tabindex="0"></span></button>
     <div class="repolist" id="repoList" hidden></div>
   </div>
 
@@ -52,7 +78,7 @@
       <div class="card">
         <div class="card-h">System</div>
         <dl class="kv">
-          <dt>uptime</dt><dd id="sysUptime">—</dd>
+          <dt>dashboard up</dt><dd id="sysUptime">—</dd>
           <dt>load</dt><dd id="sysLoad">—</dd>
           <dt>memory</dt><dd id="sysMem">—</dd>
           <dt>disk</dt><dd id="sysDisk">—</dd>
@@ -76,11 +102,7 @@
       <div class="card devcard" id="devCard" hidden>
         <div class="card-h">Developer <span class="devbadge">DEV</span></div>
         <dl class="kv" id="devKv"></dl>
-        <div class="dev-section">
-          <div class="dev-section-h">API call log <button class="clink" id="devApiClear">clear</button></div>
-          <div class="dev-apilog" id="devApiLog"><div class="gmuted">no API calls yet</div></div>
-        </div>
-        <p class="gmuted devnote">Visible only in dev mode (a <span class="mono">DEV</span> sentinel file in the install root). This card and its data are never sent in user mode.</p>
+        <p class="gmuted devnote">Diagnostics, the safe_path probe, effective config, the API call log and the poll inspector now live on the <a href="#dev" class="clink">Dev page →</a>. Visible only in dev mode; never sent in user mode.</p>
       </div>
     </div>
     <div class="muted updated">updated <span id="updated">—</span></div>
@@ -146,17 +168,52 @@
       <button class="loadmore" id="loadMore" hidden>load more</button>
     </div>
   </section>
+  <section class="page" data-page="repos" hidden>
+    <p class="page-intro">Every repository Layaider knows about on this device. <b>Switch</b> to make one active (the whole dashboard follows the active repo); <b>add</b> an existing folder or <b>create</b> a new git there; <b>de-init</b> removes a repo’s <code>.git</code> (files stay), and <b>forget</b> drops it from this list. The active repo also shows its default remote target and connection — change those on the <b>Connections</b> tab.</p>
+    <div class="reposbar">
+      <button class="clink" id="repoRefresh" title="reload">↻</button>
+      <button class="clink" id="repoAddBtn" data-write>+ add repository</button>
+    </div>
+    <div id="repoAddPanel" class="repo-addpanel" hidden></div>
+    <div id="reposBody"><div class="gmuted">loading…</div></div>
+  </section>
+  <section class="page" data-page="connections" hidden>
+    <p class="page-intro">Reusable remote logins, stored once and shared across repositories. A connection holds the <b>host</b>, <b>username</b>, and a <b>token</b> (or SSH key), plus an optional commit identity. Tokens are kept on this device (mode 0600) and masked here. Apply a connection to a repo as a <em>target</em> from the <b>Sync</b> tab.</p>
+    <div class="connsbar">
+      <button class="clink" id="connRefresh" title="reload">↻</button>
+      <button class="clink" id="connAddBtn" data-write>+ add connection</button>
+    </div>
+    <div id="connAddPanel" class="conn-addpanel" hidden></div>
+    <div id="connIdentity" class="conn-identity"></div>
+    <div id="connsBody"><div class="gmuted">loading…</div></div>
+  </section>
   <section class="page" data-page="sync" hidden>
-    <div class="syncstatus card" id="syncStatus"><div class="gmuted">loading…</div></div>  </section>
+    <div class="syncstatus" id="syncStatus"><div class="gmuted">loading…</div></div>  </section>
   <section class="page" data-page="aider" hidden>
     <details class="aider-help">
       <summary>New to aider? Start here</summary>
       <div class="aider-help-body">
-        Layaider drives <strong>aider</strong> (the AI pair-programmer). You assemble small reusable
-        building blocks, then a <em>blueprint</em> ties them together for a run:
+        Layaider drives <strong>aider</strong> (the AI pair-programmer) from a <em>blueprint</em> — one launch
+        configuration: which model plays each role, plus flags, files and options.
+        <p class="ah-quickstart"><strong>Fastest start — one click.</strong> On the <strong>Blueprints</strong> card
+        tap <span class="mono">+ free-model preset</span>. It looks up the current free OpenRouter models and builds a
+        ready-to-run <span class="mono">free-model</span> blueprint: a capable free model for the editor role and a
+        small one for the weak role, sensible options (whole-file edits, repo-map off, auto-commit off), a strict
+        “return the complete file, no fences” CONVENTIONS guide that markedly helps weaker models, and automatic
+        per-model <em>fallback</em> so one rate-limited model doesn’t stop the run. Then paste your OpenRouter key
+        (<span class="mono">sk-or-v1-…</span>) into the seeded <span class="mono">OPENROUTER_API_KEY</span> entry on the
+        <strong>Keys</strong> card — the blueprint’s readiness chip flips from <span class="mono">✗</span> to
+        <span class="mono">✓</span> and you can launch it from the <strong>Live</strong> tab. Re-run the preset any time
+        to refresh the model list.</p>
+        <p class="ah-note"><strong>If a launch produces nothing, tap “preview” first.</strong> Your
+        <strong>Defaults</strong> (base / override) layer over every blueprint and <em>override always wins</em>, so a
+        global <span class="mono">dry-run</span> makes aider generate code but never save it, and turning
+        <span class="mono">git</span> off disables <span class="mono">/commit</span>. The blueprint’s <strong>preview</strong>
+        shows the <em>effective</em> options that will actually run — check it there.</p>
+        Prefer to build one by hand? Assemble the pieces:
         <ol>
           <li><strong>Key</strong> — your model provider's API key (stored on-device at <span class="mono">~/.layaider</span>, mode 0600; never committed).</li>
-          <li><strong>Model</strong> — a model string, e.g. <span class="mono">openrouter/google/gemma-3-27b-it:free</span> or <span class="mono">anthropic/claude-...</span>.</li>
+          <li><strong>Model</strong> — a model string, e.g. <span class="mono">openrouter/openai/gpt-oss-120b:free</span> or <span class="mono">anthropic/claude-...</span>.</li>
           <li><strong>Blueprint</strong> — pick a model for the architect role and attach the matching key. Editor/weak roles are optional; start with just the architect.</li>
           <li><strong>Launch</strong> — open the <strong>Live</strong> tab and start the blueprint; the session runs in the background and survives tab switches.</li>
         </ol>
@@ -201,6 +258,9 @@
           <span class="chtop-rowlabel">collapse</span>
           <button class="chbtn" id="chExpandAll">expand all</button>
           <button class="chbtn" id="chCollapseAll">collapse all</button>
+        </div>
+        <div class="chtop-row" id="chFilterRow" hidden>
+          <span class="chtop-rowlabel">filter</span>
           <span class="chtype-chips" id="chTypeChips"></span>
         </div>
       </div>
@@ -214,6 +274,7 @@
         <button class="segbtn current" data-view="list" role="tab">list</button>
         <button class="segbtn" data-view="tree" role="tab">tree</button>
       </div>
+      <button class="clink" id="treeExpandBtn" title="expand or collapse all folders" hidden>expand all</button>
       <button class="clink" id="fileFilterBtn" title="filter" aria-expanded="false">filter</button>
       <button class="clink" id="refreshBtn" title="reload">↻</button>
       <button class="clink" id="newBtn" data-write>+ new</button>
@@ -242,6 +303,7 @@
       <div class="fltrow fltfoot"><button class="clink" id="fltReset">reset filters</button></div>
     </div>
     <div class="crumb" id="fileCrumb"></div>
+    <div id="treeSticky" class="tree-sticky" hidden></div>
     <div id="fileList"><div class="gmuted">loading…</div></div>  </section>
   <section class="page" data-page="servers" hidden>
     <p class="page-intro">Manage internal Termux/Debian servers. <b>Scan</b> finds what’s already running and drops it in <b>Found</b> to triage — <b>manage</b> (full start/stop/restart/config), <b>watch</b> (live status only), or <b>ignore</b> (hidden). Or <b>add</b> one yourself. Nothing is started for you, and this never touches anything outside Termux/Debian.</p>
@@ -254,6 +316,56 @@
     <div id="srvAddPanel" class="srv-addpanel" hidden></div>
     <div id="serversBody"><div class="gmuted">loading…</div></div>
   </section>
+  <section class="page" data-page="bashrc" hidden>
+    <p class="page-intro">Edit <code>~/.bashrc</code> with <b>rcman-compatible rolling backups</b>. Every <b>save</b> and <b>restore</b> first snapshots the current file into a 5-slot rolling auto-queue, then writes — and is <b>syntax-checked with <code>bash -n</code></b> before it lands. Take named <b>snapshots</b> any time; manual snapshots can be deleted, the auto-queue cannot.</p>
+    <div class="brcbar">
+      <span class="gmuted" id="brcStat">loading…</span>
+      <span class="brc-bash" id="brcBash"></span>
+    </div>
+    <div class="brc-editor">
+      <textarea id="brcText" class="brc-ta" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="loading ~/.bashrc…"></textarea>
+      <div class="brc-acts">
+        <button class="clink" id="brcValidate">✓ validate</button>
+        <button class="clink" id="brcSave" data-write disabled>save</button>
+        <button class="clink" id="brcSnap" data-write>+ save snapshot</button>
+        <span class="brc-valmsg" id="brcValMsg"></span>
+      </div>
+    </div>
+    <div class="brc-view" id="brcView" hidden></div>
+    <div class="synch" style="margin-top:4px">Backups <span class="syncn" id="brcBackN"></span></div>
+    <div id="brcBackups"><div class="gmuted">loading…</div></div>
+  </section>
+  <section class="page" data-page="security" hidden>
+    <p class="page-intro">Scan a repository for <b>your own personal details</b> and generic <b>secret/key patterns</b> before you publish it — the in-app version of the release scanner. A repo must be <b>authorized</b> before it can be scanned; the default scope is one repo, and <b>scan all repos</b> is a separate opt-in. Only files git would ship are scanned (nothing your <code>.gitignore</code> already drops). Nothing is sent anywhere — the scan runs on-device.</p>
+
+    <div class="card">
+      <div class="card-h">Your details to scan for <span class="gmuted devnote-inline" id="scNeedleCount"></span></div>
+      <p class="gmuted devnote">One entry per line — your name, email, handles, old project names, anything you don’t want published. Prefix a line with <code>re:</code> for a regular expression. Stored on this device only (<code>~/.layaider/scan.json</code>), never committed.</p>
+      <textarea id="scNeedles" class="brc-ta" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="Jane Doe&#10;jane@example.com&#10;oldprojectname&#10;re:acme-\d{4}"></textarea>
+      <div class="brc-acts">
+        <button class="clink" id="scNeedlesSave" data-write disabled>save details</button>
+        <span class="brc-valmsg" id="scNeedlesMsg"></span>
+      </div>
+      <p class="gmuted devnote" id="scPatterns"></p>
+    </div>
+
+    <div class="card">
+      <div class="card-h">Authorized repositories</div>
+      <p class="gmuted devnote">Toggle a repo on to allow scanning it. Only repos Layaider manages appear here — the scan can never reach a path you haven’t allowed.</p>
+      <div id="scRepos"><div class="gmuted">loading…</div></div>
+      <label class="sc-all">
+        <input type="checkbox" id="scScanAll">
+        <span>Allow <b>scan all repositories</b> (scans every managed repo above in one run)</span>
+      </label>
+    </div>
+
+    <div class="card">
+      <div class="card-h">Run a scan
+        <button class="clink" id="scRunAll" data-write hidden>scan all repos</button>
+      </div>
+      <div id="scResults"><div class="gmuted">authorize a repo, then use its <b>scan</b> button.</div></div>
+    </div>
+  </section>
   <section class="page" data-page="system" hidden>
     <p class="page-intro">Host vitals and what’s running: CPU/memory/disk, the aider process, your project’s file servers, listening ports, and the process list. Server cards have start/stop/restart and an editor; <b>stop</b>/<b>kill</b> ask for confirmation, <b>restart</b> reloads Layaider.</p>
     <div class="card" id="sysMetrics"><div class="gmuted">loading…</div></div>
@@ -262,6 +374,51 @@
     <div class="card" id="sysPorts"></div>
     <div class="synch" style="margin-top:4px">Processes <span class="syncn" id="sysProcN"></span></div>
     <div id="sysProcs"><div class="gmuted">loading…</div></div>  </section>
+
+  <section class="page" data-page="dev" hidden>
+    <p class="page-intro">Developer-only diagnostics for this install. Everything here is <b>read-only</b> and is only reachable in dev mode (a <span class="mono">DEV</span> sentinel in the install root) — no data is fetched or shown in user mode. The header <span class="mono">dev: on/off</span> toggle controls suppression.</p>
+
+    <div class="card dev-card">
+      <div class="card-h">Environment &amp; paths <button class="clink" id="devInfoRefresh">refresh</button></div>
+      <div id="devInfoBody"><div class="gmuted">click refresh to fetch environment info</div></div>
+    </div>
+
+    <div class="card dev-card">
+      <div class="card-h">safe_path probe</div>
+      <p class="gmuted devnote">Resolve a relative path against the workspace root and show the verdict. Pure check — grants nothing.</p>
+      <div class="dev-probe">
+        <input id="devProbeInput" class="hinput" placeholder="e.g. ../etc/passwd or src/app.js" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button class="clink" id="devProbeBtn">probe</button>
+      </div>
+      <div id="devProbeResult"></div>
+    </div>
+
+    <div class="card dev-card">
+      <div class="card-h">Effective config <span class="gmuted devnote-inline">(redacted)</span></div>
+      <pre class="dev-json" id="devConfig"><span class="gmuted">fetch environment info to view</span></pre>
+    </div>
+
+    <div class="card dev-card">
+      <div class="card-h">API call log <button class="clink" id="devApiClear">clear</button></div>
+      <div class="dev-apilog" id="devApiLog"><div class="gmuted">no API calls yet</div></div>
+    </div>
+
+    <div class="card dev-card">
+      <div class="card-h">JS errors <button class="clink" id="devErrClear">clear</button></div>
+      <p class="gmuted devnote">Uncaught errors and unhandled promise rejections captured on every page while dev mode is on.</p>
+      <div class="dev-errs" id="devErrList"><div class="gmuted">no errors captured</div></div>
+    </div>
+
+    <div class="card dev-card">
+      <div class="card-h">Poll inspector <span class="gmuted devnote-inline" id="devPollMeta"></span></div>
+      <pre class="dev-json" id="devPollRaw"><span class="gmuted">waiting for next poll…</span></pre>
+    </div>
+  </section>
+
+  <section class="page" data-page="settings" hidden>
+    <p class="page-intro">How the interface behaves, plus where Layaider keeps its files on this device. Settings are saved on this device.</p>
+    <div id="settingsBody"><div class="gmuted">loading…</div></div>
+  </section>
 
   <div class="backdrop" id="gitBackdrop" hidden>
     <div class="sheet">
@@ -290,12 +447,13 @@
     </div>
   </div>
 
-  <div class="cmodal" id="connModal" hidden>
-    <div class="cmodal-box">
-      <div class="cmodal-bar"><span class="cmodal-title" id="connModalTitle">Connect a remote</span><button class="cmodal-x" id="connModalX" aria-label="Close">✕</button></div>
-      <div class="cmodal-body" id="connModalBody"></div>
+  <div class="qs-ov" id="qsOverlay" hidden aria-label="Quick switcher">
+    <div class="qs-box" role="dialog" aria-modal="true" aria-label="Quick switcher">
+      <input id="qsInput" class="qs-input" type="text" placeholder="Jump to a page or repo…" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Search pages and repos" aria-controls="qsList">
+      <div id="qsList" class="qs-list" role="listbox"></div>
     </div>
   </div>
+
   <div class="docs-ov" id="docsOverlay" hidden>
     <div class="docs-box">
       <div class="docs-bar"><button class="backbtn" id="docsIndexBtn">☰ docs</button><span class="docs-title" id="docsTitle">Docs</span><button class="cmodal-x" id="docsX" aria-label="Close">✕</button></div>
@@ -312,6 +470,7 @@
         <option value="all">active</option>
         <option value="unread">unread</option>
         <option value="history">all history</option>
+        <option value="archived">archived</option>
         <option value="error">errors</option>
         <option value="warning">warnings</option>
         <option value="success">success</option>

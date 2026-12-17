@@ -106,3 +106,21 @@ Cloud providers work the same way without a base URL: add the model string
 its standard env var (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...), and set it as
 the blueprint's role key. Note that cloud models require network access, so they
 are not part of the offline guarantee.
+
+## Free OpenRouter models (one-click preset)
+
+For free cloud models, the aider tab's **Blueprints** card has a **+ free-model
+preset** button. It seeds a ready-to-run `free-model` blueprint from the current
+OpenRouter free-tier catalog: a capable free model for the editor/architect role,
+a smaller free model for the weak role, tuned options (`whole` edit format, repo
+map off, auto-commit/lint/test off), and a strict "return the whole file, no
+fences" CONVENTIONS scaffold that markedly helps weaker models. Paste your
+OpenRouter key (`sk-or-v1-...`) into the seeded `OPENROUTER_API_KEY` entry on the
+Keys card and the blueprint is ready.
+
+Because the free tier returns HTTP 429 constantly, launching a free-model
+blueprint also writes a repo-local `.aider.model.settings.yml` that carries
+OpenRouter's `models` fallback array — a running aider automatically fails over
+across the free models on a per-model rate-limit, with no relaunch. When the
+whole account free-tier cap is reached the chat naturally ends; re-run the preset
+any time to refresh the model list against the current roster.

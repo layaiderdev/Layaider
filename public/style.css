@@ -3,6 +3,7 @@
   --bg:#15161a; --surface:#1e2026; --surface-2:#262932;
   --line:#2e313b; --text:#e6e7ea; --muted:#8a8d96;
   --accent:#7c6ff0;
+  --asst:#8fb4ff;   /* assistant reply identity — cool blue, distinct from accent/ok/warn/bad + grey machinery */
   --ok:#56cda0; --warn:#e6b450; --bad:#e8675c; --off:#5a5d66;
   --pill-blue-bright:#5b8cff;   --pill-blue-dull:#36456b;
   --pill-cyan-bright:#46c8e0;   --pill-cyan-dull:#2c5560;
@@ -110,10 +111,14 @@ body{
 .nav-item.current{border-left-color:var(--accent); background:var(--surface-2)}
 .scrim{position:fixed; inset:0; z-index:var(--z-scrim); background:rgba(0,0,0,.5)}
 
-.content{padding:16px}
+.content{padding:14px 8px}   /* tighter sides → panels reach closer to the screen edge */
 .grid{display:grid; grid-template-columns:1fr; gap:12px}
 @media(min-width:560px){.grid{grid-template-columns:1fr 1fr}}
-.card{background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:14px 16px}
+.card{background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:14px 13px}
+/* Nested panels show depth with a stacked left border, not deep indentation. */
+.cpanel-nested{border-left:2px solid var(--line); padding-left:10px; margin-left:1px}
+.cpanel-nested.collapsed{padding-bottom:0}
+.fgroup{margin-bottom:10px}
 /* one-line page/section intro (instruction tier 1), shared across tabs */
 .page-intro{color:var(--muted);font-size:13px;line-height:1.55;margin:0 0 var(--sp-3);padding:var(--sp-3);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
 .page-intro b{color:var(--text);font-weight:600}
@@ -121,6 +126,52 @@ body{
 /* offline (server unreachable) — dim the stale dashboard */
 body.offline main.content{opacity:.6}
 .card-h{font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.07em; margin-bottom:10px}
+/* Collapsible panels (cards + groups, any nesting): header toggles, state
+   persisted (see app.js). The header keeps .card-h-toggle; collapsing hides every
+   other direct child, so nested groups collapse with their parent. */
+.card-h-toggle{cursor:pointer; user-select:none}
+.cardchev{font-size:10px; color:var(--muted); transition:transform .15s; flex:0 0 auto; margin-right:5px; display:inline-block}
+.cpanel.collapsed > .card-h-toggle .cardchev{transform:rotate(-90deg)}
+.cpanel.collapsed > .card-h-toggle{margin-bottom:0}
+.cpanel.collapsed > :not(.card-h-toggle){display:none !important}
+/* Sticky panel headers: a top-level panel's header pins under the repo bar as you
+   scroll its content, shrinks a touch when stuck, and tapping a stuck header
+   scrolls back up to that section (the chevron still toggles collapse). */
+.card-h-toggle.sticky-h{position:sticky; top:var(--pin-top,112px); z-index:15; background:var(--surface)}
+.card-h-toggle.sticky-h.stuck{margin-bottom:6px; padding:5px 0; border-bottom:1px solid var(--line); box-shadow:0 6px 8px -8px rgba(0,0,0,.5)}
+/* Settings page */
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--line);font-size:14px}
+.set-row:first-of-type{border-top:0}
+.set-num{width:80px;text-align:right}
+.set-note{font-size:12px;line-height:1.5;margin:0 0 10px}
+.set-font{display:flex;align-items:center;gap:10px}
+.set-font .clink{font-size:14px;font-weight:600}
+/* theme (colour) pickers */
+.theme-group{margin:8px 0}
+.theme-grouphead{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:8px 0 4px}
+.theme-grid{display:flex;flex-direction:column}
+.theme-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0;border-top:1px solid var(--line)}
+.theme-label{font-size:13px;color:var(--text)}
+.theme-ctl{display:inline-flex;align-items:center;gap:8px}
+.theme-pick{width:40px;height:26px;padding:0;border:1px solid var(--line);border-radius:6px;background:none;cursor:pointer}
+.theme-reset{font-size:11px}
+.theme-reset.hidden{display:none}
+.theme-adv{margin:8px 0}
+.theme-adv>summary{cursor:pointer;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:4px 0}
+.theme-actions{margin-top:10px}
+.theme-files{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.theme-savebar{display:flex;gap:8px;margin:6px 0}
+.theme-savebar #themeSaveName{flex:1;min-width:0}
+.theme-filelist{display:flex;flex-direction:column}
+.theme-file{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid var(--line)}
+.theme-file-name{font-size:13px}
+.theme-file-act{display:inline-flex;gap:10px}
+.set-fontval{font-size:12px;color:var(--muted);min-width:34px;text-align:center}
+.set-path{display:flex;flex-direction:column;gap:2px;padding:6px 0;border-top:1px solid var(--line)}
+.set-plabel{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.set-pval{font-size:12px;overflow-wrap:anywhere;word-break:break-word}
+.set-pval.missing{color:var(--muted);opacity:.6}
+.set-meta{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 .kv{display:grid; grid-template-columns:auto 1fr; gap:6px 14px; margin:0}
 .kv dt{color:var(--muted); font-size:13px}
 .kv dd{margin:0; text-align:right}
@@ -198,7 +249,14 @@ body.aider-active .placeholder{border-color:rgba(230,180,80,.4)}
 body.aider-active [data-write]{opacity:.45;pointer-events:none}
 
 /* repo switcher */
-.repobar-wrap{position:relative;margin-bottom:14px}
+/* Repo selector pinned to the top of every page (under the fixed header). */
+.repobar-wrap{position:sticky;top:calc(54px + env(safe-area-inset-top,0));z-index:30;background:var(--bg);padding:8px 0;margin-bottom:6px}
+/* Compact connection/target summary pinned under the repo on the Sync page. */
+.sync-pin{position:sticky;top:var(--pin-top,112px);z-index:25;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:7px 11px;margin-bottom:12px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.sync-pin .pin-k{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.sync-pin .pin-v{font-size:13px;font-weight:600}
+.sync-pin .pin-sub{font-size:12px;color:var(--muted)}
+.sync-pin.muted .pin-v{color:var(--muted)}
 .repobar{width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);font:inherit;font-size:13px;padding:10px 12px;cursor:pointer;display:flex;align-items:center;gap:6px}
 .repobar #repoName{font-weight:600}
 .rchev{margin-left:auto;color:var(--muted)}
@@ -208,12 +266,21 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .repoitem-row.current .repoitem .rname{color:var(--accent)}
 .repodel{flex:0 0 auto;background:none;border:0;border-left:1px solid var(--line);color:var(--muted);font-size:13px;padding:0 13px;cursor:pointer}
 .repodel:hover{color:var(--bad)}
+.repolink{flex:0 0 auto;background:none;border:0;border-left:1px solid var(--line);color:var(--muted);font-size:12px;padding:0 10px;cursor:pointer}
+.repolink:hover{color:var(--accent)}
 .repoitem{flex:1;min-width:0;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);color:var(--text);font:inherit;font-size:13px;padding:11px 12px;cursor:pointer;display:flex;align-items:center;gap:8px}
 .repoitem-row .repoitem{border-bottom:0}
 .repoitem:last-child{border-bottom:0}
 .repoitem.current{color:var(--accent)}
 .repoitem .rname{font-weight:500}
 .repoitem .rbranch{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--muted)}
+/* Environment indicator: chip in the repo bar + per-repo env tags + greyed (other-env) rows. */
+.repobar .envchip{margin-left:auto;flex:none;padding:2px 8px;border:1px solid var(--line);border-radius:999px;background:var(--surface-2);color:var(--muted);font-size:11px;white-space:nowrap;cursor:pointer}
+.repobar .envchip:hover{color:var(--text);border-color:var(--muted)}
+.repoitem .renv{flex:none;padding:1px 6px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:10.5px;white-space:nowrap}
+.repoitem-row.greyed{opacity:.5}
+.repoitem-row.greyed .repoitem{cursor:not-allowed}
+.repoitem-row.greyed .repoitem .rname{color:var(--muted)}
 .repoadd{display:flex;gap:6px;padding:8px;border-top:1px solid var(--line);background:var(--surface-2)}
 .repoinput{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit;font-size:13px;padding:8px 10px}
 .repoaddbtn{background:var(--surface);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit;font-size:13px;padding:8px 12px;cursor:pointer}
@@ -344,8 +411,11 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 /* The whole Sync page is one #syncStatus card; each section is a .sync-group with
    a divider + spacing (no nested cards), in a fixed order. Absent groups simply
    aren't rendered, so nothing appears/moves unexpectedly as state changes. */
-.sync-group{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+/* Each sync section is now its own top-level panel (card-like), individually
+   collapsible/sticky. */
+.sync-group{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:13px;margin-top:10px}
 .sync-group:empty{display:none}
+.sync-status-block{margin-bottom:4px}
 .synch{font-size:14px;font-weight:600;margin-bottom:8px;display:flex;align-items:baseline;gap:10px}
 .syncn{font-size:12px;font-weight:400;color:var(--muted)}
 .cgroup{margin-bottom:10px}
@@ -424,6 +494,17 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 
 /* tree view: indented nodes, expand-in-place chevron */
 .fl-tree .ftnode{margin-bottom:3px}
+/* Sticky stacked parent-folder headers (JS-driven, see updateTreeSticky). */
+.tree-sticky{position:sticky;top:var(--pin-top,112px);z-index:14;background:var(--bg);border-bottom:1px solid var(--line)}
+.tree-sticky[hidden]{display:none}
+.tsrow{display:flex;align-items:center;gap:6px;width:100%;text-align:left;border:0;background:var(--surface);color:var(--text);font:inherit;font-size:13px;padding:5px 10px;cursor:pointer}
+.tsrow:hover{background:var(--surface-2)}
+.tsrow .fic{color:var(--accent);width:12px;flex-shrink:0;font-size:11px}
+.tsrow .fname{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Chevron is its own tap target (expand), deliberately bigger than the filename;
+   the rest of the row opens the folder. */
+.frow.dir .tchev{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;margin:-6px 6px -6px -8px;border-radius:7px;font-size:17px;color:var(--accent);transition:transform .12s ease;flex-shrink:0}
+.frow.dir .tchev:hover{background:var(--surface-2)}
 .tchev{display:inline-block;transition:transform .12s ease}
 .tchev.open{transform:rotate(90deg)}
 
@@ -440,6 +521,20 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .sname{font-family:var(--mono)}
 .ports{display:flex;flex-wrap:wrap;gap:6px}
 .port{font-family:var(--mono);font-size:12px;color:var(--text);background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:2px 8px}
+/* System page: compact native-server rows + status-aware port chips */
+.sysmini{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--line);color:var(--text);font-size:13px;text-decoration:none}
+.sysmini:first-of-type{border-top:0}
+.sysmini .sname{font-weight:600}
+.sysmini:hover{color:var(--accent)}
+.port-legend{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:11px;margin-bottom:8px}
+.port-legend .pdot{margin-left:8px}
+.ports2{display:flex;flex-wrap:wrap;gap:7px}
+.port2{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--surface-2);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--text);text-decoration:none}
+a.port2:hover{border-color:var(--muted)}
+.port2 .pnum{font-family:var(--mono)}
+.port2 .plab{color:var(--muted)}
+.pdot{width:8px;height:8px;border-radius:50%;background:var(--off);flex:0 0 auto;display:inline-block}
+.pdot.live{background:var(--ok)} .pdot.mon{background:var(--warn)} .pdot.unk{background:var(--muted)}
 .proc{border:1px solid var(--line);border-radius:9px;background:var(--surface);padding:9px 11px;margin-bottom:6px}
 .proc.devp{border-color:var(--accent)}
 .procline{display:flex;align-items:center;gap:9px}
@@ -498,6 +593,72 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .srv-ig-row{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
 .srv-ig-row .srv-ctrls{margin-top:0;margin-left:auto}
 
+/* --- Bashrc tab --- */
+.brcbar{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;font-size:12px}
+.brc-bash{font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.04em;border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+.brc-bash.ok{color:var(--ok);border-color:var(--ok)}
+.brc-bash.warn{color:var(--warn);border-color:var(--warn)}
+.brc-editor{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:10px 12px;margin-bottom:12px}
+.brc-ta{width:100%;box-sizing:border-box;min-height:320px;resize:vertical;font-family:var(--mono);font-size:12.5px;line-height:1.55;color:var(--text);background:#101216;border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;white-space:pre;overflow:auto}
+.brc-acts{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px}
+.brc-valmsg{font-size:12px;font-family:var(--mono)}
+.brc-valmsg.ok{color:var(--ok)} .brc-valmsg.bad{color:var(--bad)} .brc-valmsg.warn{color:var(--warn)}
+.brc-bk{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:10px 12px;margin-bottom:8px}
+.brc-bk-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.brc-bk-kind{font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.04em;border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+.brc-bk-kind.manual{color:var(--accent);border-color:var(--accent)}
+.brc-bk-kind.auto{color:var(--muted)}
+.brc-bk-label{font-weight:600;font-size:13px}
+.brc-bk-meta{font-size:12px}
+.brc-ctrls{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.brc-bk-panel{margin-top:8px;border-top:1px solid var(--line);padding-top:8px}
+.brc-pre,.brc-view pre{font-family:var(--mono);font-size:11.5px;line-height:1.5;background:#101216;border:1px solid var(--line);border-radius:var(--r-sm);padding:8px;max-height:340px;overflow:auto;white-space:pre;margin:0}
+
+/* ===== Security scanner tab ===== */
+#scNeedles{min-height:120px;white-space:pre-wrap}
+.sc-repo{display:flex;align-items:center;gap:10px;justify-content:space-between;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:8px 12px;margin-bottom:6px}
+.sc-repo-tog{display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0;cursor:pointer}
+.sc-repo-tog input{margin-top:3px}
+.sc-repo-name{font-weight:600;font-size:13px;word-break:break-all}
+.sc-repo-name .mono{font-weight:400;font-size:11px}
+.sc-all{display:flex;align-items:flex-start;gap:10px;margin-top:12px;font-size:13px;cursor:pointer}
+.sc-all input{margin-top:3px}
+.sc-sum{margin-bottom:10px;font-size:13px}
+.sc-res{border:1px solid var(--line);border-radius:var(--r-lg);padding:8px 12px;margin-bottom:8px}
+.sc-res-h{font-size:13px;margin-bottom:6px}
+.sc-find{font-size:12px;padding:3px 0;border-top:1px solid var(--line);word-break:break-all}
+.sc-find:first-of-type{border-top:none}
+
+/* ===== Repositories + Connections tabs ===== */
+.reposbar,.connsbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.repo-section,.conn-section{margin-bottom:16px}
+.repo-section .card-h,.conn-section .card-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.repo-card,.conn-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:10px 12px;margin-bottom:8px}
+.repo-card.active{border-color:var(--ok)}
+.repo-card.greyed{opacity:.6}
+.repo-card.greyed .repo-envnote{font-size:11px}
+.repo-tag.renv{color:var(--muted);text-transform:none;letter-spacing:0}
+.repo-head,.conn-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.repo-name,.conn-label{font-weight:600;font-size:14px}
+.repo-branch{font-size:12px;color:var(--muted)}
+.repo-path{font-size:11px;margin-top:3px;word-break:break-all}
+.repo-tag,.conn-tag{font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.04em;border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+.repo-tag.active,.conn-tag.used{color:var(--ok);border-color:var(--ok)}
+.rdot{width:8px;height:8px;border-radius:50%;background:var(--line);flex:none}
+.rdot.on{background:var(--ok)}
+.repo-target{font-size:12px;margin-top:6px;color:var(--text)}
+.repo-target.muted{color:var(--muted)}
+.repo-target .rt-k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;margin-right:4px}
+.repo-target .rt-conn{margin-top:3px}
+.repo-ctrls,.conn-ctrls{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.conn-meta{font-size:12px}
+.repo-addpanel,.conn-addpanel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:12px;margin-bottom:12px}
+.repo-addform,.conn-form{display:flex;flex-direction:column;gap:8px}
+.conn-radio{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text)}
+.conn-id-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:12px;margin-bottom:12px}
+.conn-id-card.warn{border-color:var(--warn,#d8a200)}
+.conn-identity:empty{display:none}
+
 .restart-ov{position:fixed;inset:0;z-index:70;background:rgba(10,11,14,.92);display:flex;align-items:center;justify-content:center}
 .restart-ov[hidden]{display:none!important}
 .restart-box{text-align:center;color:var(--text)}
@@ -542,7 +703,9 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .bpbuilder{margin:8px 0}
 .bpedit{display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px}
 .bpsec{border-top:1px solid var(--line);padding-top:8px}
-.bpsec-h{display:flex;align-items:center;gap:6px;width:100%;background:none;border:0;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:0;margin-bottom:6px;text-align:left}
+/* editor sub-section header: pins one level below the parent .asec-head. Uses the
+   editor's surface-2 so the pinned bar reads seamlessly. */
+.bpsec-h{display:flex;align-items:center;gap:6px;width:100%;background:var(--surface-2);border:0;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:6px 0;margin-bottom:6px;text-align:left;position:sticky;top:calc(var(--pin-top,112px) + var(--asec-stuck-h,40px));z-index:12}
 .bpsec-h:hover{color:var(--text)}
 .bpsec-chev{font-size:10px;transition:transform .12s ease}
 .bpsec.collapsed .bpsec-chev{transform:rotate(-90deg)}
@@ -560,6 +723,18 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .bpfile-add{display:flex;gap:6px;flex-wrap:wrap}
 .bpfile-add .hinput{flex:1;min-width:120px}
 .bpfile-add .bpfile-add-btn{flex-shrink:0}
+/* role selector: model select + inline "+ new" + resolved-string preview */
+.bprole{align-items:flex-start}
+.bprole>span{padding-top:8px}
+.bprole-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.bprole-row{display:flex;gap:6px;align-items:center}
+.bprole-row select{flex:1;min-width:0}
+.bpnm-open{flex:0 0 auto;white-space:nowrap}
+.bpf-res{font-size:11px;font-family:var(--mono);color:var(--muted);word-break:break-all;min-height:14px}
+.bpnewmodel{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:10px;display:flex;flex-direction:column;gap:7px;margin:2px 0 4px}
+.bpnm-title{font-size:12px;font-weight:600}
+.bpnm-score{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px}
+.bpnm-score .hinput{width:3.5em;flex:0 0 auto;text-align:center}
 
 /* aider options editor */
 .optgroup,.defsec{border:1px solid var(--line);border-radius:9px;margin-top:7px;background:var(--surface-2)}
@@ -599,23 +774,37 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .eff-override{color:var(--warn);border:1px solid var(--line)}
 
 /* aider tab: collapsible sections + sticky nav */
-.asecnav{position:sticky;top:calc(54px + env(safe-area-inset-top,0));z-index:20;display:flex;gap:6px;overflow-x:auto;padding:8px 0;margin-bottom:8px;background:var(--bg);-webkit-overflow-scrolling:touch}
+/* jump-nav: scrolls away (the pinned stack below is repo bar -> parent -> child) */
+.asecnav{display:flex;gap:6px;overflow-x:auto;padding:8px 0;margin-bottom:8px;background:var(--bg);-webkit-overflow-scrolling:touch}
 .aseclink{flex:0 0 auto;background:var(--surface-2);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:6px 12px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
 .aseclink:active{background:var(--surface)}
 .aseclink.aexpand{color:var(--muted)}
-.asec{border:1px solid var(--line);border-radius:12px;margin-bottom:10px;background:var(--surface);overflow:hidden}
-.asec-head{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:none;color:var(--text);font:inherit;padding:13px 14px;cursor:pointer}
+/* No overflow:hidden — it makes .asec a scroll container, which stops any
+   descendant (the parent header itself, and the child sub-headers) from sticking
+   to the viewport. Corners are rounded on the header instead. */
+.asec{border:1px solid var(--line);border-radius:12px;margin-bottom:10px;background:var(--surface)}
+.asec-head{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:none;color:var(--text);font:inherit;padding:13px 14px;cursor:pointer;border-radius:12px 12px 0 0}
+.asec:not([data-open]) .asec-head{border-radius:12px}
 .asec-chev{color:var(--muted);width:14px;flex:0 0 auto}
 .asec-title{font-weight:600;font-size:14px}
 .asec-sub{font-size:12px}
 .asec[data-open] .asec-head{border-bottom:1px solid var(--line)}
+/* Parent section header pins under the repo bar (engine adds .sticky-h + inline
+   top = --pin-top). Shrinks + lifts once pinned so the child header stacks tight. */
+.asec-head.sticky-h{position:sticky;z-index:15;background:var(--surface)}
+/* Once pinned, collapse to a single compact line (~34px) so the child sub-header
+   stacks tight beneath it (child offset below is +38). */
+.asec-head.sticky-h.stuck{padding-top:7px;padding-bottom:7px;box-shadow:0 6px 8px -8px rgba(0,0,0,.5)}
+.asec-head.sticky-h.stuck .asec-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.asec-head.sticky-h.stuck .asec-sub{display:none}
 .asec-body:not(:empty){padding:10px 12px}
 .asec-body .alist{background:var(--surface-2)}
 .asec-body>.alist:first-child{margin-top:0}
 /* building-block subgroups */
 .ablock{margin-bottom:12px}
 .ablock:last-child{margin-bottom:0}
-.ablock-h{font-size:13px;font-weight:600;margin-bottom:2px}
+/* child sub-header: pins one level below the parent .asec-head (fixed +38 depth). */
+.ablock-h{font-size:13px;font-weight:600;position:sticky;top:calc(var(--pin-top,112px) + var(--asec-stuck-h,40px));z-index:13;background:var(--surface);padding:6px 0;border-bottom:1px solid var(--line);margin-bottom:7px}
 .ablock-d{font-size:12px;margin-bottom:7px}
 
 /* stage 3: readiness, clone/reorder, empty states, option filter */
@@ -652,10 +841,18 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .chsearch{flex:1;min-width:140px;background:var(--surface);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:5px 10px;font:inherit;font-size:13px}
 .chsearch::placeholder{color:var(--muted)}
 .ch-cmd-line{font-family:var(--mono);color:var(--text);padding:6px 10px}
-.chtype{background:var(--surface);border:1px solid var(--line);color:var(--muted);border-radius:7px;padding:3px 9px;font-size:12px;font-family:var(--mono);cursor:pointer}
+.chtype{background:var(--surface-2);border:1px solid var(--line);color:var(--text);border-radius:7px;padding:3px 9px;font-size:12px;font-family:var(--mono);cursor:pointer}
 .chtype.open{color:var(--text);border-color:var(--accent);background:var(--surface-2)}
+/* filter chip in the "hidden" state: dimmed + struck through */
+.chtype.off{color:var(--muted);opacity:.55;text-decoration:line-through;background:var(--surface)}
 
 .chstream{display:flex;flex-direction:column;gap:10px}
+
+/* turn: one request/response exchange, shared by Live and History (RC11a). A flex column so
+   the bubbles inside keep their left/right align-self; a hairline separates consecutive turns
+   for a clean, minimal break-out (replaces heavier per-turn chrome). */
+.ch-turn{display:flex;flex-direction:column;gap:10px}
+.ch-turn + .ch-turn{margin-top:2px;padding-top:12px;border-top:1px solid var(--line)}
 
 /* groups: no overflow:hidden (it clips and kills the sticky header) */
 .ch-group{border:1px solid var(--line);border-radius:12px}
@@ -663,6 +860,8 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .ch-grouphead.collapsed{border-bottom:0;border-radius:12px}
 .ch-grouplabel{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ch-grpctrls{display:flex;gap:4px}
+/* a collapsed group has nothing to expand-all/collapse-all within — hide the controls (S5) */
+.ch-grouphead.collapsed .ch-grpctrls{display:none}
 .ch-grpbtn{width:24px;height:24px;border:1px solid var(--line);background:var(--surface-2);color:var(--muted);border-radius:6px;font-size:14px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
 .ch-grpbtn:hover{color:var(--text);border-color:var(--accent)}
 .ch-groupbody{padding:10px}
@@ -686,7 +885,9 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 /* chat bubbles (filled) */
 .ch-user{background:var(--accent);color:#fff;border-radius:12px 12px 4px 12px;padding:8px 12px;word-break:break-word}
 .ch-user .ch-foldbody{border-top:1px solid rgba(255,255,255,.25);margin-top:6px;padding-top:6px}
-.ch-assistant{background:var(--surface);border:1px solid var(--line);border-radius:12px 12px 12px 4px;padding:8px 12px;word-break:break-word}
+.ch-assistant{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--asst);border-radius:12px 12px 12px 4px;padding:8px 12px;word-break:break-word}
+/* assistant reply reads in its own colour, distinct from every other feed text (S1) */
+.ch-assistant>.ch-foldhead .ch-label{color:var(--asst)}
 .ch-assistant .ch-foldbody{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
 .ch-assistant pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;overflow:auto;font-family:var(--mono);font-size:12.5px;margin:6px 0}
 .ch-assistant code{font-family:var(--mono);font-size:12.5px;background:var(--bg);padding:1px 4px;border-radius:4px}
@@ -713,11 +914,49 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .ch-q{align-self:flex-start;max-width:88%;background:var(--surface);border:1px solid var(--line);border-radius:12px 12px 12px 4px;padding:6px 12px;color:var(--text);font-size:13px}
 .ch-a{align-self:flex-end;max-width:70%;background:var(--accent);color:#fff;border-radius:12px 12px 4px 12px;padding:6px 12px;font-size:13px}
 
-/* same-type run group (>=2 consecutive of one type) */
-.ch-run{border:1px dashed var(--line);border-radius:10px;overflow:hidden}
-.ch-run>.ch-foldhead{background:var(--surface-2);padding:5px 10px}
+/* open prompt (aider side, action colour) + its inline choice buttons */
+.ch-confirm{align-self:flex-start;max-width:92%;display:flex;align-items:center;flex-wrap:wrap;gap:6px;
+  background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;color:var(--text)}
+.ch-confirm-tag{font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--warn);border:1px solid var(--line);border-radius:5px;padding:0 5px}
+.ch-confirm-q{flex:1 1 auto;min-width:0;word-break:break-word}
+.ch-confirm-open{border-color:var(--warn);border-left-width:3px;background:rgba(230,180,80,.08)}
+.ch-confirm-btns{display:inline-flex;gap:6px;flex-wrap:wrap}
+.ch-confirm-btns .ls-cbtn{border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer}
+.ch-confirm-btns .ls-cbtn:hover{border-color:var(--accent)}
+/* prompt reply — right-aligned user reply, a colour distinct from user (accent) and command (grey) */
+.ch-preply{align-self:flex-end;max-width:88%;display:flex;align-items:baseline;gap:6px;
+  background:rgba(86,205,160,.14);border:1px solid rgba(86,205,160,.45);color:var(--text);
+  border-radius:12px 12px 4px 12px;padding:6px 11px;font-size:13px;word-break:break-word}
+.ch-preply .ch-label{color:var(--ok);font-size:10px;text-transform:uppercase;letter-spacing:.04em}
+/* collapsed code block inside an assistant reply */
+.ch-code{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg);margin:6px 0}
+.ch-code>.ch-foldhead{background:var(--surface-2);padding:4px 9px;font-size:11.5px;color:var(--muted)}
+.ch-code-tag{font-weight:600;text-transform:uppercase;letter-spacing:.03em;font-size:10.5px}
+.ch-code-lang{color:var(--muted);font-family:var(--mono);font-size:11px;margin-left:6px}
+.ch-code-size{color:var(--muted);font-family:var(--mono);font-size:11px;margin-left:6px}
+.ch-code pre{margin:0;padding:8px 10px;background:var(--bg);overflow:auto;font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-word}
+.ch-asst-text{margin:1px 0;color:var(--asst)}
+
+/* same-type run group (>=2 consecutive of one type) — quiet metadata: a thin left rule
+   instead of a dashed box (rec 2). */
+.ch-run{border-left:2px solid var(--line);border-radius:0;padding-left:2px}
+.ch-run>.ch-foldhead{background:none;padding:4px 8px}
 .ch-runlabel{font-family:var(--mono);font-size:11px;color:var(--muted)}
-.ch-run>.ch-foldbody{padding:8px;background:var(--surface)}
+.ch-run>.ch-foldbody{padding:6px 8px}
+/* non-chat event super-group: one quiet, left-aligned indicator holding per-type
+   collapsed sub-groups (built in renderEventCluster). Thin left rule, no box (rec 2). */
+.ch-events{align-self:flex-start;max-width:92%;border-left:2px solid var(--line);border-radius:0;opacity:.85}
+.ch-events>.ch-foldhead{background:none;padding:4px 8px;display:flex;align-items:center;gap:8px}
+.ch-ev-icon{font-size:12px;color:var(--muted);flex:0 0 auto}
+.ch-ev-summary{display:flex;gap:6px;flex-wrap:wrap;font-family:var(--mono);font-size:11px;color:var(--muted);flex:1;min-width:0}
+.ch-ev-badge{white-space:nowrap}
+.ch-ev-more{opacity:.7}
+/* the concrete "what it did" lead on a collapsed ⚙ group (S5) */
+.ch-ev-lead{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-family:var(--mono);font-size:11px}
+.ch-events>.ch-foldbody{padding:7px;background:var(--surface);display:flex;flex-direction:column;gap:6px}
+.ch-eventsub{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.ch-eventsub>.ch-foldhead{background:var(--surface-2);padding:4px 9px}
+.ch-eventsub>.ch-foldbody{padding:7px}
 
 .ch-notice{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);padding:2px 4px}
 .ch-notice .dot{width:7px;height:7px;border-radius:50%;background:var(--off);flex:0 0 auto}
@@ -756,16 +995,59 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .live-session{display:flex;align-items:center;gap:8px;padding:8px 4px}
 .live-dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:0 0 auto}
 .live-session.running .live-dot{background:var(--ok)}
+/* session status chip in the card header — colour encodes ready/working/awaiting */
+.sess-status{display:inline-flex;align-items:center;gap:5px;margin-left:8px;font-size:11px;
+  font-weight:600;letter-spacing:0;text-transform:none;color:var(--muted)}
+.sess-status::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--off);flex:0 0 auto}
+.sess-status.st-ready{color:var(--ok)}
+.sess-status.st-ready::before{background:var(--ok)}
+.sess-status.st-working{color:var(--accent)}
+.sess-status.st-working::before{background:var(--accent);animation:sesspulse 1s ease-in-out infinite}
+.sess-status.st-waiting{color:var(--warn)}
+.sess-status.st-waiting::before{background:var(--warn);animation:sesspulse 1s ease-in-out infinite}
+@keyframes sesspulse{0%,100%{opacity:1}50%{opacity:.25}}
+/* status dot in the compose row — same states as #liveStatus, one writer (liveSetStatus). The
+   user watches the input line, so the colour cue rides there too (S2). idle = grey default, but
+   the input row is hidden while idle so it never actually shows. */
+.live-input-dot{flex:0 0 auto;align-self:center;width:9px;height:9px;border-radius:50%;background:var(--off);transition:background .15s}
+.live-input-dot.st-ready{background:var(--ok)}
+.live-input-dot.st-working{background:var(--accent);animation:sesspulse 1s ease-in-out infinite}
+.live-input-dot.st-waiting{background:var(--warn);animation:sesspulse 1s ease-in-out infinite}
 .live-log{margin-top:8px;max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-family:var(--mono);font-size:12px;line-height:1.4;white-space:pre-wrap;word-break:break-word;color:var(--text)}
-.live-inputwrap{display:flex;gap:8px;align-items:center;margin-top:8px}
+.live-inputwrap{display:flex;gap:8px;align-items:flex-end;margin-top:8px}
 .live-inputwrap #liveInput{flex:1 1 auto;min-width:0}
-.live-controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+/* "last action" line above the compose row (S5) — dot mirrors the status colour */
+.live-action{margin:8px 0 0;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;min-height:16px}
+.live-action::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--off);flex:0 0 auto}
+.live-action.la-ready::before{background:var(--ok)}
+.live-action.la-work{color:var(--accent)}
+.live-action.la-work::before{background:var(--accent);animation:sesspulse 1s ease-in-out infinite}
+.live-action.la-wait{color:var(--warn)}
+.live-action.la-wait::before{background:var(--warn);animation:sesspulse 1s ease-in-out infinite}
+/* growable compose box: one line by default, JS caps it at ~half the chat then scrolls */
+.live-input{resize:none;line-height:1.4;min-height:38px;overflow-y:hidden;font-family:inherit}
+/* model shown in the toolbar/header strip (both modes) */
+.live-modeltag{font-family:var(--mono);font-size:11px;color:var(--muted);align-self:center;
+  max-width:44vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-modeltag:empty{display:none}
+.live-controls{display:flex;flex-direction:column;gap:2px;margin-top:8px}
 .lc-btn{border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:12px;color:var(--text);background:var(--surface-2)}
 .lc-btn:hover{border-color:var(--accent)}
 .lc-warn{color:var(--warn)}
 .lc-bad{color:var(--bad)}
 .lc-btn.armed{border-color:var(--bad);background:var(--bad);color:#fff}
+/* session controls as a labelled escalation ladder: button + caption per action */
+.lc-ctrl{display:flex;flex-direction:column;gap:2px;margin-bottom:7px}
+.lc-ctrl .lc-btn{width:100%;text-align:left;padding:9px 12px;font-weight:600}
+.lc-sub{font-size:11px;color:var(--muted);padding:0 2px}
+.lc-primary{border-color:var(--accent);color:var(--accent)}
+.lc-danger-h{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--warn);border-top:1px solid var(--line);padding-top:9px;margin-top:5px;display:flex;gap:7px;align-items:baseline}
+.lc-danger-h span{color:var(--muted);text-transform:none;letter-spacing:0}
 .live-rendered{margin-top:8px;max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+/* Live renders straight into #liveCommitted/#liveTail (not History's .chstream wrapper), so give
+   them the same flex column context — otherwise the bubbles' align-self (right/left) is inert and
+   everything renders left-aligned + flush. Matches History (.chstream) for Live/History parity. */
+#liveCommitted,#liveTail{display:flex;flex-direction:column;gap:10px}
 .ch-file-line .ch-ro{color:var(--muted);font-size:11px}
 .ch-file-line{color:var(--muted)}
 .live-state{margin:6px 0 2px;font-size:12px;color:var(--text)}
@@ -784,18 +1066,47 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .live-state .ls-cbtn:hover{border-color:var(--accent,#c80)}
 .live-fileadd{display:flex;gap:6px;margin-top:6px}
 .live-fileadd #liveAddInput{flex:1}
+/* repo file picker in the files pane — browse + tap to /add (S4) */
+.live-pick-toggle{margin-top:8px;width:100%;text-align:center}
+.live-pick{margin-top:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);overflow:hidden}
+.live-pick-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:1px;padding:6px 8px;border-bottom:1px solid var(--line)}
+.lp-seg{border:none;background:none;color:var(--asst);cursor:pointer;font-family:var(--mono);font-size:11px;padding:1px 3px}
+.lp-seg:hover{text-decoration:underline}
+.lp-sep{color:var(--muted);font-size:11px}
+.live-pick-list{max-height:34vh;overflow:auto;padding:4px}
+.lp-msg{padding:8px;font-size:12px}
+.lp-row{display:flex;align-items:center;gap:6px;border-radius:6px}
+.lp-row:hover{background:var(--surface-2)}
+.lp-dir,.lp-add{display:flex;align-items:center;gap:6px;border:none;background:none;color:var(--text);cursor:pointer;font:inherit;padding:5px 6px;text-align:left;min-width:0}
+.lp-dir{width:100%}
+.lp-add{flex:1 1 auto;min-width:0}
+.lp-ic{flex:0 0 auto;width:12px;text-align:center;color:var(--muted)}
+.lp-dir .lp-ic{color:var(--asst)}
+.lp-name{font-family:var(--mono);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-meta{flex:0 0 auto;display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:10px;color:var(--muted)}
+.lp-st.warn{color:var(--warn)} .lp-st.ok{color:var(--ok)} .lp-st.mod{color:var(--accent)}
+.lp-ro{flex:0 0 auto;border:1px solid var(--line);background:none;color:var(--muted);border-radius:5px;padding:1px 6px;font-size:10px;cursor:pointer;margin-right:4px}
+.lp-ro:hover{border-color:var(--text);color:var(--text)}
+.lp-row.lp-added{background:rgba(86,205,160,.16)}
+.lp-row.lp-added .lp-name{color:var(--ok)}
 .live-cmd-card .ghead{margin:0 0 8px}
 .cmd-tip{font-size:12px;color:var(--muted);margin-bottom:8px}
 .cmd-tipbtn{border:1px solid var(--accent,#c80);background:none;color:var(--accent,#c80);border-radius:5px;padding:0 7px;font-size:11px;cursor:pointer;margin-right:4px}
 .cmd-builder{display:flex;gap:6px;margin-bottom:8px}
 .cmd-builder #cmdInput{flex:1;font-family:var(--mono,monospace)}
-.cmd-palette{display:flex;flex-wrap:wrap;gap:6px}
+.cmd-filter{width:100%;box-sizing:border-box;margin-bottom:8px}
+.cmd-palette{display:flex;flex-direction:column;gap:10px;max-height:48vh;overflow-y:auto}
+.cmd-group{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cmd-grouphead{flex-basis:100%;font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.cmd-none{color:var(--muted);font-size:12px;padding:6px 0}
+.cmd-detail{border-top:1px solid var(--line);margin-top:8px;padding-top:8px;font-size:12px;color:var(--muted)}
+.cmd-dt-top{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.cmd-dt-name{color:var(--text);font-weight:600}
+.cmd-dt-help{margin-top:3px}
 .cmd-item{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:7px;overflow:hidden}
 .cmd-item .cmd-pick{border:none;background:var(--bg);padding:3px 9px;font-family:var(--mono,monospace);font-size:12px;cursor:pointer}
 .cmd-item .cmd-star,.cmd-item .cmd-help{border:none;border-left:1px solid var(--line);background:var(--bg);padding:3px 7px;font-size:11px;cursor:pointer;color:var(--muted)}
 .cmd-item .cmd-star.on{color:var(--accent,#c80)}
-.cmd-helprow{flex-basis:100%;padding:6px 9px;font-size:11px;color:var(--muted);border-top:1px solid var(--line);background:var(--bg)}
-.cmd-helprow .cmd-args{color:var(--text)}
 .cmd-vals{display:flex;gap:4px;margin-top:5px}
 .cmd-vals .cmd-val{border:1px solid var(--line);background:var(--surface);border-radius:5px;padding:1px 8px;font-size:11px;cursor:pointer}
 .live-toolbar{display:flex;gap:6px;margin:6px 0}
@@ -806,35 +1117,49 @@ body.aider-active [data-write]{opacity:.45;pointer-events:none}
 .live-kbd .kbd-key:active{background:var(--line)}
 .live-kbd .kbd-more{font-family:inherit;font-size:12px;color:var(--muted)}
 .live-kbd .kbd-nav{color:var(--muted)}
-/* full-screen reading (zen) mode */
+/* full-screen (zen) mode: the live page is a viewport-sized flex column — a thin control
+   strip on top, the chat filling the middle edge-to-edge, and the input pinned at the
+   bottom. JS (liveZenViewport) sizes the page to visualViewport so the input rides above
+   the soft keyboard. */
 body.live-zen header.bar,
 body.live-zen #drawer,
 body.live-zen #scrim,
 body.live-zen .repobar-wrap,
 body.live-zen .live-launch,
+body.live-zen #liveLaunchPane,
+body.live-zen .aider-help,
 body.live-zen .live-cmd-card{display:none !important}
 body.live-zen main.content{padding:0;max-width:none;margin:0}
-body.live-zen .page[data-page="live"]{position:fixed;inset:0;z-index:60;background:var(--bg);padding:8px;margin:0;overflow:hidden}
-body.live-zen .live-status{display:flex;flex-direction:column;height:100%;margin:0;border:none;background:none}
-body.live-zen .live-status .card-h,
-body.live-zen #liveSession,
-body.live-zen #liveState,
-body.live-zen #liveControls,
-body.live-zen #liveFileAdd,
-body.live-zen .live-sub{display:none}
-body.live-zen #liveRendered,body.live-zen #liveLog{flex:1 1 auto;max-height:none}
-body.live-zen #liveInputWrap{margin-top:6px}
-body.live-zen #liveZen{background:var(--accent,#c80);color:#fff}
-/* nubs recede; replies dominate */
-body.live-zen .ch-line{opacity:.5;font-size:11px}
+body.live-zen .page[data-page="live"]{position:fixed;left:0;right:0;top:0;height:100dvh;z-index:60;
+  background:var(--bg);padding:0;margin:0;overflow:hidden;display:flex;flex-direction:column}
+body.live-zen #liveBody{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+body.live-zen .live-card{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;
+  margin:0;padding:0;border:none;background:none;border-radius:0}
+/* thin top strip: compact card header (status + info) then toolbar (model + raw + files + exit) */
+body.live-zen .card-h{flex:0 0 auto;margin:0;padding:4px 8px;text-transform:none;letter-spacing:0}
+body.live-zen .card-h-title,body.live-zen .card-fold,
+body.live-zen #liveFontDn,body.live-zen #liveFontUp{display:none}
+body.live-zen .live-toolbar{flex:0 0 auto;margin:0;padding:2px 8px 4px}
+body.live-zen #liveModelTag{margin-right:auto}
+/* Hide only the CARD-bound copies in zen. #liveControls + #liveFileAdd live solely inside the
+   "…" menu (#liveSheet, hidden until opened), so DON'T hide them — otherwise zen's session tab is
+   blank and its files tab loses /add·/read-only. This makes zen reach session controls + add-file
+   through the "…" menu exactly like normal mode. */
+body.live-zen #liveSessionPane,body.live-zen #liveState,body.live-zen .card-info{display:none}
+/* chat fills the middle, edge-to-edge (no card border/spacing) */
+body.live-zen #liveRendered,body.live-zen #liveLog{flex:1 1 auto;min-height:0;max-height:none;
+  padding:6px 8px 12vh;border:none;border-radius:0;-webkit-overflow-scrolling:touch}
+/* input pinned at the bottom of the visible area */
+body.live-zen #liveInputWrap{flex:0 0 auto;margin:0;padding:8px;border-top:1px solid var(--line);background:var(--bg)}
+body.live-zen #liveKbd{flex:0 0 auto}
+body.live-zen #liveZen{background:var(--accent);color:#fff}
+/* nubs recede; replies + open prompts stay prominent */
+body.live-zen .ch-line:not(.ch-confirm){opacity:.55;font-size:11px}
 body.live-zen .ch-sess-tag,body.live-zen .ch-err-tag,body.live-zen .ch-think-tag,
 body.live-zen .ch-runlabel,body.live-zen .ch-utag,
 body.live-zen .ch-cmd>.ch-foldhead .ch-label,
 body.live-zen .ch-assistant>.ch-foldhead .ch-label,
 body.live-zen .ch-user>.ch-foldhead .ch-label{font-size:10px;opacity:.45}
-/* zen: size to visible area (JS sets exact height/top from visualViewport); over-scroll room */
-body.live-zen .page[data-page="live"]{inset:auto;left:0;right:0;top:0;height:100dvh}
-body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-overflow-scrolling:touch}
 
 /* --- declutter: bottom sheet, info icons, collapsible cards --- */
 .live-launch .card-h,.live-status .card-h{display:flex;align-items:center;gap:6px}
@@ -845,13 +1170,37 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .card-info[hidden],.card-foldbody[hidden]{display:none}
 .live-menu{flex:none}
 .ls-filesbtn{border:none;background:none;color:inherit;cursor:pointer;font:inherit;padding:0;text-decoration:underline dotted}
-.live-files{display:flex;flex-wrap:wrap;gap:5px}
-.sheet{position:fixed;inset:0;z-index:80}
-.sheet[hidden]{display:none}
+/* files-in-chat: a vertical list (paths get long — a wrapping chip row read poorly). Each row =
+   dir/name · editable⇄read-only toggle · drop. Rules live here (not under .live-state) because the
+   list renders into #liveFiles / .live-files (S3). */
+.live-files{display:flex;flex-direction:column;gap:5px}
+.live-files-h{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:2px 0 5px}
+.live-add-h{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.lf-empty{font-size:12px;padding:2px 0}
+.lf-row{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:5px 8px}
+.lf-path{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px}
+.lf-dir{color:var(--muted)}
+.lf-name{color:var(--text)}
+.lf-row.ro .lf-name{color:var(--muted)}
+.lf-mode{flex:0 0 auto;border:1px solid var(--asst);background:none;color:var(--asst);border-radius:5px;padding:1px 7px;font-size:10px;cursor:pointer;white-space:nowrap}
+.lf-mode.ro{border-color:var(--line);color:var(--muted)}
+.lf-mode:hover{border-color:var(--text);color:var(--text)}
+.lf-drop{flex:0 0 auto;border:none;background:none;color:var(--muted);cursor:pointer;font-size:16px;line-height:1;padding:0 2px}
+.lf-drop:hover{color:var(--bad)}
+/* live "…" menu: its OWN class (not .sheet — that's the destructive #gitBackdrop card, which
+   leaks an opaque surface/border/padding). Transparent full-viewport layer; only the panel paints. */
+.live-sheet{position:fixed;inset:0;z-index:var(--z-pop)}
+.live-sheet[hidden]{display:none}
 .sheet-scrim{position:absolute;inset:0;background:rgba(0,0,0,.42);opacity:0;transition:opacity .2s}
-.sheet.open .sheet-scrim{opacity:1}
-.sheet-panel{position:absolute;left:0;right:0;bottom:0;background:var(--surface);border-top:1px solid var(--line);border-radius:14px 14px 0 0;padding:6px 12px 18px;max-height:72vh;overflow:auto;transform:translateY(100%);transition:transform .24s ease}
-.sheet.open .sheet-panel{transform:translateY(0)}
+.live-sheet.open .sheet-scrim{opacity:1}
+/* "…" menu = a compact dismissible popup anchored near the button (bottom-left), not a
+   full-width bottom sheet that covers the chat. The transparent scrim closes it on outside press. */
+.sheet-panel{position:absolute;left:8px;bottom:calc(60px + env(safe-area-inset-bottom,0));
+  width:min(440px,calc(100vw - 16px));background:var(--surface);border:1px solid var(--line);
+  border-radius:12px;padding:8px 12px;max-height:min(64vh,520px);overflow:auto;
+  box-shadow:0 12px 44px rgba(0,0,0,.55);
+  transform:translateY(10px) scale(.98);opacity:0;transition:transform .16s ease,opacity .16s ease}
+.live-sheet.open .sheet-panel{transform:none;opacity:1}
 .sheet-handle{width:36px;height:4px;border-radius:4px;background:var(--line);margin:6px auto 10px;cursor:pointer}
 .sheet-tabs{display:flex;gap:6px;margin-bottom:12px}
 .sheet-tab{flex:1;border:1px solid var(--line);background:var(--bg);border-radius:7px;padding:7px 0;font-size:12px;cursor:pointer;color:var(--muted)}
@@ -873,6 +1222,10 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 /* merged session panel + global info popup */
 .live-sessinfo{font-size:12px;color:var(--text);margin-top:4px}
 .live-sessinfo .ls-k{color:var(--muted);text-transform:uppercase;font-size:10px;letter-spacing:.04em}
+/* session summary now lives in the "…" menu's session pane — one source of truth,
+   reachable identically in normal and zen (RC4). Separate it from the controls below. */
+.sheet-sessinfo{margin:0 0 10px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.sheet-sessinfo:empty{display:none}
 .info-pop{position:fixed;inset:0;z-index:120}
 .info-pop[hidden]{display:none}
 .info-pop-back{position:absolute;inset:0}
@@ -898,6 +1251,11 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .aider-help-body li{margin:3px 0}
 .aider-help-body a{color:var(--accent)}
 .aider-help-body .ah-links{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:12px}
+.aider-help-body .ah-quickstart{margin:10px 0;padding:9px 11px;border-left:3px solid var(--accent);background:rgba(255,255,255,.025);border-radius:0 6px 6px 0}
+.aider-help-body .ah-note{margin:10px 0;padding:9px 11px;border-left:3px solid var(--warn);background:rgba(230,180,80,.07);border-radius:0 6px 6px 0}
+.git-init{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:0 8px 8px 0;padding:12px 14px;font-size:13px;line-height:1.6}
+.git-init-path{margin:6px 0 10px;font-size:12px;color:var(--muted);word-break:break-all}
+.git-init .git-init-alt{margin-top:8px;font-size:12px}
 
 /* Sync: per-field editors */
 .sync-fields{margin-top:10px;display:flex;flex-direction:column;gap:14px}
@@ -906,9 +1264,6 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 
 /* Sync: guided multi-method connection wizard */
 .conn{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--surface)}
-.conn-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
-.conn-tab{border:1px solid var(--line);background:var(--surface-2);color:var(--muted);font:inherit;font-size:12px;padding:6px 11px;border-radius:999px;cursor:pointer}
-.conn-tab.on{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 18%,var(--surface-2))}
 .conn-ghhint{font-size:12px;margin:-4px 0 8px;line-height:1.5}
 .conn-form{display:flex;flex-direction:column;gap:10px}
 .conn-lead{font-size:12px;line-height:1.55;color:var(--muted);margin:0 0 2px}
@@ -921,7 +1276,7 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .urlcell .mono,.conn-preview,.conn-result,.syncstate,.state-text,.state-steps li{overflow-wrap:anywhere;word-break:break-word}
 .remote-edit{flex-wrap:wrap}
 .remote-edit .hinput,.conn-field .hinput,.srvf .hinput{min-width:0;max-width:100%}
-.auth-card,.auth-body,.auth-row{min-width:0}
+.auth-body,.auth-row{min-width:0}
 .auth-row .mono,.auth-meta{overflow-wrap:anywhere;word-break:break-word}
 .sbtn{min-width:0;max-width:100%}
 .sbtn small{overflow-wrap:anywhere}
@@ -936,8 +1291,17 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .conn-result{font-size:13px;margin-top:8px;line-height:1.5;min-height:1px}
 .conn-result.ok{color:var(--ok)}
 .conn-result.bad{color:var(--bad)}
+.conn-repolist{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
+.conn-repolist li{font-size:12px;line-height:1.4;word-break:break-word}
+.conn-repopath{font-size:11px;margin-left:4px}
 .conn-pubkey{font-size:12px}
 .conn-pub{width:100%;box-sizing:border-box;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;color:var(--text);font-size:12px;padding:8px 10px;resize:vertical;word-break:break-all}
+.ssh-keyblock{gap:6px}
+.ssh-keynote,.ssh-keymsg{font-size:12px;line-height:1.5;margin:0}
+.ssh-keyout{margin-top:4px;display:flex;flex-direction:column;gap:6px}
+.ssh-keytext{width:100%;box-sizing:border-box;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;color:var(--text);font-size:12px;padding:8px 10px;resize:vertical;word-break:break-all}
+.ssh-keylink{color:var(--accent);text-decoration:none}
+.ssh-keylink:hover{text-decoration:underline}
 .syncbad{color:var(--bad);font-size:12px}
 .push-btn{font-size:14px;color:var(--accent);font-weight:600;padding:10px 0}
 
@@ -950,9 +1314,26 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .state-steps li{font-size:13px;line-height:1.55;color:var(--muted);margin:2px 0}
 .urlcell .xlink{margin-left:8px}
 .xlink{border:0;background:none;color:var(--accent);font:inherit;font-size:12px;cursor:pointer;padding:0}
-.sync-actions{margin:12px 0}
-.dryrow{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--muted);margin-bottom:10px}
-.sbtn-row{display:flex;flex-wrap:wrap;gap:8px}
+.sbtn-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+/* Connection actions, grouped by role (Sync with remote / Manage connection) */
+.conn-acts{margin-top:12px;display:flex;flex-direction:column;gap:12px}
+.conn-actgrp+.conn-actgrp{border-top:1px solid var(--line);padding-top:11px}
+.conn-acth{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-bottom:2px}
+.conn-actx{font-size:12px;line-height:1.4;margin-bottom:8px}
+.conn-btnrow{display:flex;flex-wrap:wrap;gap:8px}
+.conn-btn{border:1px solid var(--line);background:var(--surface-2);color:var(--text);font:inherit;font-size:13px;font-weight:600;padding:8px 14px;border-radius:8px;cursor:pointer}
+.conn-btn:hover{border-color:var(--muted)}
+a.conn-btn{text-decoration:none;display:inline-flex;align-items:center;color:var(--accent)}
+.conn-btn:disabled{opacity:.45;cursor:not-allowed}
+.conn-btn.danger{color:var(--bad)}
+.conn-btn.rec{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;background:color-mix(in srgb,var(--accent) 14%,var(--surface-2))}
+/* "Do next" action buttons in the status block */
+.state-next{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 4px}
+.state-nextl{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}
+.state-btn{border:1px solid var(--line);background:var(--surface-2);color:var(--text);font:inherit;font-size:13px;font-weight:600;padding:7px 13px;border-radius:8px;cursor:pointer}
+.state-btn:hover{border-color:var(--muted)}
+.state-btn:disabled{opacity:.45;cursor:not-allowed}
+.state-btn.rec{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;background:color-mix(in srgb,var(--accent) 14%,var(--surface-2))}
 .sbtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font:inherit;font-size:13px;font-weight:600;padding:9px 12px;border-radius:9px;cursor:pointer}
 .sbtn small{font-weight:400;font-size:11px;color:var(--muted);line-height:1.35}
 .sbtn:hover{border-color:var(--muted)}
@@ -962,20 +1343,41 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .sbtn.rec{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;background:color-mix(in srgb,var(--accent) 14%,var(--surface-2))}
 .clink.rec{color:var(--accent);font-weight:700;text-decoration:underline}
 .sync-sub{font-size:12px;line-height:1.5;margin:2px 0 8px}
+/* "preview" badge on Pull/Push headers when dry run is on (persistent cue) */
+.drybadge{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--warn);border:1px solid var(--warn);border-radius:999px;padding:1px 8px;margin-left:2px}
+/* Persistent in-card Pull/Push result (keeps git output visible after the op) */
+.sync-result{font-size:12px;line-height:1.5;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.sync-result.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--line))}
+.sync-result.bad{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
+/* Force-push tucked behind a disclosure so it isn't beside the safe Push button */
+.push-adv{margin-top:10px}
+.push-adv>summary{cursor:pointer;list-style:none;font-size:12px;color:var(--muted);padding:2px 0}
+.push-adv>summary::-webkit-details-marker{display:none}
+.push-adv>summary:hover{color:var(--text)}
+.push-adv[open]>summary{margin-bottom:8px}
 
 /* Dev-only diagnostics card */
 .devcard{border-color:var(--warn)}
 .devnote{font-size:11px;line-height:1.5;margin:8px 0 0}
 
-/* Saved logins (auth library) */
-.auth-card{margin-top:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
-.auth-card>summary{cursor:pointer;list-style:none;padding:11px 14px;color:var(--accent);font-size:13px;font-weight:600}
-.auth-card>summary::-webkit-details-marker{display:none}
-.auth-card>summary::after{content:"▾";float:right;color:var(--muted)}
-.auth-card[open]>summary::after{content:"▴"}
-.auth-body{padding:0 14px 14px;display:flex;flex-direction:column;gap:10px}
+/* Connection chooser (not-connected repo) + target editor */
+.conn-pick{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);background:var(--surface-2);border-radius:9px;padding:9px 11px;margin-top:7px}
+.conn-pickm .cm{font-size:11px;margin-top:2px}
+.conn-newbtn{display:block;width:100%;margin-top:11px;border:1px dashed var(--line);background:transparent;color:var(--accent);font:inherit;font-size:13px;font-weight:600;padding:10px;border-radius:9px;cursor:pointer}
+.conn-newbtn:hover{border-color:var(--accent)}
+.conn-newbtn .plus{font-size:15px;vertical-align:-1px;margin-right:2px}
+.conn-mtabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px}
+.conn-mtab{border:1px solid var(--line);background:var(--surface-2);color:var(--muted);font:inherit;font-size:12px;padding:6px 11px;border-radius:999px;cursor:pointer}
+.conn-mtab.on{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 18%,var(--surface-2))}
+.ownrepo{display:flex;align-items:center;gap:6px}
+.ownrepo .sl{color:var(--muted)}
+/* Connections (managed inside the connection modal) */
+.conn-logins{margin-top:10px}
+.wz-manage{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
+.auth-body{display:flex;flex-direction:column;gap:10px}
 .auth-row{border:1px solid var(--line);border-radius:9px;padding:9px 11px;background:var(--surface-2);display:flex;flex-direction:column;gap:4px}
 .auth-label{font-weight:600;font-size:13px}
+.auth-match{font-size:11px;font-weight:600;color:var(--ok);border:1px solid color-mix(in srgb,var(--ok) 45%,var(--line));border-radius:999px;padding:0 7px;margin-left:4px}
 .auth-tok{font-size:12px}
 .auth-tok .xlink{margin-left:6px}
 .auth-scopes{font-size:12px}
@@ -985,7 +1387,7 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .hinput-inline{flex:1;min-width:160px}
 
 /* ===== Stage 2b: modal wizard, popovers, docs ===== */
-.conn-launch{margin-top:12px}
+.wz-current{font-size:12px;line-height:1.55;border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:10px 0}
 
 /* Connection modal (stepped wizard) */
 .cmodal{position:fixed;inset:0;z-index:var(--z-modal);background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center}
@@ -1074,12 +1476,28 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .notif-toasts{position:fixed;top:54px;right:12px;left:auto;bottom:auto;
   z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none;align-items:flex-end;
   width:min(400px,calc(100vw - 24px));max-height:calc(100vh - 70px);overflow:hidden}
-.ntoast{pointer-events:auto;width:100%;display:flex;align-items:flex-start;gap:8px;
+.ntoast{pointer-events:auto;width:100%;display:flex;flex-direction:column;gap:4px;
   padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line);
   border-left-width:3px;box-shadow:0 6px 24px rgba(0,0,0,.35);font-size:13px;color:var(--text);
-  animation:ntoast-in .16s ease-out}
+  animation:ntoast-in .16s ease-out;touch-action:pan-y}
 @keyframes ntoast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
-.ntoast .ntoast-msg{flex:1;line-height:1.4;word-break:break-word}
+.ntoast.swiping{transition:none;cursor:grabbing;user-select:none;animation:none}
+.ntoast.swipe-left{border-left-color:var(--warn)}
+.ntoast.swipe-right{border-left-color:var(--accent)}
+/* header: level icon + source/title + seconds-age, then pin/dismiss controls */
+.ntoast-head{display:flex;align-items:center;gap:7px;line-height:1}
+.ntoast-icon{flex:none;font-size:13px}
+.ntoast-src{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ntoast-age{flex:none;font-size:11px;color:var(--off);font-family:var(--mono)}
+.ntoast .ntoast-msg{line-height:1.4;word-break:break-word;cursor:pointer;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.ntoast.expanded .ntoast-msg{-webkit-line-clamp:unset;display:block;overflow:visible;max-height:60vh;overflow-y:auto}
+.ntoast .ntoast-msg:focus-visible{outline:1px solid var(--accent);outline-offset:2px;border-radius:4px}
+.ntoast.readpin{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 6px 24px rgba(0,0,0,.45)}
+.ntoast-icon{color:var(--accent)}
+.ntoast.n-ok .ntoast-icon{color:var(--ok)}
+.ntoast.n-warn .ntoast-icon{color:var(--warn)}
+.ntoast.n-error .ntoast-icon{color:var(--bad)}
 .ntoast-pin,.ntoast-x{flex:none;background:none;border:0;cursor:pointer;color:var(--muted);
   font-size:13px;line-height:1;padding:2px 4px;border-radius:6px}
 .ntoast-pin:hover,.ntoast-x:hover{background:var(--surface-2);color:var(--text)}
@@ -1102,7 +1520,11 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .notif-list{flex:1;overflow-y:auto;padding:6px 0}
 .notif-empty{padding:28px 16px;text-align:center;color:var(--muted);font-size:13px}
 .notif-item{display:flex;align-items:flex-start;gap:9px;padding:10px 14px;border-bottom:1px solid var(--line);
-  cursor:default;position:relative}
+  cursor:pointer;position:relative;touch-action:pan-y}
+.notif-item:focus-visible{outline:1px solid var(--accent);outline-offset:-2px}
+.notif-item.swiping{transition:none;cursor:grabbing;will-change:transform;user-select:none}
+.notif-item.swipe-left{box-shadow:inset -3px 0 0 0 var(--warn)}
+.notif-item.swipe-right{box-shadow:inset 3px 0 0 0 var(--accent)}
 .notif-item .notif-dot{flex:none;width:7px;height:7px;border-radius:50%;margin-top:5px;background:var(--off)}
 .notif-item.unread .notif-dot{background:var(--accent)}
 .notif-item.n-ok .notif-dot{background:var(--ok)}
@@ -1110,9 +1532,21 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .notif-item.n-error .notif-dot{background:var(--bad)}
 .notif-item.unread{background:rgba(124,111,240,.06)}
 .notif-main{flex:1;min-width:0}
-.notif-msg{font-size:13px;line-height:1.4;color:var(--text);word-break:break-word}
+/* header: level icon + source/title + seconds-age */
+.notif-head{display:flex;align-items:center;gap:6px;line-height:1;margin-bottom:2px}
+.notif-icon{flex:none;font-size:12px;color:var(--accent)}
+.notif-item.n-ok .notif-icon{color:var(--ok)}
+.notif-item.n-warn .notif-icon{color:var(--warn)}
+.notif-item.n-error .notif-icon{color:var(--bad)}
+.notif-src{flex:1;min-width:0;font-size:12px;font-weight:600;color:var(--text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.notif-age{flex:none;font-size:11px;color:var(--off);font-family:var(--mono)}
+.notif-msg{font-size:13px;line-height:1.4;color:var(--text);word-break:break-word;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.notif-item.expanded .notif-msg{-webkit-line-clamp:unset;display:block;overflow:visible}
 .notif-item:not(.unread) .notif-msg{color:var(--muted)}
-.notif-meta{font-size:11px;color:var(--off);margin-top:3px;font-family:var(--mono)}
+.notif-meta{font-size:11px;color:var(--off);margin-top:3px;font-family:var(--mono);display:none}
+.notif-item.expanded .notif-meta{display:block}
 .notif-pin,.notif-del{flex:none;background:none;border:0;cursor:pointer;color:var(--off);
   font-size:13px;line-height:1;padding:2px 4px;border-radius:6px}
 .notif-pin:hover,.notif-del:hover{background:var(--surface-2);color:var(--text)}
@@ -1133,6 +1567,9 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .lk-confirm-typehint{font-size:12px;color:var(--muted);margin-bottom:8px}
 .lk-confirm-typehint .mono{font-family:var(--mono);color:var(--text)}
 .lk-confirm-input{margin-bottom:12px}
+.scope-choices{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
+.scope-choices .conn-radio{align-items:flex-start;line-height:1.4}
+.scope-choices .conn-radio input{margin-top:2px}
 .lk-confirm-acts{display:flex;gap:10px;justify-content:flex-end}
 .lk-confirm-cancel{background:none;border:1px solid var(--line);color:var(--muted);font:inherit;
   font-size:13px;padding:8px 14px;border-radius:9px;cursor:pointer}
@@ -1189,6 +1626,43 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .al-ms{flex:none;color:var(--off)}
 .al-err{flex:none;color:var(--bad);max-width:50%;overflow:hidden;text-overflow:ellipsis}
 
+/* --- Dev page (consolidated developer panel) ------------------------------ */
+.dev-card{margin-bottom:12px}
+.dev-card .card-h .clink{font-size:11px;margin-left:8px}
+.dev-card .card-h{display:flex;align-items:center;gap:6px}
+.devnote-inline{font-size:11px;text-transform:none;letter-spacing:0;font-weight:400}
+.dev-subh{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:12px 0 5px}
+.dev-kv dd{font-size:13px;word-break:break-all}
+/* status / verdict badges, reusing the ok/warn/bad tokens */
+.dev-badge{display:inline-block;padding:1px 6px;border-radius:6px;font-size:10px;font-weight:700;
+  letter-spacing:.04em;color:#15161a;background:var(--off);white-space:nowrap}
+.dev-badge.ok{background:var(--ok)} .dev-badge.warn{background:var(--warn)} .dev-badge.bad{background:var(--bad)}
+/* tables: tools + paths */
+.dev-tools,.dev-paths{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}
+.dev-tools th,.dev-paths th{text-align:left;color:var(--muted);font-weight:600;font-size:11px;
+  text-transform:uppercase;letter-spacing:.05em;padding:4px 8px;border-bottom:1px solid var(--line)}
+.dev-tools td,.dev-paths td{padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.dev-tools tr:last-child td,.dev-paths tr:last-child td{border-bottom:0}
+.dev-pathcell{word-break:break-all;color:var(--muted)}
+.dev-facts{white-space:nowrap}
+.dev-facts .dev-badge{margin-right:3px}
+/* monospace JSON viewers (config + poll inspector) */
+.dev-json{max-height:340px;overflow:auto;margin:0;padding:10px;font-family:var(--mono);font-size:11px;
+  line-height:1.5;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  white-space:pre;color:var(--text)}
+/* safe_path probe */
+.dev-probe{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.dev-probe .hinput{flex:1;min-width:0}
+.dev-probe-verdict{margin-bottom:8px}
+/* JS error list */
+.dev-errs{max-height:240px;overflow-y:auto;font-size:12px;background:var(--bg);
+  border:1px solid var(--line);border-radius:8px}
+.dev-errs .gmuted{padding:10px}
+.dev-err{display:flex;gap:8px;padding:5px 9px;border-bottom:1px solid var(--line)}
+.dev-err:last-child{border-bottom:0}
+.dev-err-t{flex:none;color:var(--off);font-size:11px}
+.dev-err-m{flex:1;min-width:0;color:var(--bad);word-break:break-word}
+
 /* --- notification centre: filter, actions, coalesce count, prefs ---------- */
 .notif-filter{margin-left:auto;background:var(--surface-2);color:var(--text);border:1px solid var(--line);
   border-radius:7px;font:inherit;font-size:12px;padding:3px 6px}
@@ -1223,3 +1697,22 @@ body.live-zen #liveRendered,body.live-zen #liveLog{padding-bottom:22vh;-webkit-o
 .np-actions{margin-bottom:10px}
 .np-legend{color:var(--off);font-size:11px;line-height:1.5;border-top:1px solid var(--line);padding-top:10px}
 .np-legend b{color:var(--muted)}
+
+/* ===== Quick switcher (Ctrl/Cmd-K) ===== */
+.qs-ov{position:fixed;inset:0;z-index:280;background:rgba(0,0,0,.5);display:flex;
+  align-items:flex-start;justify-content:center;padding:12vh 16px 16px}
+.qs-box{width:100%;max-width:480px;background:var(--surface);border:1px solid var(--line);
+  border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.4);overflow:hidden;display:flex;flex-direction:column;max-height:70vh}
+.qs-input{box-sizing:border-box;width:100%;background:var(--bg);color:var(--text);border:0;
+  border-bottom:1px solid var(--line);font:inherit;font-size:16px;padding:14px 16px;outline:none}
+.qs-input::placeholder{color:var(--off)}
+.qs-list{overflow-y:auto;padding:6px}
+.qs-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;cursor:pointer}
+.qs-item.sel,.qs-item:hover{background:var(--surface-2)}
+.qs-kind{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--off);
+  border:1px solid var(--line);border-radius:5px;padding:1px 6px;flex:none;min-width:38px;text-align:center}
+.qs-kind-repo{color:var(--accent);border-color:rgba(127,127,127,.35)}
+.qs-label{flex:1;font-size:14px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qs-hint{font-size:11px;flex:none}
+.qs-empty{padding:18px 12px;text-align:center;color:var(--muted);font-size:13px}
+.qs-btn svg{display:block}

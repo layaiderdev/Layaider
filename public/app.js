@@ -1,16 +1,34 @@
 // DEV-AWARE: shows the DEV badge and the Developer diagnostics card only when the
 // status poll reports mode === 'dev'. Hidden and inert in user mode.
-const PAGES = ['status', 'git', 'sync', 'aider', 'live', 'chathistory', 'files', 'servers', 'system'];
-const TITLES = { status:'Status', git:'Git', sync:'Sync', aider:'aider', live:'Live', chathistory:'Chat history', files:'Files', servers:'Servers', system:'System' };
+
+// One-time localStorage key migration: the db_ prefix was renamed to layaider_.
+// Runs before any key is read so existing users keep their data. Safe to run
+// repeatedly — it only copies when the new key is absent and an old one exists.
+(function migrateLocalStorageKeys() {
+  try {
+    ['cmd_pins', 'live_font', 'settings', 'collapsed', 'fileview'].forEach(function (k) {
+      var oldKey = 'db_' + k, newKey = 'layaider_' + k;
+      if (localStorage.getItem(newKey) === null) {
+        var v = localStorage.getItem(oldKey);
+        if (v !== null) localStorage.setItem(newKey, v);
+      }
+      localStorage.removeItem(oldKey);
+    });
+  } catch (e) { }
+})();
+
+const PAGES = ['status', 'git', 'repos', 'connections', 'sync', 'aider', 'live', 'chathistory', 'files', 'servers', 'bashrc', 'security', 'system', 'dev', 'settings'];
+const TITLES = { status:'Status', git:'Git', repos:'Repositories', connections:'Connections', sync:'Sync', aider:'aider', live:'Live', chathistory:'Chat history', files:'Files', servers:'Servers', bashrc:'Bashrc', security:'Security', system:'System', dev:'Dev', settings:'Settings' };
 
 // Servers-tab state — declared up here so route()/serversStop() (called during
 // the initial top-level route()) never dereference it before it's initialized.
-var SRV = { timer: null, data: null, addOpen: false };
+var SRV = { timer: null, data: null, addOpen: false, sig: null };
 
 const drawer = document.getElementById('drawer');
 const scrim = document.getElementById('scrim');
 const menuBtn = document.getElementById('menuBtn');
 
+var _drawerRelease = null;
 function openDrawer(open){
   drawer.classList.toggle('open', open);
   scrim.hidden = !open;
@@ -18,6 +36,9 @@ function openDrawer(open){
   // Keep closed-drawer links out of the tab order (they're off-screen).
   if ('inert' in drawer) drawer.inert = !open; else drawer.toggleAttribute('inert', !open);
   menuBtn.setAttribute('aria-expanded', String(open));
+  // Focus-trap while open; release + restore focus on close.
+  if (open) { if (!_drawerRelease && typeof trapFocus === 'function') _drawerRelease = trapFocus(drawer); }
+  else if (_drawerRelease) { _drawerRelease(); _drawerRelease = null; }
 }
 menuBtn.addEventListener('click', () => openDrawer(!drawer.classList.contains('open')));
 scrim.addEventListener('click', () => openDrawer(false));
@@ -31,8 +52,8 @@ function visible(id) { var e = document.getElementById(id); return e && !e.hidde
 document.addEventListener('keydown', function (e) {
   if (e.key !== 'Escape') return;
   if (document.querySelector('.lk-confirm-ov')) return;            // confirm/prompt handle their own
-  if (document.body.classList.contains('live-zen')) { document.body.classList.remove('live-zen'); if (typeof liveZenViewport === 'function') liveZenViewport(); return; }
-  if (visible('connModal')) { closeConnModal(); return; }
+  if (visible('qsOverlay')) { qsClose(); return; }                // quick switcher is topmost
+  if (document.body.classList.contains('live-zen')) { document.body.classList.remove('live-zen'); if (typeof liveZenViewport === 'function') liveZenViewport(); if (typeof liveZenTrap === 'function') liveZenTrap(false); return; }
   if (visible('docsOverlay')) { closeDocs(); return; }
   if (visible('gitBackdrop')) { closeSheet(); return; }
   var np = document.getElementById('notifPanel');
@@ -45,55 +66,63 @@ document.addEventListener('keydown', function (e) {
 function route(){
   let page = (location.hash || '#status').slice(1);
   if (!PAGES.includes(page)) page = 'status';
+  // The Dev page is reachable only in effective dev mode; otherwise fall back.
+  if (page === 'dev' && !(window._devState && window._devState.mode === 'dev')) page = 'status';
   document.querySelectorAll('.page').forEach((s) => { s.hidden = s.dataset.page !== page; });
   document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('current', a.getAttribute('href') === '#' + page));
   document.getElementById('pageTitle').textContent = TITLES[page];
   if (page === 'git') gitEnter();
+  if (page === 'repos') reposEnter();
+  if (page === 'connections') connectionsEnter();
   if (page === 'sync') syncEnter();
   if (page === 'files') filesEnter();
   if (page === 'servers') serversEnter(); else serversStop();
+  if (page === 'bashrc') bashrcEnter();
+  if (page === 'security') securityEnter();
   if (page === 'system') systemEnter();
+  if (page === 'dev') devEnter(); else devLeave();
+  if (page === 'settings') settingsEnter();
   if (page === 'aider') aiderEnter();
-  if (page === 'live') liveEnter(); else { if (typeof liveStreamStop === 'function') liveStreamStop(); document.body.classList.remove('live-zen'); }
+  if (page === 'live') liveEnter(); else { if (typeof liveStreamStop === 'function') liveStreamStop(); document.body.classList.remove('live-zen'); if (typeof liveZenViewport === 'function') liveZenViewport(); if (typeof liveZenTrap === 'function') liveZenTrap(false); }
   if (page === 'chathistory') chatHistoryEnter();
   openDrawer(false);
+  if (typeof setStickyOffsets === 'function') setStickyOffsets();  // keep --pin-top current on every page
 }
 window.addEventListener('hashchange', route);
+window.addEventListener('resize', function () { if (typeof setStickyOffsets === 'function') setStickyOffsets(); });
 
+// Shared dev-mode toggle: suppress (with a confirm) when on, enable when
+// suppressed. Reused by the header #devToggle and the Settings tab #setDevToggle.
+function devToggleAction() {
+  var st = window._devState || {};
+  if (!st.available) return;
+  if (!st.suppressed) {
+    lkConfirm({
+      heading: 'Suppress developer mode?',
+      detail: 'Dev surfaces (the diagnostics card and any dev panels) will hide, simulating user mode. Availability is unchanged — you can switch them back on from here any time.',
+      confirmLabel: 'Suppress',
+      onConfirm: function () {
+        lkApi('system/dev-suppress', {}, { source: 'dev' }).then(function (r) {
+          if (r) { notify({ msg: 'developer mode suppressed', level: 'ok', source: 'dev' }); poll(); }
+        });
+      },
+    });
+  } else {
+    lkApi('system/dev-enable', {}, { source: 'dev' }).then(function (r) {
+      if (r) { notify({ msg: 'developer mode enabled', level: 'ok', source: 'dev' }); poll(); }
+    });
+  }
+}
 (function devToggleWire() {
   var dt = document.getElementById('devToggle');
   if (!dt) return;
-  dt.addEventListener('click', function () {
-    var st = window._devState || {};
-    if (!st.available) return;
-    if (!st.suppressed) {
-      lkConfirm({
-        heading: 'Suppress developer mode?',
-        detail: 'Dev surfaces (the diagnostics card and any dev panels) will hide, simulating user mode. Availability is unchanged — you can switch them back on from here any time.',
-        confirmLabel: 'Suppress',
-        onConfirm: function () {
-          lkApi('system/dev-suppress', {}, { source: 'dev' }).then(function (r) {
-            if (r) { notify({ msg: 'developer mode suppressed', level: 'ok', source: 'dev' }); poll(); }
-          });
-        },
-      });
-    } else {
-      lkApi('system/dev-enable', {}, { source: 'dev' }).then(function (r) {
-        if (r) { notify({ msg: 'developer mode enabled', level: 'ok', source: 'dev' }); poll(); }
-      });
-    }
-  });
+  dt.addEventListener('click', devToggleAction);
 })();
 
-function fmtDur(s){
-  s = Math.floor(s);
-  const d = Math.floor(s / 86400); s %= 86400;
-  const h = Math.floor(s / 3600); s %= 3600;
-  const m = Math.floor(s / 60);
-  if (d) return `${d}d ${h}h`;
-  if (h) return `${h}h ${m}m`;
-  return `${m}m`;
-}
+// Canonical duration formatter — null-safe, shows every non-zero unit down to
+// minutes (e.g. "2d 3h 15m"). Shared by the Status card, System tab, Servers
+// list and the aider uptime line (the old fmtDur near-duplicate was removed).
+function dur(s) { if (s == null) return '—'; var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + 'd ' : '') + (h ? h + 'h ' : '') + m + 'm'; }
 function fmtBytes(b){
   if (b == null) return '—';
   const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
@@ -119,12 +148,11 @@ async function poll(){
   document.body.classList.toggle('aider-active', aiderOn);
   syncLive(d.aider);
 
-  var devB = document.getElementById('devBadge');
-  if (devB) devB.hidden = (d.mode !== 'dev');
   // Persistent dev affordance: shown whenever dev is *available*, even while
   // suppressed, so it can always be switched back on from the UI. Availability
   // (the DEV sentinel) is file-only; this control only flips suppression.
-  window._devState = { available: !!d.devAvailable, suppressed: !!d.devSuppressed };
+  window._lastStatus = d;
+  window._devState = { available: !!d.devAvailable, suppressed: !!d.devSuppressed, mode: d.mode };
   var devT = document.getElementById('devToggle');
   if (devT) {
     devT.hidden = !d.devAvailable;
@@ -135,22 +163,31 @@ async function poll(){
       ? 'Developer mode is on — tap to suppress (hide dev surfaces)'
       : 'Developer mode available but suppressed — tap to enable';
   }
+  var isDev = (d.mode === 'dev');
+  // Dev nav item: visible only in effective dev mode (mirrors how dev surfaces gate).
+  var navDev = document.getElementById('navDev');
+  if (navDev) navDev.hidden = !isDev;
+  // If dev mode dropped while parked on the Dev page, route away.
+  if (!isDev && location.hash === '#dev') { location.hash = '#status'; }
+
   var devCard = document.getElementById('devCard');
   if (devCard) {
-    devCard.hidden = (d.mode !== 'dev');
-    if (d.mode === 'dev' && d.dev) {
+    devCard.hidden = !isDev;
+    if (isDev && d.dev) {
       var dv = d.dev;
       document.getElementById('devKv').innerHTML =
         kvRow('mode', d.mode) + kvRow('install', dv.install || '—') + kvRow('state dir', dv.state_dir || '—')
         + kvRow('workspace', dv.workspace || '—') + kvRow('active repo', dv.active_repo || '—')
         + kvRow('engine', dv.engine || '—');
     }
-    if (d.mode === 'dev' && window.lkRenderApiLog) window.lkRenderApiLog();
+    if (isDev && window.lkRenderApiLog) window.lkRenderApiLog();
   }
+  // Live-update the Dev page poll inspector while it is the open page.
+  if (isDev && typeof devOnPoll === 'function') devOnPoll(d);
 
-  const s = d.system;
-  document.getElementById('sysUptime').textContent = fmtDur(s.uptime);
-  document.getElementById('sysLoad').textContent = `${s.load[0]} (${s.cpus} cpu)`;
+  const s = d.system || {};
+  document.getElementById('sysUptime').textContent = dur(s.uptime);
+  document.getElementById('sysLoad').textContent = `${(s.load||[])[0]} (${s.cpus} cpu)`;
   document.getElementById('sysMem').textContent = `${fmtBytes(s.memUsed)} / ${fmtBytes(s.memTotal)}`;
   document.getElementById('sysDisk').textContent = d.disk ? `${fmtBytes(d.disk.used)} / ${fmtBytes(d.disk.total)} (${d.disk.capacity})` : '—';
 
@@ -237,17 +274,29 @@ async function poll(){
 
 // Live-stream state must exist before the bootstrap route() below (route() may call
 // liveStreamStop() on a non-live cold load).
-var LIVE = { es: null, stick: true, buffer: '', offset: 0, view: 'rendered', committedOffset: 0, committedHtml: '', committedBlocks: [] };
+var LIVE = { es: null, stick: true, buffer: '', offset: 0, view: 'rendered', committedOffset: 0, committedHtml: '', committedBlocks: [], tailOpen: {} };
+
+// Interface settings are available before the first routed view renders.
+var SETTINGS = (function () {
+  var def = { persistCollapse: true, refresh: 2, treeStickCap: 8, showNotifLog: true };
+  try { return Object.assign(def, JSON.parse(localStorage.getItem('layaider_settings') || '{}')); } catch (e) { return def; }
+})();
+function saveSettings() { try { localStorage.setItem('layaider_settings', JSON.stringify(SETTINGS)); } catch (e) { } }
+
+// Sync state — declared up here (like LIVE) because the bootstrap route() can call
+// syncEnter() on a #sync cold load, before the sync section further down executes.
+var SYNC = { last: null, lastBr: { local: [], remote: [] }, lastInc: [], lastOut: [],
+             showUrl: false, pullMsg: null, pushMsg: null, auths: [] };
 
 // Command-builder state. Pinned commands float to the front; persisted client-side.
 var CMD = { pins: [] };
-try { CMD.pins = JSON.parse(localStorage.getItem('db_cmd_pins') || '[]') || []; } catch (e) { CMD.pins = []; }
-function cmdSavePins() { try { localStorage.setItem('db_cmd_pins', JSON.stringify(CMD.pins)); } catch (e) { } }
+try { CMD.pins = JSON.parse(localStorage.getItem('layaider_cmd_pins') || '[]') || []; } catch (e) { CMD.pins = []; }
+function cmdSavePins() { try { localStorage.setItem('layaider_cmd_pins', JSON.stringify(CMD.pins)); } catch (e) { } }
 
 // Live reading/typing chrome: transcript font size (persisted) + which input keys insert into.
 var LIVEUI = { font: 14, lastInput: 'liveInput', kbdExpanded: false };
-try { var _f = parseInt(localStorage.getItem('db_live_font') || '14', 10); if (_f >= 10 && _f <= 24) LIVEUI.font = _f; } catch (e) { }
-function liveSaveFont() { try { localStorage.setItem('db_live_font', String(LIVEUI.font)); } catch (e) { } }
+try { var _f = parseInt(localStorage.getItem('layaider_live_font') || '14', 10); if (_f >= 10 && _f <= 24) LIVEUI.font = _f; } catch (e) { }
+function liveSaveFont() { try { localStorage.setItem('layaider_live_font', String(LIVEUI.font)); } catch (e) { } }
 
 // A full page load boots on the base page. Deep routes (#chathistory, #git, …)
 // are only entered via in-app navigation, which sets up their data correctly;
@@ -256,10 +305,329 @@ function liveSaveFont() { try { localStorage.setItem('db_live_font', String(LIVE
 if (location.hash && location.hash !== '#status') {
   history.replaceState(null, '', location.pathname + location.search);
 }
+// Dev-page state must exist before the first route() — route() calls devLeave()
+// on any non-dev page, and `var` hoists the name but not this assignment, so it
+// has to run before this top-level route() call (cold-load crash otherwise).
+var DEV = { open: false, errors: [], errCap: 100, infoLoaded: false };
 route();
 poll();
-setInterval(poll, 2000);
+var POLL_TIMER = setInterval(poll, 2000);
 if (document.addEventListener) document.addEventListener('click', infoPopupClick);
+// Reflect the notification-log setting on the filter (hide history/archived when off).
+if (window.notifSetLogEnabled) window.notifSetLogEnabled(SETTINGS.showNotifLog !== false);
+
+// ===== Interface settings (this device) =====
+function setPollInterval() {
+  clearInterval(POLL_TIMER);
+  POLL_TIMER = setInterval(poll, Math.max(1, SETTINGS.refresh || 2) * 1000);
+}
+if (SETTINGS.refresh && SETTINGS.refresh !== 2) setPollInterval();
+
+async function settingsEnter() {
+  var el = document.getElementById('settingsBody');
+  if (!el) return;
+  if (!el.dataset.loaded) el.innerHTML = '<div class="gmuted">loading…</div>';
+  var d = await fetch('/api/settings').then(function (r) { return r.json(); }).catch(function () { return null; });
+  el.dataset.loaded = '1';
+  el.innerHTML = settingsHTML(d);
+  wireSettings();
+}
+// Theme card: grouped colour pickers (native <input type=color>) over the :root tokens.
+// Editing a picker applies live + saves (ui-kit theme*), so there is no save button here.
+function themeCardHTML() {
+  var groups = window.themeGroups || [];
+  var over = window.themeGet ? window.themeGet() : {};
+  function rowsFor(tokens) {
+    return '<div class="theme-grid">' + tokens.map(function (t) {
+      var key = t[0], label = t[1], cur = window.themeValue(key), ov = over[key] != null;
+      return '<div class="theme-row"><span class="theme-label">' + esc(label) + '</span>'
+        + '<span class="theme-ctl"><input type="color" class="theme-pick" data-token="' + escAttr(key) + '" value="' + escAttr(cur) + '" aria-label="' + escAttr(label) + '">'
+        + '<button class="clink theme-reset' + (ov ? '' : ' hidden') + '" data-reset="' + escAttr(key) + '" title="reset to default">reset</button></span></div>';
+    }).join('') + '</div>';
+  }
+  var body = groups.map(function (g) {
+    return g.advanced
+      ? '<details class="theme-adv"><summary>' + esc(g.label) + '</summary>' + rowsFor(g.tokens) + '</details>'
+      : '<div class="theme-group"><div class="theme-grouphead">' + esc(g.label) + '</div>' + rowsFor(g.tokens) + '</div>';
+  }).join('');
+  return '<div class="card"><div class="card-h">Theme <span class="gmuted">colours · live</span></div>'
+    + '<p class="gmuted set-note">Pick colours — they apply instantly and are saved on this device (no save button). Reset a single colour or all of them back to the built-in defaults. Save/load named themes below.</p>'
+    + body
+    + '<div class="theme-actions"><button class="clink" id="themeResetAll">reset all to defaults</button></div>'
+    + '<div id="themeFiles" class="theme-files"></div>'
+    + '</div>';
+}
+function wireTheme() {
+  document.querySelectorAll('.theme-pick').forEach(function (p) {
+    p.addEventListener('input', function () {
+      window.themeSet(this.getAttribute('data-token'), this.value);
+      var r = this.parentNode.querySelector('.theme-reset'); if (r) r.classList.remove('hidden');
+    });
+  });
+  document.querySelectorAll('.theme-reset').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = this.getAttribute('data-reset');
+      window.themeResetToken(k);
+      var pick = document.querySelector('.theme-pick[data-token="' + k + '"]');
+      if (pick) pick.value = window.themeDefaults[k];
+      this.classList.add('hidden');
+    });
+  });
+  var all = document.getElementById('themeResetAll');
+  if (all) all.addEventListener('click', function () { window.themeResetAll(); if (typeof settingsEnter === 'function') settingsEnter(); });
+  renderThemeFiles();
+}
+// Full current palette (override merged over defaults) — a saved theme is self-contained.
+function themeFullPalette() {
+  var t = {}; (window.themeKeys || []).forEach(function (k) { t[k] = window.themeValue(k); }); return t;
+}
+async function renderThemeFiles() {
+  var box = document.getElementById('themeFiles'); if (!box) return;
+  var d = await fetch('/api/themes', { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return null; });
+  var list = (d && d.themes) || [];
+  var rows = list.map(function (t) {
+    return '<div class="theme-file"><span class="theme-file-name">' + esc(t.name) + '</span>'
+      + '<span class="theme-file-act"><button class="clink" data-loadtheme="' + escAttr(t.name) + '">load</button>'
+      + '<button class="clink danger" data-deltheme="' + escAttr(t.name) + '">del</button></span></div>';
+  }).join('') || '<div class="gmuted">no saved themes yet</div>';
+  box.innerHTML = '<div class="theme-grouphead">Saved themes</div>'
+    + '<div class="theme-savebar"><input id="themeSaveName" class="hinput" placeholder="theme name…" maxlength="60" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="clink" id="themeSaveBtn">save current</button></div>'
+    + '<div class="theme-filelist">' + rows + '</div>';
+  var sb = document.getElementById('themeSaveBtn');
+  if (sb) sb.addEventListener('click', async function () {
+    var nm = (document.getElementById('themeSaveName').value || '').trim();
+    if (!nm) { notify({ msg: 'theme name required', level: 'warn', source: 'settings' }); return; }
+    var r = await lkApi('themes', { op: 'save', name: nm, tokens: themeFullPalette() }, { source: 'settings' });
+    if (r && r.ok) { notify({ msg: 'saved theme “' + (r.name || nm) + '”', level: 'ok', source: 'settings' }); renderThemeFiles(); }
+  });
+  box.querySelectorAll('[data-loadtheme]').forEach(function (b) { b.addEventListener('click', function () { themeLoadFile(b.getAttribute('data-loadtheme')); }); });
+  box.querySelectorAll('[data-deltheme]').forEach(function (b) { b.addEventListener('click', function () {
+    var nm = b.getAttribute('data-deltheme');
+    lkConfirm({ heading: 'Delete theme “' + nm + '”?', danger: true, confirmLabel: 'Delete',
+      detail: 'Removes the saved theme file. Your current colours are unchanged.',
+      onConfirm: async function () { var r = await lkApi('themes', { op: 'delete', name: nm }, { source: 'settings' }); if (r && r.ok) { notify({ msg: 'deleted “' + nm + '”', level: 'ok', source: 'settings' }); renderThemeFiles(); } } });
+  }); });
+}
+// Load a saved theme into the live override — validating it against the current token set
+// first (which fields are ignored / unset). Loading never rewrites the file; the user
+// can re-save (which drops ignored fields and fills unset with defaults) if they want.
+async function themeLoadFile(name) {
+  var d = await fetch('/api/themes/read?name=' + encodeURIComponent(name), { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (!d || !d.ok || !d.theme) { notify({ msg: 'could not read theme', level: 'error', source: 'settings' }); return; }
+  var tokens = d.theme.tokens || {};
+  var v = window.themeValidate(tokens);
+  function apply() { window.themeApplyTokens(tokens); notify({ msg: 'loaded theme “' + name + '”', level: 'ok', source: 'settings' }); if (typeof settingsEnter === 'function') settingsEnter(); }
+  if (v.ignored.length || v.unset.length) {
+    var parts = [];
+    if (v.ignored.length) parts.push(v.ignored.length + ' field(s) not recognised — ignored');
+    if (v.unset.length) parts.push(v.unset.length + ' token(s) not set — will use defaults');
+    lkConfirm({ heading: 'Load theme “' + name + '”?', confirmLabel: 'Load anyway',
+      detail: 'Theme version ' + (d.theme.version != null ? d.theme.version : '?') + '. ' + parts.join('; ') + '. The file is not changed until you save.',
+      onConfirm: apply });
+  } else { apply(); }
+}
+function settingsHTML(d) {
+  var iface = '<div class="card"><div class="card-h">Interface</div>'
+    + '<label class="set-row"><span>Remember collapsed panels</span><input type="checkbox" id="setPersist"' + (SETTINGS.persistCollapse ? ' checked' : '') + '></label>'
+    + '<label class="set-row"><span>Show notification log <i class="opt">history &amp; archived views</i></span><input type="checkbox" id="setNotifLog"' + (SETTINGS.showNotifLog !== false ? ' checked' : '') + '></label>'
+    + '<label class="set-row"><span>Show environment labels <i class="opt">env chip + repo tags; auto-on with 2+ environments</i></span><input type="checkbox" id="setEnvInd"' + (envIndicatorOn() ? ' checked' : '') + '></label>'
+    + '<label class="set-row"><span>Auto-refresh interval (seconds)</span><input type="number" id="setRefresh" class="hinput set-num" min="1" max="60" value="' + (SETTINGS.refresh || 2) + '"></label>'
+    + '<label class="set-row"><span>File tree: pin parent folders after N levels</span><input type="number" id="setTreeCap" class="hinput set-num" min="1" max="30" value="' + (SETTINGS.treeStickCap || 8) + '"></label>'
+    + '<label class="set-row"><span>Transcript font size <i class="opt">also on the Live tab</i></span>'
+    +   '<span class="set-font"><button type="button" class="clink" id="setFontDn" aria-label="smaller">A−</button>'
+    +   '<span class="set-fontval" id="setFontVal">' + (LIVEUI.font) + 'px</span>'
+    +   '<button type="button" class="clink" id="setFontUp" aria-label="larger">A+</button></span></label>'
+    + '<div class="set-row"><span>Collapsed panels</span><button class="clink" id="setExpandAll">expand all</button></div>'
+    + '</div>';
+  var devState = window._devState || {};
+  var devOn = devState.available && !devState.suppressed;
+  var dev = devState.available
+    ? ('<div class="card"><div class="card-h">Developer</div>'
+        + '<div class="set-row"><span>Developer mode <i class="opt">dev surfaces &amp; diagnostics</i></span>'
+        +   '<button type="button" class="devtoggle ' + (devOn ? 'on' : 'off') + '" id="setDevToggle">' + (devOn ? 'dev: on' : 'dev: off') + '</button></div>'
+        + '<p class="gmuted set-note">Same control as the header toggle — switch dev surfaces on or off. Availability (the DEV sentinel) is unchanged.</p>'
+        + '</div>')
+    : '';
+  var rows = (d && d.paths || []).map(function (p) {
+    return '<div class="set-path"><span class="set-plabel">' + esc(p.label) + '</span>'
+      + '<span class="mono set-pval' + (p.exists ? '' : ' missing') + '">' + esc(p.path) + '</span></div>';
+  }).join('') || '<div class="gmuted">unavailable</div>';
+  var storage = '<div class="card"><div class="card-h">Storage &amp; admin</div>'
+    + '<p class="gmuted set-note">Where Layaider keeps its files on this device (read-only). Dimmed paths don’t exist yet.</p>'
+    + rows
+    + '<dl class="kv set-meta">' + kvRow('config version', d && d.configVersion != null ? String(d.configVersion) : '—')
+    + kvRow('developer mode', (d && d.dev) ? 'available' : 'off') + '</dl>'
+    + '</div>';
+  return iface + themeCardHTML() + dev + storage;
+}
+function wireSettings() {
+  var p = document.getElementById('setPersist');
+  if (p) p.addEventListener('change', function () {
+    SETTINGS.persistCollapse = this.checked; saveSettings();
+    if (this.checked) saveCollapsed(); else { try { localStorage.removeItem('layaider_collapsed'); } catch (e) { } }
+  });
+  var rf = document.getElementById('setRefresh');
+  if (rf) rf.addEventListener('change', function () { var n = parseInt(this.value, 10); if (n >= 1 && n <= 60) { SETTINGS.refresh = n; saveSettings(); setPollInterval(); } });
+  var tc = document.getElementById('setTreeCap');
+  if (tc) tc.addEventListener('change', function () { var n = parseInt(this.value, 10); if (n >= 1 && n <= 30) { SETTINGS.treeStickCap = n; saveSettings(); } });
+  var nl = document.getElementById('setNotifLog');
+  if (nl) nl.addEventListener('change', function () { SETTINGS.showNotifLog = this.checked; saveSettings(); if (window.notifSetLogEnabled) window.notifSetLogEnabled(this.checked); });
+  var ei = document.getElementById('setEnvInd');
+  if (ei) ei.addEventListener('change', function () { SETTINGS.envIndicator = this.checked; saveSettings(); updateEnvChip(); if (typeof loadRepos === 'function') loadRepos(); });
+  wireTheme();
+  var ea = document.getElementById('setExpandAll');
+  if (ea) ea.addEventListener('click', function () {
+    COLLAPSED.clear(); saveCollapsed();
+    document.querySelectorAll('.cpanel.collapsed').forEach(function (x) { x.classList.remove('collapsed'); });
+    notify({ msg: 'all panels expanded', level: 'ok', source: 'settings' });
+  });
+  // Global font-size control: feeds the same applyLiveFont/LIVEUI the Live tab uses,
+  // so the transcript size is adjustable outside the Live tab.
+  var fontVal = document.getElementById('setFontVal');
+  function settingsFontStep(d) {
+    liveFontStep(d);                       // persists + applies (clamped 10–24)
+    if (fontVal) fontVal.textContent = LIVEUI.font + 'px';
+  }
+  var fdn = document.getElementById('setFontDn');
+  if (fdn) fdn.addEventListener('click', function () { settingsFontStep(-1); });
+  var fup = document.getElementById('setFontUp');
+  if (fup) fup.addEventListener('click', function () { settingsFontStep(1); });
+  // Dev-mode toggle mirrored here (in addition to the header); reuses the shared action.
+  var dv = document.getElementById('setDevToggle');
+  if (dv) dv.addEventListener('click', devToggleAction);
+}
+
+// ===== Collapsible panels (app-wide) =====
+// Every card and group panel gets a collapse toggle on its (direct) header;
+// expanded by default, state remembered per panel in localStorage. Nesting works
+// naturally: collapsing a parent hides its whole subtree (including nested groups),
+// and each nested group is independently collapsible when its parent is open. Keys
+// are hierarchical (page|Parent>Child) so nested/duplicate labels stay distinct.
+// Panels are re-rendered constantly (polling/innerHTML swaps), so the wiring is
+// re-applied via a MutationObserver and guarded on the header, not the container,
+// so recreated headers get re-wired.
+var COLL_PANELS = [
+  { sel: '.card', head: '.card-h' },
+  { sel: '.srv-section', head: '.card-h' },
+  { sel: '.sync-group', head: '.synch' },
+];
+var COLLAPSED = (function () { try { return new Set(SETTINGS.persistCollapse ? JSON.parse(localStorage.getItem('layaider_collapsed') || '[]') : []); } catch (e) { return new Set(); } })();
+function saveCollapsed() { if (!SETTINGS.persistCollapse) return; try { localStorage.setItem('layaider_collapsed', JSON.stringify(Array.from(COLLAPSED))); } catch (e) { } }
+function collKeyFor(el) {
+  var label = el.dataset.cardLabel || '';
+  var parent = el.parentElement ? el.parentElement.closest('[data-coll-key]') : null;
+  if (parent) return parent.dataset.collKey + '>' + label;        // nested under another panel
+  var sec = el.closest('section.page');
+  return (sec ? sec.getAttribute('data-page') : 'x') + '|' + label;
+}
+function applyCollapseState(scope) {
+  // Outer panel types first (document order within each) so parents have a
+  // data-coll-key before their nested children compute theirs.
+  COLL_PANELS.forEach(function (p) {
+    (scope || document).querySelectorAll(p.sel).forEach(function (el) {
+      var h = el.querySelector(':scope > ' + p.head);
+      if (!h) return;
+      if (!h.classList.contains('card-h-toggle')) {   // new/recreated header → (re)wire it
+        // Only the header's own text (ignore child count/badge spans like "0 to
+        // pull") so a changing count doesn't change the key and drop the state.
+        var label = Array.prototype.filter.call(h.childNodes, function (n) { return n.nodeType === 3; })
+          .map(function (n) { return n.textContent; }).join('').trim().replace(/\s+/g, ' ');
+        el.dataset.cardLabel = (label || h.textContent.trim()).slice(0, 48);  // before the chevron
+        el.classList.add('cpanel');
+        h.classList.add('card-h-toggle');
+        h.setAttribute('role', 'button');
+        h.insertAdjacentHTML('afterbegin', '<span class="cardchev" aria-hidden="true">▾</span>');
+      }
+      var key = collKeyFor(el);
+      el.dataset.collKey = key;
+      el.classList.toggle('collapsed', COLLAPSED.has(key));
+      // Nesting depth = number of ancestor panels. Sticky headers stack by depth
+      // (each level pins below its parent); nested panels show depth with a left
+      // border, not deep indentation. The Sync card is skipped (it has its pin).
+      var depth = 0, anc = el.parentElement ? el.parentElement.closest('.cpanel') : null;
+      while (anc) { depth++; anc = anc.parentElement ? anc.parentElement.closest('.cpanel') : null; }
+      el.dataset.depth = depth;
+      el.classList.toggle('cpanel-nested', depth > 0);
+      if (el.id !== 'syncStatus') {
+        h.classList.add('sticky-h');
+        h.style.top = 'calc(var(--pin-top, 112px) + ' + (depth * 33) + 'px)';
+      }
+    });
+  });
+}
+// Tabs whose groups have their own collapse (history, aider, git changes) just get
+// the sticky-header treatment — no second collapse. Headers + their group boxes.
+var STICK_CONTAINERS = '.cpanel, .vgroup, .asec, .metasec, .fgroup, .ch-group';
+function _stickDepth(box) {
+  var d = 0, a = box && box.parentElement ? box.parentElement.closest(STICK_CONTAINERS) : null;
+  while (a) { d++; a = a.parentElement ? a.parentElement.closest(STICK_CONTAINERS) : null; }
+  return d;
+}
+function markStickyOnly(scope) {
+  (scope || document).querySelectorAll('.vghead, .asec-head, .metahead, .fgroup-h, .ch-grouphead').forEach(function (h) {
+    if (h.classList.contains('sticky-h')) return;
+    var box = h.closest('.vgroup, .asec, .metasec, .fgroup, .ch-group') || h.parentElement;
+    h.classList.add('sticky-h');
+    h.style.top = 'calc(var(--pin-top, 112px) + ' + (_stickDepth(box) * 33) + 'px)';
+  });
+}
+// Shrink/raise sticky headers once they pin (rAF-throttled scroll check).
+var _stickTick = false;
+function refreshStuck() {
+  var pinTop = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--pin-top'), 10) || 112;
+  var asecStuckH = 0;
+  document.querySelectorAll('.sticky-h').forEach(function (h) {
+    var panel = h.closest(STICK_CONTAINERS) || h.parentElement;
+    if (!panel) return;
+    var pr = panel.getBoundingClientRect();
+    var stuck = pr.top < pinTop - 0.5 && pr.bottom > pinTop + h.offsetHeight;
+    h.classList.toggle('stuck', stuck);
+    // aider child sub-headers pin one level below the parent .asec-head; publish
+    // the pinned parent's REAL (compacted) height so the child offset tracks it
+    // rather than a magic constant — stays correct under font / text-zoom.
+    if (stuck && h.classList.contains('asec-head')) asecStuckH = h.offsetHeight;
+  });
+  if (asecStuckH) document.documentElement.style.setProperty('--asec-stuck-h', asecStuckH + 'px');
+}
+window.addEventListener('scroll', function () {
+  if (_stickTick) return; _stickTick = true;
+  requestAnimationFrame(function () { _stickTick = false; refreshStuck(); updateTreeSticky(); });
+}, { passive: true });
+document.addEventListener('click', function (e) {
+  var h = e.target.closest ? e.target.closest('.card-h-toggle') : null;
+  if (!h) return;
+  // let real controls in the header act (info ⓘ, buttons, links) — but the chevron toggles
+  var ctl = e.target.closest('button,a,select,input,textarea');
+  var onChev = !!e.target.closest('.cardchev');
+  if (ctl && !onChev && !ctl.classList.contains('card-h-toggle')) return;
+  var panel = h.parentElement;   // header is a direct child of its panel
+  if (!panel) return;
+  // Tapping a stuck (pinned) header — not the chevron — scrolls back to its section.
+  if (!onChev && h.classList.contains('stuck')) {
+    var pinTop = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--pin-top'), 10) || 112;
+    window.scrollTo({ top: window.scrollY + panel.getBoundingClientRect().top - pinTop, behavior: 'smooth' });
+    return;
+  }
+  var key = panel.dataset.collKey || collKeyFor(panel);
+  var nowCollapsed = !panel.classList.contains('collapsed');
+  panel.classList.toggle('collapsed', nowCollapsed);
+  if (nowCollapsed) COLLAPSED.add(key); else COLLAPSED.delete(key);
+  saveCollapsed();
+});
+(function observeCollapse() {
+  var root = document.querySelector('.content'); if (!root || !window.MutationObserver) return;
+  // Re-apply the collapse/sticky wiring in a microtask (before the browser paints)
+  // rather than on a debounced timer — otherwise a re-rendered header paints
+  // without its chevron for ~60ms, snapping the text left then back when it returns.
+  var queued = false;
+  var schedule = window.queueMicrotask ? queueMicrotask : function (f) { Promise.resolve().then(f); };
+  var mo = new MutationObserver(function () {
+    if (queued) return; queued = true;
+    schedule(function () { queued = false; applyCollapseState(); markStickyOnly(); });
+  });
+  mo.observe(root, { childList: true, subtree: true });
+  applyCollapseState(); markStickyOnly();
+})();
 // Wire the static ⓘ buttons that use the INFO_TEXT registry. Scoped per-section
 // so we don't hijack the element-id-based data-info popovers (e.g. aider's).
 ['status', 'git'].forEach(function (p) { var s = document.querySelector('section[data-page="' + p + '"]'); if (s) wireInfoButtons(s); });
@@ -299,17 +667,21 @@ function attachSlide(track, onConfirm) {
 }
 
 var sheetConfirm = null;
+var _sheetRelease = null;
 function openSheet(op, sub, onConfirm) {
   document.getElementById('sheetOp').textContent = op;
   document.getElementById('sheetSub').textContent = sub;
   sheetConfirm = onConfirm;
-  document.getElementById('gitBackdrop').hidden = false;
+  var bd = document.getElementById('gitBackdrop');
+  bd.hidden = false;
   var k = document.querySelector('#sheetTrack .knob');
   if (k) setTimeout(function () { try { k.focus(); } catch (_) {} }, 30);
+  if (!_sheetRelease && typeof trapFocus === 'function') _sheetRelease = trapFocus(bd);
 }
 function closeSheet() {
   document.getElementById('gitBackdrop').hidden = true;
   sheetConfirm = null;
+  if (_sheetRelease) { _sheetRelease(); _sheetRelease = null; }
 }
 
 function renderDiff(text) {
@@ -382,7 +754,20 @@ async function gitLoadChanges() {
   var d = await fetch('/api/git/changes').then(function (r) { return r.json(); }).catch(function () { return null; });
   window._gitChanges = d;
   if (!d || !d.repo) {
-    el.innerHTML = '<div class="gmuted">No repo selected. Choose one from the bar at the top — or type a path there and hit <b>new</b> to create one.</div>';
+    var canInit = !!(d && d.can_init && d.path);
+    el.innerHTML = canInit
+      ? '<div class="git-init">This folder isn\'t a git repository yet:'
+        + '<div class="mono git-init-path">' + esc(d.path) + '</div>'
+        + '<button class="clink git-init-btn" data-write>Initialize git repository here</button>'
+        + '<div class="gmuted git-init-alt">Or choose another repo from the bar at the top — or type a path there and hit <b>new</b>.</div></div>'
+      : '<div class="gmuted">No repo selected. Choose one from the bar at the top — or type a path there and hit <b>new</b> to create one.</div>';
+    var ibtn = el.querySelector('.git-init-btn');
+    if (ibtn) ibtn.addEventListener('click', async function () {
+      ibtn.disabled = true;
+      var r = await lkApi('repo/init', { path: d.path }, { source: 'git' });
+      if (r && r.ok) { gitToast('initialized git repository', true); gitEnter(); }
+      else ibtn.disabled = false;   // lkApi already surfaced the error
+    });
     var cb0 = document.getElementById('commitBtn'); cb0.disabled = true; cb0.textContent = 'Commit';
     var sum0 = document.getElementById('commitSummary'); if (sum0) sum0.hidden = true;
     return;
@@ -399,7 +784,7 @@ async function gitLoadChanges() {
     else if (kind === 'modified') batch = '<span class="fgroup-batch"><button class="gbatch" data-ballstage="stage">stage all</button></span>';
     else if (kind === 'staged') batch = '<span class="fgroup-batch"><button class="gbatch" data-ballstage="unstage">unstage all</button></span>';
     var hint = kind === 'untracked' ? ' <span class="fgroup-hint">— decide each: leave · commit · ignore</span>' : '';
-    var h = '<div class="fgroup-h">' + title + hint + batch + '</div>';
+    var h = '<div class="fgroup"><div class="fgroup-h">' + title + hint + batch + '</div>';
     arr.forEach(function (item) {
       var file = item.file || item;
       var stat = (item.add != null) ? '<span class="stat"><span class="add">+' + item.add + '</span> <span class="del">\u2212' + item.del + '</span></span>' : '';
@@ -427,7 +812,7 @@ async function gitLoadChanges() {
         + '<div class="diff" hidden></div><div class="slotline" hidden></div>'
         + '</div>';
     });
-    return h;
+    return h + '</div>';
   }
   var html = group('Staged', d.staged, 'staged') + group('Changed', d.modified, 'modified') + group('Untracked', d.untracked.map(function (f) { return { file: f }; }), 'untracked');
   el.innerHTML = html || '<div class="gmuted">clean — nothing to commit</div>';
@@ -987,20 +1372,92 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
 
 // ---- Repo switcher -----------------------------------------------------
 
-async function loadRepos() {
+var REPO_CACHE = { repos: [], active: '' };
+var ENV_STATE = { env: '', label: '', environments: [] };
+
+// The environment indicator is OFF by default (most people run one environment).
+// A user pref (Settings) wins; otherwise it auto-enables once a second environment
+// exists — the first time that happens we tell them once it can be turned off.
+// Count environments that represent genuine multi-environment use — the migration
+// "legacy" artifact (a preserved pre-v2 section to review/remove) doesn't count.
+function envRealCount() {
+  return (ENV_STATE.environments || []).filter(function (e) { return e && e.env && e.env !== 'legacy'; }).length;
+}
+function envIndicatorOn() {
+  if (SETTINGS.envIndicator === true) return true;
+  if (SETTINGS.envIndicator === false) return false;
+  return envRealCount() >= 2;
+}
+function envDisplayName() { return ENV_STATE.label || ENV_STATE.env || ''; }
+function updateEnvChip() {
+  var chip = document.getElementById('envChip');
+  if (!chip) return;
+  var on = envIndicatorOn() && !!ENV_STATE.env;
+  chip.hidden = !on;
+  if (on) chip.textContent = 'env: ' + envDisplayName();
+}
+function maybeEnvHint() {
+  if (SETTINGS.envIndicator === true || SETTINGS.envIndicator === false) return;
+  if (envRealCount() < 2 || SETTINGS.envHinted) return;
+  SETTINGS.envHinted = true; saveSettings();
+  if (typeof notify === 'function') notify({
+    msg: 'Running across multiple environments — now showing environment labels. Turn them off in Settings.',
+    level: 'info', source: 'env' });
+}
+
+// Rename the current environment (custom friendly name shown on the chip + repo
+// tags). Reachable by clicking the env chip; "" clears back to the raw env id.
+function renameEnv() {
+  lkPrompt({
+    heading: 'Name this environment',
+    detail: 'A friendly name for ' + (ENV_STATE.env || 'this device') + ', shown on the chip and repo tags. Leave blank to clear.',
+    label: 'Environment name',
+    placeholder: ENV_STATE.env || 'e.g. laptop, phone',
+    value: ENV_STATE.label || '',
+    confirmLabel: 'Save',
+    onSubmit: async function (name) {
+      var r = await lkApi('system/env-label', { label: (name || '').trim() }, { source: 'env' });
+      if (r && r.ok) { ENV_STATE.label = r.envLabel || ''; updateEnvChip(); loadRepos(); }
+    },
+  });
+}
+
+async function loadRepos(openIfEmpty) {
   var d = await fetch('/api/repos').then(function (r) { return r.json(); }).catch(function () { return null; });
   if (!d) return;
   var active = d.active || '';
-  var found = !!d.active_valid && (d.repos || []).some(function (r) { return r.path === active; });
-  document.getElementById('repoName').textContent = found ? (active.split('/').filter(Boolean).pop() || active) : 'select a repo';
+  REPO_CACHE = { repos: d.repos || [], active: active };  // cached for the quick switcher
+  ENV_STATE = { env: d.env || '', label: d.envLabel || '', environments: d.environments || [] };
+  maybeEnvHint();
+  updateEnvChip();
+  var showEnv = envIndicatorOn();
+  var found = !!d.active_valid && (d.repos || []).some(function (r) { return r.path === active && r.available; });
+  document.getElementById('repoName').textContent = found ? (active.split(/[\\/]/).filter(Boolean).pop() || active) : 'select a repo';
   var list = document.getElementById('repoList');
   var items = (d.repos || []).map(function (r) {
-    var pe = encodeURIComponent(r.path);
-    return '<div class="repoitem-row' + (r.path === active ? ' current' : '') + '">'
-      + '<button class="repoitem" data-path="' + pe + '">'
+    var pe = encodeURIComponent(r.path || '');
+    var rid = r.id || '';
+    var greyed = !r.available;                    // no reachable path in this environment
+    var isCur = r.available && r.path === active;
+    var others = r.otherEnvs || [];
+    var envTxt = greyed ? others.join(', ') : (r.env || '');
+    var envTag = (showEnv && envTxt) ? '<span class="renv">' + esc(envTxt) + '</span>' : '';
+    var reason = greyed ? (others.length ? 'in ' + others.join(', ') + ' — not on this device'
+                                         : 'not available in this environment') : '';
+    var linkBtn = (greyed && rid)
+      ? '<button class="repolink" data-id="' + escAttr(rid) + '" data-name="' + escAttr(r.name)
+        + '" title="it’s here too — link a folder" aria-label="link a folder here">🔗</button>' : '';
+    return '<div class="repoitem-row' + (isCur ? ' current' : '') + (greyed ? ' greyed' : '') + '"'
+      + (reason ? ' title="' + escAttr(reason) + '"' : '') + '>'
+      + '<button class="repoitem" data-path="' + pe + '"' + (greyed ? ' disabled aria-disabled="true"' : '') + '>'
       + '<span class="rname">' + esc(r.name) + '</span>'
+      + envTag
       + '<span class="rbranch">' + (r.branch ? esc(r.branch) : '') + '</span></button>'
-      + '<button class="repodel" data-path="' + pe + '" data-name="' + escAttr(r.name) + '" title="delete this git" aria-label="delete this git">✕</button>'
+      + linkBtn
+      + '<button class="repodel" data-id="' + escAttr(rid) + '" data-path="' + pe
+      + '" data-avail="' + (r.available ? '1' : '0') + '" data-name="' + escAttr(r.name)
+      + '" title="' + (greyed ? 'remove from list' : 'delete this git')
+      + '" aria-label="' + (greyed ? 'remove from list' : 'delete this git') + '">×</button>'
       + '</div>';
   }).join('') || '<div class="gmuted">none found — type a path below to use or create one</div>';
   list.innerHTML = items
@@ -1010,16 +1467,63 @@ async function loadRepos() {
     + '<button id="repoNewBtn" class="repoaddbtn new">new</button>'
     + '</div>';
   list.querySelectorAll('.repoitem').forEach(function (b) {
+    if (b.disabled) return;   // unreachable entries (another environment) aren't selectable here
     b.addEventListener('click', function () { switchRepo(decodeURIComponent(b.dataset.path)); });
   });
+  list.querySelectorAll('.repolink').forEach(function (b) {
+    b.addEventListener('click', function (e) { e.stopPropagation(); linkRepo(b.dataset.id, b.dataset.name); });
+  });
   list.querySelectorAll('.repodel').forEach(function (b) {
-    b.addEventListener('click', function (e) { e.stopPropagation(); deleteRepo(decodeURIComponent(b.dataset.path), b.dataset.name); });
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (b.dataset.avail === '0') pruneRepo(b.dataset.id, b.dataset.name);          // other env: remove the entry
+      else deleteRepo(decodeURIComponent(b.dataset.path), b.dataset.name);           // here: de-init (.git removal)
+    });
   });
   var input = document.getElementById('repoPathInput');
   document.getElementById('repoUseBtn').addEventListener('click', function () { if (input.value.trim()) switchRepo(input.value.trim()); });
   document.getElementById('repoNewBtn').addEventListener('click', function () { if (input.value.trim()) createRepo(input.value.trim()); });
   input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && this.value.trim()) switchRepo(this.value.trim()); });
-  if (!found) list.hidden = false;  // no valid repo: surface the picker so the page is usable
+  // Surface the picker only when explicitly asked (initial load) — never as a side
+  // effect of a routine refresh (poll, settings toggle, post-action reload).
+  if (!found && openIfEmpty) list.hidden = false;
+}
+
+// Remove a roster entry (by id) that isn't reachable on this device — it belongs
+// to another environment. Non-destructive: nothing on disk is touched.
+function pruneRepo(id, name) {
+  lkConfirm({
+    heading: 'Remove ' + (name || 'this repo') + ' from the list?',
+    detail: 'Removes this project from the shared list. It isn’t on this device (it belongs to '
+      + 'another environment), so nothing on disk is touched here.',
+    confirmLabel: 'Remove',
+    onConfirm: async function () {
+      var r = await fetch('/api/repo/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id }) }).then(function (x) { return x.json(); }).catch(function () { return null; });
+      if (r && r.ok) { gitToast('removed ' + (name || 'repo'), true); loadRepos(); if (location.hash === '#repos') loadReposTab(); }
+      else { gitToast((r && r.error) || 'remove failed', false); }
+    },
+  });
+}
+
+// Link a folder on THIS device to a project Layaider knows from another environment
+// — declaring they are the SAME physical files (e.g. reached via a mounted drive).
+function linkRepo(id, name) {
+  lkPrompt({
+    heading: 'Where is ' + (name || 'this project') + ' on this device?',
+    detail: 'Layaider knows this project from another environment. If the same files are reachable '
+      + 'here (e.g. via a mounted drive), give the local path and it becomes one project across both.',
+    label: 'Local path',
+    placeholder: '/path/to/' + (name || 'project'),
+    confirmLabel: 'Link',
+    onSubmit: async function (p) {
+      p = (p || '').trim(); if (!p) return;
+      var r = await fetch('/api/repo/associate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id, path: p }) }).then(function (x) { return x.json(); }).catch(function () { return null; });
+      if (r && r.ok) { gitToast('linked ' + (name || 'repo'), true); loadRepos(); if (location.hash === '#repos') loadReposTab(); }
+      else { gitToast((r && r.error) || 'link failed', false); }
+    },
+  });
 }
 
 async function switchRepo(p) {
@@ -1029,8 +1533,29 @@ async function switchRepo(p) {
   if (res && res.ok) {
     document.getElementById('repoList').hidden = true;
     loadRepos(); poll();
+    if (location.hash === '#repos') loadReposTab();
+    if (location.hash === '#connections') loadConns();
+    if (location.hash === '#sync') loadSync();
     if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
-  } else { gitToast('not a git repo: ' + p, false); }
+    return;
+  }
+  // Couldn't switch: if the target is a real folder without git — or a new path —
+  // offer to create a repo there rather than dead-ending. Covers both selecting a
+  // dropdown entry whose git went missing and adding a path that isn't a repo yet.
+  var target = (res && res.path) || p;
+  if (res && (res.can_init || !res.exists)) {
+    var exists = !!(res && res.exists);
+    lkConfirm({
+      heading: exists ? 'Not a git repository' : 'Create a new repository?',
+      detail: (exists
+        ? 'This folder isn’t a git repository yet: ' + target + '. Create one there now?'
+        : 'Nothing exists at ' + target + ' yet. Create a git repository there now?'),
+      confirmLabel: exists ? 'Initialize git here' : 'Create repository',
+      onConfirm: function () { createRepo(target); },
+    });
+    return;
+  }
+  gitToast('not a git repo: ' + p, false);
 }
 
 async function createRepo(p) {
@@ -1041,6 +1566,7 @@ async function createRepo(p) {
     document.getElementById('repoList').hidden = true;
     gitToast('created repo at ' + p, true);
     loadRepos(); poll();
+    if (location.hash === '#repos') loadReposTab();
     if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
   } else { gitToast('could not create: ' + ((res && res.error) || p), false); }
 }
@@ -1057,9 +1583,33 @@ function deleteRepo(p, name) {
       if (r && r.ok) {
         gitToast('git removed from ' + (name || p), true);
         loadRepos(); poll();
+        if (location.hash === '#repos') loadReposTab();
         if (location.hash === '#sync') loadSync();
         if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
       } else { gitToast((r && r.error) || 'delete failed', false); }
+    },
+  });
+}
+
+// Forget: drop a repo from Layaider's managed list. Its files and .git are
+// untouched — this only removes it from the picker (and clears the active
+// selection if it pointed here). De-init (deleteRepo, above) is the destructive
+// .git removal; forget is the gentle one. Both refresh the Repositories tab.
+function forgetRepo(p, name) {
+  lkConfirm({
+    heading: 'Forget ' + (name || 'this repo') + '?',
+    detail: 'Removes it from Layaider’s repository list. Files and git history are untouched on disk — you can add it back any time. Repos found automatically under the workspace root may reappear after a rescan.',
+    confirmLabel: 'Forget',
+    onConfirm: async function () {
+      var r = await fetch('/api/repo/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) })
+        .then(function (x) { return x.json(); }).catch(function () { return null; });
+      if (r && r.ok) {
+        gitToast('forgot ' + (name || p), true);
+        loadRepos(); poll();
+        if (location.hash === '#repos') loadReposTab();
+        if (location.hash === '#sync') loadSync();
+        if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
+      } else { gitToast((r && r.error) || 'forget failed', false); }
     },
   });
 }
@@ -1071,9 +1621,878 @@ document.addEventListener('click', function (e) {
   var w = document.querySelector('.repobar-wrap');
   if (w && !w.contains(e.target)) document.getElementById('repoList').hidden = true;
 });
-loadRepos();
+// The env chip lives inside the repo button — clicking it renames the environment
+// rather than opening the repo dropdown.
+(function () {
+  var chip = document.getElementById('envChip');
+  if (!chip) return;
+  chip.addEventListener('click', function (e) { e.stopPropagation(); e.preventDefault(); renameEnv(); });
+  chip.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); renameEnv(); }
+  });
+})();
+loadRepos(true);   // initial load: surface the picker if no repo is selected yet
+
+// ===== Quick switcher (Ctrl/Cmd-K) ======================================
+// A lightweight overlay that fuzzy-filters page names (friendly TITLES) and repo
+// names, routing on Enter/click via location.hash (pages) or switchRepo (repos).
+// Reuses the Escape dispatcher (#qsOverlay is checked there) and trapFocus.
+var QS = { items: [], filtered: [], sel: 0, release: null };
+
+function qsBuildItems() {
+  var items = PAGES.filter(function (p) {
+    // The Dev page is reachable only in effective dev mode (mirrors route()).
+    if (p === 'dev') return !!(window._devState && window._devState.mode === 'dev');
+    return true;
+  }).map(function (p) {
+    return { kind: 'page', label: TITLES[p] || p, hash: '#' + p, hint: 'page' };
+  });
+  (REPO_CACHE.repos || []).forEach(function (r) {
+    if (r.available === false) return;   // other-environment repos can't be switched to here
+    items.push({ kind: 'repo', label: r.name, path: r.path,
+                 hint: (r.path === REPO_CACHE.active ? 'repo · active' : 'repo'),
+                 active: r.path === REPO_CACHE.active });
+  });
+  return items;
+}
+
+// Subsequence fuzzy match: every query char appears in order. Returns a score
+// (lower = better: prefers earlier/contiguous matches) or -1 for no match.
+function qsScore(query, text) {
+  if (!query) return 0;
+  var q = query.toLowerCase(), t = text.toLowerCase();
+  var qi = 0, ti = 0, score = 0, lastHit = -1;
+  while (qi < q.length && ti < t.length) {
+    if (q[qi] === t[ti]) {
+      score += (lastHit >= 0 ? (ti - lastHit) : ti); // gap penalty + lead penalty
+      lastHit = ti; qi++;
+    }
+    ti++;
+  }
+  return qi === q.length ? score : -1;
+}
+
+function qsRender() {
+  var list = document.getElementById('qsList');
+  if (!list) return;
+  if (!QS.filtered.length) { list.innerHTML = '<div class="qs-empty">no matches</div>'; return; }
+  list.innerHTML = QS.filtered.map(function (it, i) {
+    return '<div class="qs-item' + (i === QS.sel ? ' sel' : '') + '" role="option" data-i="' + i + '"'
+      + ' aria-selected="' + (i === QS.sel ? 'true' : 'false') + '">'
+      + '<span class="qs-kind qs-kind-' + it.kind + '">' + esc(it.kind) + '</span>'
+      + '<span class="qs-label">' + esc(it.label) + '</span>'
+      + '<span class="qs-hint gmuted">' + esc(it.hint) + '</span>'
+      + '</div>';
+  }).join('');
+  list.querySelectorAll('.qs-item').forEach(function (el) {
+    el.addEventListener('click', function () { QS.sel = parseInt(el.getAttribute('data-i'), 10); qsChoose(); });
+  });
+  var sel = list.querySelector('.qs-item.sel');
+  if (sel && sel.scrollIntoView) try { sel.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+}
+
+function qsFilter(q) {
+  q = (q || '').trim();
+  if (!q) { QS.filtered = QS.items.slice(0, 50); }
+  else {
+    QS.filtered = QS.items
+      .map(function (it) { return { it: it, s: qsScore(q, it.label) }; })
+      .filter(function (x) { return x.s >= 0; })
+      .sort(function (a, b) { return a.s - b.s; })
+      .slice(0, 50)
+      .map(function (x) { return x.it; });
+  }
+  QS.sel = 0;
+  qsRender();
+}
+
+function qsChoose() {
+  var it = QS.filtered[QS.sel];
+  if (!it) return;
+  qsClose();
+  if (it.kind === 'page') { location.hash = it.hash; }
+  else if (it.kind === 'repo') { switchRepo(it.path); }
+}
+
+function qsOpen() {
+  var ov = document.getElementById('qsOverlay'), inp = document.getElementById('qsInput');
+  if (!ov || !inp || !ov.hidden) return;
+  QS.items = qsBuildItems();
+  inp.value = '';
+  ov.hidden = false;
+  qsFilter('');
+  if (!QS.release && typeof trapFocus === 'function') QS.release = trapFocus(ov);
+  // trapFocus focuses the first focusable (the input) after a tick; ensure it.
+  setTimeout(function () { try { inp.focus(); } catch (e) {} }, 40);
+}
+
+function qsClose() {
+  var ov = document.getElementById('qsOverlay');
+  if (!ov || ov.hidden) return;
+  ov.hidden = true;
+  if (QS.release) { QS.release(); QS.release = null; }
+}
+
+(function qsWire() {
+  var btn = document.getElementById('qsBtn');
+  if (btn) btn.addEventListener('click', qsOpen);
+  var ov = document.getElementById('qsOverlay'), inp = document.getElementById('qsInput');
+  if (ov) ov.addEventListener('pointerdown', function (e) { if (e.target === ov) qsClose(); });
+  if (inp) {
+    inp.addEventListener('input', function () { qsFilter(this.value); });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (QS.filtered.length) { QS.sel = (QS.sel + 1) % QS.filtered.length; qsRender(); } }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); if (QS.filtered.length) { QS.sel = (QS.sel - 1 + QS.filtered.length) % QS.filtered.length; qsRender(); } }
+      else if (e.key === 'Enter') { e.preventDefault(); qsChoose(); }
+      // Escape is handled by the global dispatcher (which closes #qsOverlay).
+    });
+  }
+  // Global Ctrl/Cmd-K open (toggle). Capture so it beats page-level shortcuts.
+  document.addEventListener('keydown', function (e) {
+    if ((e.key === 'k' || e.key === 'K') && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault();
+      var ovv = document.getElementById('qsOverlay');
+      if (ovv && ovv.hidden) qsOpen(); else qsClose();
+    }
+  });
+})();
+
+// ===== Repositories tab =====
+// Full repository management — the new home for add / switch / de-init / forget.
+// The header quick-switch (#repoBtn) remains for fast switching; this tab is the
+// place to manage the list. The active repo additionally surfaces its default
+// remote target + connection (only the active repo's target data is available
+// from /api/sync/status; managing targets stays on the Sync/Connections side).
+var REPOS = { data: null, status: null, addOpen: false, targetsAll: {} };
+
+function reposEnter() { loadReposTab(); }
+
+async function loadReposTab() {
+  var got = await Promise.all([
+    getJSON('/api/repos', null),
+    getJSON('/api/sync/status', null),
+    syncPost('targets-all')
+  ]);
+  REPOS.data = got[0];
+  REPOS.status = got[1];
+  REPOS.targetsAll = (got[2] && got[2].repos) || {};
+  renderReposTab();
+}
+
+function repoTargetLineHTML(s) {
+  if (!s || !s.repo) return '';
+  if (!s.connected) {
+    return '<div class="repo-target muted">no remote target — set one up on the <a href="#connections" class="xlink">Connections</a> tab</div>';
+  }
+  var t = s.target || {};
+  return '<div class="repo-target">'
+    + '<span class="rt-k">target</span> '
+    + '<span class="mono">' + esc((t.owner || '?') + '/' + (t.repo || '?')) + '</span>'
+    + '<span class="gmuted"> · ' + esc(t.branch || s.branch || '') + ' · ' + esc(t.remoteName || s.remote || 'origin') + '</span>'
+    + '<div class="rt-conn"><span class="rt-k">connection</span> ' + esc(s.connectionLabel || '— unlinked remote —') + '</div>'
+    + '</div>';
+}
+
+// Default target + connection for any repo, read from the device-wide targets-all
+// map (keyed by repo path). The active repo prefers the live status line, which
+// carries connected-state detail; non-active repos use this static association.
+function repoTargetAllHTML(path) {
+  var entry = (REPOS.targetsAll || {})[path];
+  if (!entry || !entry.default) {
+    return '<div class="repo-target muted">no default target — set one up on the <a href="#connections" class="xlink">Connections</a> tab</div>';
+  }
+  var t = entry.default;
+  return '<div class="repo-target">'
+    + '<span class="rt-k">target</span> '
+    + '<span class="mono">' + esc((t.owner || '?') + '/' + (t.repo || '?')) + '</span>'
+    + '<span class="gmuted"> · ' + esc(t.branch || '') + ' · ' + esc(t.remoteName || 'origin') + '</span>'
+    + '<div class="rt-conn"><span class="rt-k">connection</span> ' + esc(entry.connectionLabel || '— unlinked remote —') + '</div>'
+    + '</div>';
+}
+
+function repoCardHTML(r, active, s) {
+  var pe = encodeURIComponent(r.path);
+  var greyed = r.available === false;               // belongs to another env / not a repo here
+  var isActive = r.path === active && !greyed;
+  var showEnv = typeof envIndicatorOn === 'function' && envIndicatorOn();
+  var others = r.otherEnvs || [];
+  var envTxt = greyed ? others.join(', ') : (r.env || '');
+  var envTag = (showEnv && envTxt) ? '<span class="repo-tag renv">' + esc(envTxt) + '</span>' : '';
+  var head = '<div class="repo-head">'
+    + '<span class="rdot ' + (isActive ? 'on' : '') + '"></span>'
+    + '<span class="repo-name">' + esc(r.name) + '</span>'
+    + (r.branch ? '<span class="repo-branch mono">' + esc(r.branch) + '</span>' : '')
+    + envTag
+    + (isActive ? '<span class="repo-tag active">active</span>' : '')
+    + '</div>'
+    + '<div class="repo-path mono gmuted">' + esc(r.path) + '</div>';
+  // Active repo: live status line. Other current-env repos: their default target
+  // from the device-wide map. Other-environment repos: no target line (not here).
+  var target = isActive ? repoTargetLineHTML(s) : (greyed ? '' : repoTargetAllHTML(r.path));
+  var ctrls;
+  if (greyed) {
+    // Not reachable on this device — link a local folder (same files via a mount)
+    // or remove the entry. Nothing on disk is touched either way.
+    ctrls = '<div class="repo-ctrls">'
+      + '<span class="gmuted repo-envnote">' + (others.length ? 'in ' + esc(others.join(', ')) + ' — not on this device' : 'not available in this environment') + '</span>'
+      + (r.id ? '<button class="clink repo-act" data-act="link" data-id="' + escAttr(r.id) + '" data-name="' + escAttr(r.name) + '">link a folder</button>' : '')
+      + '<button class="clink repo-act" data-act="prune" data-id="' + escAttr(r.id || '') + '" data-name="' + escAttr(r.name) + '">remove from list</button>'
+      + '</div>';
+  } else {
+    ctrls = '<div class="repo-ctrls">'
+      + (isActive ? '' : '<button class="clink repo-act" data-act="switch" data-path="' + pe + '">switch to</button>')
+      + '<button class="clink repo-act" data-act="forget" data-path="' + pe + '" data-name="' + escAttr(r.name) + '">forget</button>'
+      + '<button class="clink danger repo-act" data-act="deinit" data-path="' + pe + '" data-name="' + escAttr(r.name) + '" data-write>de-init</button>'
+      + '</div>';
+  }
+  return '<div class="repo-card' + (isActive ? ' active' : '') + (greyed ? ' greyed' : '') + '" data-path="' + pe + '">' + head + target + ctrls + '</div>';
+}
+
+function renderReposTab() {
+  var body = document.getElementById('reposBody');
+  if (!body) return;
+  var d = REPOS.data;
+  if (!d) { body.innerHTML = '<div class="gmuted">could not load repositories — is the dashboard reachable?</div>'; return; }
+  var active = d.active || '';
+  var s = REPOS.status;
+  var repos = d.repos || [];
+  var cards = repos.length
+    ? repos.map(function (r) { return repoCardHTML(r, active, s); }).join('')
+    : '<div class="gmuted">No repositories yet. <b>Add</b> one above (an existing folder, or create a new git).</div>';
+  body.innerHTML = '<div class="repo-section"><div class="card-h">Repositories <span class="gmuted">' + repos.length + '</span></div>' + cards + '</div>';
+  wireReposTab(body);
+}
+
+function wireReposTab(body) {
+  body.querySelectorAll('.repo-act').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var act = b.getAttribute('data-act');
+      var p = decodeURIComponent(b.getAttribute('data-path'));
+      var name = b.getAttribute('data-name') || '';
+      if (act === 'switch') switchRepo(p);
+      else if (act === 'forget') forgetRepo(p, name);
+      else if (act === 'deinit') deleteRepo(p, name);
+      else if (act === 'prune') pruneRepo(b.getAttribute('data-id') || '', name);
+      else if (act === 'link') linkRepo(b.getAttribute('data-id') || '', name);
+    });
+  });
+}
+
+function repoAddPanelHTML() {
+  return '<div class="repo-addform">'
+    + '<label class="conn-field"><span class="conn-l">Path</span>'
+    +   '<input id="rt_path" class="hinput" placeholder="/root/your-repo" autocapitalize="off" autocorrect="off" spellcheck="false" data-write></label>'
+    + '<p class="gmuted">Point at an existing git folder to track it, or create a brand-new repository there.</p>'
+    + '<div class="conn-actions"><button class="clink primary" id="rtUseBtn" data-write>Use existing</button>'
+    +   '<button class="clink" id="rtNewBtn" data-write>Create new git</button>'
+    +   '<button class="clink" id="rtCancelBtn">cancel</button></div>'
+    + '</div>';
+}
+
+function toggleRepoAddPanel(open) {
+  var panel = document.getElementById('repoAddPanel');
+  if (!panel) return;
+  REPOS.addOpen = (open != null) ? open : panel.hidden;
+  panel.hidden = !REPOS.addOpen;
+  if (REPOS.addOpen) {
+    panel.innerHTML = repoAddPanelHTML();
+    var inp = document.getElementById('rt_path');
+    var path = function () { return inp ? inp.value.trim() : ''; };
+    document.getElementById('rtUseBtn').addEventListener('click', function () { if (path()) { switchRepo(path()); toggleRepoAddPanel(false); } });
+    document.getElementById('rtNewBtn').addEventListener('click', function () { if (path()) { createRepo(path()); toggleRepoAddPanel(false); } });
+    document.getElementById('rtCancelBtn').addEventListener('click', function () { toggleRepoAddPanel(false); });
+    if (inp) { inp.addEventListener('keydown', function (e) { if (e.key === 'Enter' && path()) { switchRepo(path()); toggleRepoAddPanel(false); } }); setTimeout(function () { try { inp.focus(); } catch (_) {} }, 30); }
+  } else {
+    panel.innerHTML = '';
+  }
+}
+
+(function reposBarWire() {
+  var rb = document.getElementById('repoRefresh');
+  if (rb) rb.addEventListener('click', loadReposTab);
+  var ab = document.getElementById('repoAddBtn');
+  if (ab) ab.addEventListener('click', function () { toggleRepoAddPanel(); });
+})();
+
+// ===== Connections tab =====
+// Device-wide connection CRUD (label/method/host/username/token + commit
+// identity), plus the B2 identity-pref control and the "update git config" flow
+// for the active repo when its git identity differs from the connection's.
+// Connections work with no repo selected (the backend endpoints are repo-free).
+var CONNS = { list: [], status: null, edit: null, show: {}, method: 'https', addOpen: false, targetsAll: {} };
+
+function connectionsEnter() { loadConns(); }
+
+async function loadConns() {
+  var got = await Promise.all([
+    syncPost('connection-list'),
+    getJSON('/api/sync/status', null),
+    syncPost('targets-all')
+  ]);
+  CONNS.list = (got[0] && got[0].connections) || [];
+  CONNS.status = got[1];
+  CONNS.targetsAll = (got[2] && got[2].repos) || {};
+  SYNC.auths = CONNS.list;  // keep the Sync tab's cache in sync so its chooser is current
+  renderConns();
+}
+
+// Identity panel: when the active repo uses a connection whose commit identity
+// differs from the repo's git config, surface both and offer to reconcile.
+function connIdentityHTML() {
+  var s = CONNS.status;
+  if (!s || !s.repo || !s.connected) return '';
+  if (!s.identityMismatch) return '';
+  var conn = '<span class="mono">' + esc((s.connName || '—') + ' <' + (s.connEmail || '—') + '>') + '</span>';
+  var git = '<span class="mono">' + esc(((s.name || '—') + ' <' + (s.email || '—') + '>')) + '</span>';
+  return '<div class="conn-id-card warn">'
+    + '<div class="card-h">Identity mismatch ' + iBtn('identity') + '</div>'
+    + '<p class="gmuted">The active repo (<span class="mono">' + esc(s.repoName || '') + '</span>) uses connection <strong>' + esc(s.connectionLabel || '') + '</strong>, whose commit identity differs from this repo’s git config. Commits will be attributed to the git-config identity below until you update it.</p>'
+    + '<dl class="kv">'
+    +   '<dt>connection</dt><dd>' + conn + '</dd>'
+    +   '<dt>repo git config</dt><dd>' + git + '</dd>'
+    + '</dl>'
+    + '<div class="conn-actions"><button class="clink primary" id="idUpdateBtn" data-write>Update git config →</button></div>'
+    + '</div>';
+}
+
+function wireConnIdentity() {
+  var b = document.getElementById('idUpdateBtn');
+  if (!b) return;
+  b.addEventListener('click', function () {
+    var s = CONNS.status || {};
+    var name = s.connName || '', email = s.connEmail || '';
+    // Scope choice first: this repo only, or device-wide (--global). The chosen
+    // scope is handed to the existing before→after confirm (confirmIdentityApply).
+    chooseIdentityScope(function (scope) { confirmIdentityApply(name, email, scope, s); });
+  });
+}
+
+// Scope chooser: a small radio overlay (repo vs global) built on the shared
+// .lk-confirm-ov markup so it inherits the Escape dispatcher (which defers to any
+// .lk-confirm-ov) and the focus-trap. Calls back with 'repo' | 'global'.
+function chooseIdentityScope(onChoose) {
+  var ov = document.createElement('div');
+  ov.className = 'lk-confirm-ov';
+  var release = function () {};
+  function close() { if (ov.parentNode) ov.parentNode.removeChild(ov); document.removeEventListener('keydown', onKey); release(); }
+  function onKey(e) { if (e.key === 'Escape') close(); }
+  ov.innerHTML = '<div class="lk-confirm-box">'
+    + '<div class="lk-confirm-h">Update git identity — where?</div>'
+    + '<div class="lk-confirm-sub">Choose the scope for the new commit name and email. The before/after is shown next, before anything is written.</div>'
+    + '<div class="scope-choices">'
+    +   '<label class="conn-radio"><input type="radio" name="idScope" value="repo" checked> <span><b>This repo</b> — only the active repository (git config)</span></label>'
+    +   '<label class="conn-radio"><input type="radio" name="idScope" value="global"> <span><b>Global (this device)</b> — every repo without its own identity (git config --global)</span></label>'
+    + '</div>'
+    + '<div class="lk-confirm-acts"><button class="lk-confirm-cancel">Cancel</button><button class="lk-confirm-ok">Continue</button></div>'
+    + '</div>';
+  document.body.appendChild(ov);
+  document.addEventListener('keydown', onKey);
+  ov.addEventListener('pointerdown', function (e) { if (e.target === ov) close(); });
+  ov.querySelector('.lk-confirm-cancel').addEventListener('click', close);
+  ov.querySelector('.lk-confirm-ok').addEventListener('click', function () {
+    var sel = ov.querySelector('input[name="idScope"]:checked');
+    var scope = (sel && sel.value) === 'global' ? 'global' : 'repo';
+    close();
+    if (onChoose) onChoose(scope);
+  });
+  release = (typeof trapFocus === 'function') ? trapFocus(ov) : function () {};
+}
+
+// Two-step apply: confirm scope (repo/global) with an explicit before→after.
+function confirmIdentityApply(name, email, scope, s) {
+  var before = (s.name || '—') + ' <' + (s.email || '—') + '>';
+  var after = (name || '—') + ' <' + (email || '—') + '>';
+  lkConfirm({
+    danger: false, level: 'tap',
+    heading: scope === 'global' ? 'Update global git identity?' : 'Update this repo’s git identity?',
+    detail: (scope === 'global'
+      ? 'Writes git config --global on this device (affects every repo without its own identity). '
+      : 'Writes git config in this repo only. ')
+      + 'before: ' + before + '  →  after: ' + after,
+    confirmLabel: 'Apply',
+    onConfirm: async function () {
+      var j = await lkApi('sync/identity', { name: name, email: email, scope: scope }, { source: 'sync', returnError: true });
+      if (j && j.ok) {
+        notify({ msg: 'git identity updated (' + (j.scope || scope) + ')', level: 'ok', source: 'sync' });
+        loadConns();
+        if (location.hash === '#sync') loadSync();
+      } else {
+        notify({ msg: (j && j.error) || 'identity update failed', level: 'error', source: 'sync' });
+      }
+    },
+  });
+}
+
+// Which repos use a connection: only the active repo's target data is available
+// from status, so we can confidently tag the connection the active repo uses.
+function connUsedByActive(c) {
+  var s = CONNS.status;
+  if (!s || !s.repo || !s.connected) return false;
+  return s.connectionId === c.id;
+}
+
+// Every repo that uses this connection (matched by connectionId against the
+// device-wide targets-all map). Read-only; no write path.
+function connUsedByRepos(c) {
+  var map = CONNS.targetsAll || {};
+  var out = [];
+  Object.keys(map).forEach(function (key) {
+    var e = map[key];
+    if (e && e.connectionId === c.id) out.push({ path: key, name: e.repoName || key });
+  });
+  return out;
+}
+function connReposHTML(c) {
+  var repos = connUsedByRepos(c);
+  if (!repos.length) return '<dt>used by</dt><dd class="gmuted">no repos yet</dd>';
+  var items = repos.map(function (r) {
+    return '<li><span class="mono">' + esc(r.name) + '</span> <span class="gmuted conn-repopath">' + esc(r.path) + '</span></li>';
+  }).join('');
+  return '<dt>used by</dt><dd><ul class="conn-repolist">' + items + '</ul></dd>';
+}
+
+function connRowHTML(c) {
+  var tok = c.token ? (CONNS.show[c.id] ? esc(c.token) : esc(maskToken(c.token))) : '—';
+  var idPref = (c.identityPref === 'git') ? 'leaves repo git config alone' : 'applies this commit identity';
+  var ident = (c.name || c.email) ? esc((c.name || '') + (c.email ? ' <' + c.email + '>' : '')) : '<span class="gmuted">— none —</span>';
+  return '<div class="conn-card" data-id="' + c.id + '">'
+    + '<div class="conn-head"><span class="conn-label">' + esc(c.label) + '</span>'
+    +   (connUsedByActive(c) ? '<span class="conn-tag used">used by active repo</span>' : '')
+    +   '<span class="gmuted conn-meta">' + esc((c.method || 'https') + ' · ' + (c.host || '') + (c.username ? (' · ' + c.username) : '')) + '</span></div>'
+    + '<dl class="kv">'
+    +   '<dt>token</dt><dd><span class="mono">' + tok + '</span>' + (c.token ? ' <button class="xlink" data-connmask="' + c.id + '">' + (CONNS.show[c.id] ? 'hide' : 'show') + '</button>' : '') + '</dd>'
+    +   '<dt>commit identity</dt><dd>' + ident + '</dd>'
+    +   '<dt>identity use</dt><dd class="gmuted">' + idPref + '</dd>'
+    +   connReposHTML(c)
+    + '</dl>'
+    + '<div class="conn-ctrls">'
+    +   (REPOS_ACTIVE() ? '<button class="clink conn-act" data-connuse="' + c.id + '" data-write>use on active repo</button>' : '')
+    +   (connUsedByActive(c) ? '<button class="clink danger conn-act" data-conndetach="' + c.id + '" data-write>detach from active repo</button>' : '')
+    +   '<button class="clink conn-act" data-connedit="' + c.id + '" data-write>edit</button>'
+    +   '<button class="clink danger conn-act" data-conndel="' + c.id + '" data-write>delete</button></div>'
+    + '</div>';
+}
+
+// True when there is an active git repo we can apply a target to.
+function REPOS_ACTIVE() { var s = CONNS.status; return !!(s && s.repo); }
+
+// In-tab target form: apply a connection to the active repo (owner/repo/branch).
+// Uses the existing per-repo target-save / target-test endpoints.
+function connTargetFormHTML(c, t) {
+  c = c || {}; t = t || {};
+  var s = CONNS.status || {};
+  var ownerDef = t.owner || c.username || '';
+  var repoDef = t.repo || s.repoName || '';
+  var branchDef = t.branch || '';
+  return '<div class="conn-form">'
+    + '<div class="card-h">' + (t.id ? 'Edit target' : 'Use on active repo') + '</div>'
+    + '<p class="gmuted">Applying <strong>' + esc(c.label || 'a connection') + '</strong> to <span class="mono">' + esc(s.repoName || 'the active repo') + '</span>.</p>'
+    + '<label class="conn-field"><span class="conn-l">Repository ' + iBtn('repo') + '</span>'
+    +   '<span class="ownrepo"><input id="ct_owner" class="hinput" placeholder="owner" value="' + escAttr(ownerDef) + '" autocapitalize="off" autocorrect="off" spellcheck="false"><span class="sl">/</span><input id="ct_repo" class="hinput" placeholder="repo" value="' + escAttr(repoDef) + '" autocapitalize="off" autocorrect="off" spellcheck="false"></span></label>'
+    + '<label class="conn-field"><span class="conn-l">Branch</span><input id="ct_branch" class="hinput" value="' + escAttr(branchDef) + '" placeholder="Auto-detect remote default" autocapitalize="off" autocorrect="off" spellcheck="false"></label>'
+    + '<label class="conn-field"><span class="conn-l">Label <i class="opt">optional</i></span><input id="ct_label" class="hinput" placeholder="e.g. public release" value="' + escAttr(t.label || '') + '"></label>'
+    + '<details class="push-adv"><summary>Advanced</summary><label class="conn-field"><span class="conn-l">Remote name</span><input id="ct_remote" class="hinput" value="' + escAttr(t.remoteName || 'origin') + '" autocapitalize="off" autocorrect="off" spellcheck="false"></label></details>'
+    + '<input type="hidden" id="ct_conn" value="' + c.id + '">'
+    + '<input type="hidden" id="ct_tid" value="' + (t.id != null ? t.id : '') + '">'
+    + '<div class="conn-actions"><button class="clink" id="ctTestBtn">Test</button>'
+    +   '<button class="clink primary" id="ctSaveBtn" data-write>Save as default</button>'
+    +   '<button class="clink" id="ctCancelBtn">cancel</button></div>'
+    + '<div class="conn-result" id="ctResult"></div>'
+    + '</div>';
+}
+
+function _ctBody() {
+  var cid = parseInt(_v('ct_conn'), 10);
+  var owner = _v('ct_owner'), repo = _v('ct_repo');
+  if (!owner || !repo) return null;
+  var conn = (CONNS.list || []).filter(function (c) { return c.id === cid; })[0];
+  return { connectionId: cid, owner: owner, repo: repo, branch: _v('ct_branch'), expectedRepo: (CONNS.status || {}).repoPath,
+           label: _v('ct_label'), remoteName: _v('ct_remote') || 'origin', method: conn ? conn.method : 'https' };
+}
+
+function ctResult(msg, ok) {
+  var el = document.getElementById('ctResult'); if (!el) return;
+  el.className = 'conn-result ' + (ok ? 'ok' : 'bad');
+  el.innerHTML = (ok ? '✓ ' : '✗ ') + esc(msg);
+}
+
+function openConnTarget(id, target) {
+  if (!REPOS_ACTIVE()) { notify({ msg: 'select an active repo first (Repositories tab)', level: 'warn', source: 'sync' }); return; }
+  var c = (CONNS.list || []).filter(function (x) { return x.id === id; })[0] || {};
+  var panel = document.getElementById('connAddPanel');
+  if (!panel) return;
+  CONNS.addOpen = true; panel.hidden = false;
+  panel.innerHTML = connTargetFormHTML(c, target);
+  wireInfoButtons(panel);
+  var tb = document.getElementById('ctTestBtn');
+  if (tb) tb.addEventListener('click', async function () {
+    var b = _ctBody(); if (!b) { ctResult('fill owner and repository first', false); return; }
+    tb.disabled = true; var old = tb.textContent; tb.textContent = 'testing…';
+    var j = await syncPost('target-test', { connectionId: b.connectionId, owner: b.owner, repo: b.repo, method: b.method });
+    tb.disabled = false; tb.textContent = old;
+    if (j && j.ok) ctResult('connected' + (j.heads != null ? ' — ' + j.heads + ' branch(es) visible' : ''), true);
+    else ctResult((j && (j.message || j.error)) || 'failed', false);
+  });
+  var sb = document.getElementById('ctSaveBtn');
+  if (sb) sb.addEventListener('click', async function () {
+    var b = _ctBody(); if (!b) { ctResult('owner and repository required', false); return; }
+    b.makeDefault = true;
+    var tid = _v('ct_tid'); if (tid) b.id = parseInt(tid, 10);
+    sb.disabled = true; var old = sb.textContent; sb.textContent = 'saving…';
+    var j = await syncPost('target-save', b);
+    sb.disabled = false; sb.textContent = old;
+    if (j && j.ok) {
+      notify({ msg: j.stage === 'linked' ? 'connected' : (j.stage === 'nobranch' ? 'connected — push to publish' : 'target saved'), level: 'ok', source: 'sync' });
+      toggleConnAddPanel(false);
+      loadConns();
+      if (location.hash === '#sync') loadSync();
+    } else if (j) ctResult(j.error || j.message || 'failed', false);
+  });
+  var cb = document.getElementById('ctCancelBtn');
+  if (cb) cb.addEventListener('click', function () { toggleConnAddPanel(false); });
+}
+
+function detachConnTarget() {
+  var s = CONNS.status; if (!s || !s.target) return;
+  lkConfirm({
+    danger: true, heading: 'Detach from active repo?', confirmLabel: 'Detach',
+    detail: 'Removes this repo’s use of the connection and its git remote (' + (s.target.remoteName || 'origin') + '). The connection itself is kept. Local history is untouched.',
+    onConfirm: async function () {
+      var j = await syncPost('target-delete', { id: s.target.id, removeRemote: true });
+      if (j && j.ok) { notify({ msg: 'detached', level: 'ok', source: 'sync' }); loadConns(); if (location.hash === '#sync') loadSync(); }
+      else if (j) notify({ msg: j.error || 'failed', level: 'error', source: 'sync' });
+    },
+  });
+}
+
+// SSH-key block for the connection form (method === 'ssh'): a button to show or
+// generate the device's ed25519 key, a read-only pubkey field once revealed, a
+// copy button, and a link to add it to GitHub. Wiring lives in wireSshKeyBlock;
+// the generate affordance is gated on the sshKeygen capability from sync status.
+function sshKeyCanKeygen() {
+  var s = (CONNS && CONNS.status) || {};
+  return !!(s.tools && s.tools.sshKeygen);
+}
+function sshKeyBlockHTML() {
+  return '<div class="conn-field ssh-keyblock" id="cnSshKey">'
+    + '<span class="conn-l">SSH key ' + iBtn('ssh') + '</span>'
+    + '<p class="gmuted ssh-keynote">SSH authenticates with a key pair on this device — no token. Reveal your public key and add it to GitHub.</p>'
+    + '<div class="conn-actions"><button type="button" class="clink" id="cnSshShow">Show / generate key</button></div>'
+    + '<div class="ssh-keyout" id="cnSshOut"></div>'
+    + '</div>';
+}
+
+function sshKeyOut(state, data) {
+  var el = document.getElementById('cnSshOut');
+  if (!el) return;
+  if (state === 'loading') { el.innerHTML = '<div class="gmuted">checking for a key…</div>'; return; }
+  if (state === 'pubkey') {
+    el.innerHTML = '<label class="conn-field"><span class="conn-l">Public key <i class="opt">read-only</i></span>'
+      + '<textarea id="cnSshPub" class="hinput ssh-keytext mono" rows="3" readonly>' + esc(data) + '</textarea></label>'
+      + '<div class="conn-actions"><button type="button" class="clink" id="cnSshCopy">copy</button>'
+      + '<a class="clink ssh-keylink" href="https://github.com/settings/keys" target="_blank" rel="noopener">add this key to GitHub ↗</a></div>';
+    var cp = document.getElementById('cnSshCopy');
+    if (cp) cp.addEventListener('click', function () { sshKeyCopy(data); });
+    return;
+  }
+  if (state === 'nokey') {
+    var canGen = sshKeyCanKeygen();
+    el.innerHTML = '<div class="gmuted ssh-keymsg">No SSH key on this device yet'
+      + (canGen ? '.' : ' — install <span class="mono">openssh</span> (ssh-keygen) to create one, or use HTTPS + token instead.') + '</div>'
+      + (canGen ? '<div class="conn-actions"><button type="button" class="clink primary" id="cnSshGen" data-write>Generate key</button></div>' : '');
+    var gb = document.getElementById('cnSshGen');
+    if (gb) gb.addEventListener('click', sshKeyGenerate);
+    return;
+  }
+}
+
+function sshKeyCopy(text) {
+  var done = function () { notify({ msg: 'public key copied', level: 'ok', source: 'sync' }); };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done, function () { sshKeyCopyFallback(text, done); }); return; }
+  } catch (e) {}
+  sshKeyCopyFallback(text, done);
+}
+function sshKeyCopyFallback(text, done) {
+  var ta = document.getElementById('cnSshPub');
+  try { if (ta) { ta.focus(); ta.select(); if (document.execCommand('copy')) { done(); return; } } } catch (e) {}
+  notify({ msg: 'copy failed — select the key and copy manually', level: 'warn', source: 'sync' });
+}
+
+async function sshKeyShow() {
+  sshKeyOut('loading');
+  var j = await syncPost('ssh-pubkey', { sshKey: _v('cn_sshkey') });
+  if (j && j.ok && j.pubkey) sshKeyOut('pubkey', j.pubkey);
+  else sshKeyOut('nokey');
+}
+async function sshKeyGenerate() {
+  if (!sshKeyCanKeygen()) { notify({ msg: 'ssh-keygen not available — install openssh or use HTTPS', level: 'warn', source: 'sync' }); return; }
+  var gb = document.getElementById('cnSshGen');
+  if (gb) { gb.disabled = true; gb.textContent = 'generating…'; }
+  var j = await syncPost('ssh-keygen', {});
+  if (j && j.ok && j.pubkey) { notify({ msg: 'SSH key generated', level: 'ok', source: 'sync' }); sshKeyOut('pubkey', j.pubkey); }
+  else { notify({ msg: (j && j.output) || 'key generation failed', level: 'error', source: 'sync' }); if (gb) { gb.disabled = false; gb.textContent = 'Generate key'; } }
+}
+
+function wireSshKeyBlock(panel) {
+  var b = (panel || document).querySelector('#cnSshShow');
+  if (b) b.addEventListener('click', sshKeyShow);
+}
+
+function connFormPanelHTML(c) {
+  c = c || {};
+  var isEdit = c.id != null;
+  var m = CONNS.method || c.method || 'https';
+  var methodTabs = '<div class="conn-mtabs">'
+    + '<button type="button" class="conn-mtab' + (m === 'https' ? ' on' : '') + '" data-connm="https">HTTPS + token ' + iBtn('token') + '</button>'
+    + '<button type="button" class="conn-mtab' + (m === 'ssh' ? ' on' : '') + '" data-connm="ssh">SSH key ' + iBtn('ssh') + '</button>'
+    + '<button type="button" class="conn-mtab' + (m === 'manual' ? ' on' : '') + '" data-connm="manual">Manual</button>'
+    + '</div>';
+  var prefHttps = (c.identityPref || 'connection');
+  var idRadios = '<div class="conn-field"><span class="conn-l">Commit identity ' + iBtn('identity') + '</span>'
+    + '<label class="conn-radio"><input type="radio" name="cn_idpref" value="connection"' + (prefHttps !== 'git' ? ' checked' : '') + '> Use this connection’s commit identity</label>'
+    + '<label class="conn-radio"><input type="radio" name="cn_idpref" value="git"' + (prefHttps === 'git' ? ' checked' : '') + '> Leave the repo’s git config alone</label>'
+    + '</div>';
+  return '<div class="conn-form">'
+    + '<div class="card-h">' + (isEdit ? 'Edit connection' : 'New connection') + '</div>'
+    + methodTabs
+    + authF('cn_label', 'Label', 'e.g. GitHub (octocat)', c.label || '')
+    + authF('cn_host', 'Host', 'github.com', c.host || 'github.com')
+    + authF('cn_user', 'Username', 'e.g. octocat', c.username || '')
+    + (m === 'ssh' ? sshKeyBlockHTML() : authPw('cn_token', 'Access token', isEdit ? 'leave blank to keep the stored token' : 'github_pat_… / ghp_…'))
+    + (m === 'ssh' ? authF('cn_sshkey', 'SSH private key file (per account)', '~/.ssh/id_ed25519_work', c.sshKey || '') : '')
+    + authF('cn_name', 'Commit name (optional)', 'e.g. Octo Cat', c.name || '')
+    + authF('cn_email', 'Commit email (optional)', 'octo@example.com', c.email || '')
+    + idRadios
+    + '<input type="hidden" id="cn_method" value="' + escAttr(m) + '">'
+    + '<input type="hidden" id="cn_id" value="' + (isEdit ? c.id : '') + '">'
+    + '<div class="conn-actions"><button class="clink primary" id="cnSaveBtn" data-write>Save connection</button>'
+    +   '<button class="clink" id="cnCancelBtn">cancel</button></div>'
+    + '</div>';
+}
+
+function renderConns() {
+  var body = document.getElementById('connsBody');
+  if (!body) return;
+  var idEl = document.getElementById('connIdentity');
+  if (idEl) { idEl.innerHTML = connIdentityHTML(); wireConnIdentity(); wireInfoButtons(idEl); }
+  var list = CONNS.list || [];
+  var cards = list.length
+    ? list.map(connRowHTML).join('')
+    : '<div class="gmuted">No connections yet. <b>Add</b> one above, then “use on active repo” to link it.</div>';
+  body.innerHTML = '<div class="conn-section"><div class="card-h">Connections <span class="gmuted">' + list.length + '</span></div>' + cards + '</div>';
+  wireConnsTab(body);
+}
+
+function wireConnsTab(body) {
+  body.querySelectorAll('[data-connmask]').forEach(function (b) {
+    b.addEventListener('click', function () { var id = parseInt(b.getAttribute('data-connmask'), 10); CONNS.show[id] = !CONNS.show[id]; renderConns(); });
+  });
+  body.querySelectorAll('[data-connedit]').forEach(function (b) {
+    b.addEventListener('click', function () { openConnEdit(parseInt(b.getAttribute('data-connedit'), 10)); });
+  });
+  body.querySelectorAll('[data-conndel]').forEach(function (b) {
+    b.addEventListener('click', function () { deleteConn(parseInt(b.getAttribute('data-conndel'), 10)); });
+  });
+  body.querySelectorAll('[data-connuse]').forEach(function (b) {
+    b.addEventListener('click', function () { openConnTarget(parseInt(b.getAttribute('data-connuse'), 10), null); });
+  });
+  body.querySelectorAll('[data-conndetach]').forEach(function (b) {
+    b.addEventListener('click', detachConnTarget);
+  });
+}
+
+function openConnEdit(id) {
+  CONNS.edit = (CONNS.list || []).filter(function (c) { return c.id === id; })[0] || null;
+  CONNS.method = (CONNS.edit && CONNS.edit.method) || 'https';
+  toggleConnAddPanel(true);
+}
+
+function toggleConnAddPanel(open) {
+  var panel = document.getElementById('connAddPanel');
+  if (!panel) return;
+  CONNS.addOpen = (open != null) ? open : panel.hidden;
+  panel.hidden = !CONNS.addOpen;
+  if (!CONNS.addOpen) { panel.innerHTML = ''; CONNS.edit = null; return; }
+  panel.innerHTML = connFormPanelHTML(CONNS.edit);
+  wireConnFormPanel(panel);
+  wireInfoButtons(panel);
+}
+
+function wireConnFormPanel(panel) {
+  panel.querySelectorAll('[data-connm]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      // Preserve typed values across a method switch by stashing them onto CONNS.edit.
+      CONNS.edit = collectConnForm(true);
+      CONNS.method = b.getAttribute('data-connm');
+      toggleConnAddPanel(true);
+    });
+  });
+  var save = document.getElementById('cnSaveBtn');
+  if (save) save.addEventListener('click', saveConn);
+  var cancel = document.getElementById('cnCancelBtn');
+  if (cancel) cancel.addEventListener('click', function () { toggleConnAddPanel(false); });
+  wireSshKeyBlock(panel);
+}
+
+function collectConnForm(keepId) {
+  var idv = _v('cn_id');
+  var pref = (document.querySelector('input[name="cn_idpref"]:checked') || {}).value || 'connection';
+  var o = {
+    label: _v('cn_label'), host: _v('cn_host'), username: _v('cn_user'),
+    token: _v('cn_token'), sshKey: _v('cn_sshkey'), name: _v('cn_name'), email: _v('cn_email'),
+    method: _v('cn_method') || CONNS.method || 'https', identityPref: pref
+  };
+  if (keepId && idv) o.id = parseInt(idv, 10);
+  if (keepId && !idv && CONNS.edit && CONNS.edit.id != null) o.id = CONNS.edit.id;
+  return o;
+}
+
+async function saveConn() {
+  var idv = _v('cn_id');
+  var body = collectConnForm(false);
+  if (idv) body.id = parseInt(idv, 10);
+  if (!body.label) { notify({ msg: 'label required', level: 'error', source: 'sync' }); return; }
+  var j = await syncPost('connection-save', body);
+  if (j && j.ok) {
+    notify({ msg: 'connection saved', level: 'ok', source: 'sync' });
+    CONNS.list = j.connections || [];
+    SYNC.auths = CONNS.list;
+    toggleConnAddPanel(false);
+    loadConns();
+    if (location.hash === '#sync') loadSync();
+  } else {
+    notify({ msg: (j && j.error) || 'save failed', level: 'error', source: 'sync' });
+  }
+}
+
+function deleteConn(id) {
+  var c = (CONNS.list || []).filter(function (x) { return x.id === id; })[0] || {};
+  lkConfirm({
+    danger: true, heading: 'Delete connection ' + (c.label || '') + '?',
+    detail: 'Removes this saved connection from the device. Repos using it keep their git remote but lose the link back to the connection.',
+    confirmLabel: 'Delete',
+    onConfirm: async function () {
+      var j = await syncPost('connection-delete', { id: id });
+      if (j && j.ok) {
+        notify({ msg: 'connection deleted', level: 'ok', source: 'sync' });
+        CONNS.list = j.connections || [];
+        SYNC.auths = CONNS.list;
+        loadConns();
+        if (location.hash === '#sync') loadSync();
+      }
+    },
+  });
+}
+
+(function connsBarWire() {
+  var rb = document.getElementById('connRefresh');
+  if (rb) rb.addEventListener('click', loadConns);
+  var ab = document.getElementById('connAddBtn');
+  if (ab) ab.addEventListener('click', function () { CONNS.edit = null; CONNS.method = 'https'; toggleConnAddPanel(); });
+})();
 
 // ===== Sync tool =====
+function githubSetupHTML(s, connections) {
+  var t = s && s.target;
+  var options = (connections || []).filter(function (c) {
+    return c.host.toLowerCase() === 'github.com' && (c.method === 'https' || c.method === 'ssh');
+  }).map(function (c) {
+    return '<option value="' + c.id + '"' + (t && t.connectionId === c.id ? ' selected' : '') + '>'
+      + esc(c.label + (c.username ? ' · ' + c.username : '') + ' · ' + c.method.toUpperCase()) + '</option>';
+  }).join('');
+  return '<details class="sync-group" id="githubSetup" data-repo="' + escAttr((s && s.repoPath) || '') + '">'
+    + '<summary class="synch">GitHub setup</summary><div class="conn-form">'
+    + '<label class="conn-field"><span class="conn-l">Task</span><select class="hinput" id="ghTask">'
+    + (s && s.repo ? '<option value="github-setup">Connect this local repo</option>' : '')
+    + '<option value="github-clone">Clone into a new folder</option>'
+    + '<option value="github-create">Create an empty repository on GitHub</option></select></label>'
+    + '<label class="conn-field"><span class="conn-l">GitHub connection</span><select class="hinput" id="ghConnection">'
+    + '<option value="">Public access</option>' + options + '</select></label>'
+    + '<p class="gmuted">Add or edit accounts in <a href="#connections" class="xlink">Connections</a>. Select the account you want to use for this repository.</p>'
+    + '<div id="ghExisting">' + authF('ghUrl', 'GitHub repository URL', 'https://github.com/owner/repo',
+      t && t.host === 'github.com' ? 'https://github.com/' + t.owner + '/' + t.repo : '')
+    + authF('ghBranch', 'Remote branch', 'Auto-detect (main, master or custom branch)', t && t.branch)
+    + authF('ghRemote', 'Remote name', 'origin', (t && t.remoteName) || 'origin')
+    + '<label class="conn-field" id="ghNewBranchField"><span><input type="checkbox" id="ghNewBranch"> Allow publishing a new remote branch</span></label></div>'
+    + '<div id="ghCloneFields">' + authF('ghFolder', 'New local folder', 'e.g. Layaider-work')
+    + '<p class="gmuted">Relative folders go inside the configured Git workspace.</p></div>'
+    + '<div id="ghCreateFields" hidden>' + authF('ghOwner', 'GitHub owner', 'Account or organisation')
+    + authF('ghRepo', 'New repository name', 'e.g. Layaider')
+    + '<label class="conn-field"><span class="conn-l">Visibility</span><select class="hinput" id="ghVisibility">'
+    + '<option value="private">Private</option><option value="public">Public</option></select></label></div>'
+    + '<div class="conn-actions"><button class="clink primary" id="ghSubmit" data-write>Continue</button>'
+    + '<button class="clink" id="ghGuide">ZIP and multi-device guide</button></div>'
+    + '<div class="conn-result" id="ghResult" role="status"></div></div></details>';
+}
+
+function wireGithubSetup() {
+  var panel = document.getElementById('githubSetup');
+  if (!panel) return;
+  var task = document.getElementById('ghTask');
+  var submit = document.getElementById('ghSubmit');
+  var result = document.getElementById('ghResult');
+  function show(text, ok) {
+    result.textContent = text;
+    result.className = 'conn-result ' + (ok ? 'ok' : 'bad');
+  }
+  function fields() {
+    document.getElementById('ghExisting').hidden = task.value === 'github-create';
+    document.getElementById('ghCloneFields').hidden = task.value !== 'github-clone';
+    document.getElementById('ghNewBranchField').hidden = task.value !== 'github-setup';
+    document.getElementById('ghCreateFields').hidden = task.value !== 'github-create';
+    submit.textContent = { 'github-create': 'Review creation', 'github-clone': 'Clone repository',
+      'github-setup': 'Validate and connect' }[task.value];
+  }
+  task.addEventListener('change', function () {
+    if (task.value === 'github-clone') document.getElementById('ghBranch').value = '';
+    fields();
+  });
+  fields();
+  document.getElementById('ghGuide').onclick = function () { openDocs('docs/GIT_SYNC.md'); };
+  submit.onclick = async function () {
+    var action = task.value;
+    var body = { connectionId: _v('ghConnection') ? Number(_v('ghConnection')) : null };
+    if (action === 'github-create') {
+      Object.assign(body, { owner: _v('ghOwner'), repo: _v('ghRepo'), private: _v('ghVisibility') === 'private' });
+    } else {
+      if (!_v('ghUrl')) { show('Enter a GitHub repository URL.', false); return; }
+      Object.assign(body, { url: _v('ghUrl'), branch: _v('ghBranch'), remoteName: _v('ghRemote'),
+        path: _v('ghFolder'), expectedRepo: panel.dataset.repo,
+        publishBranch: action === 'github-setup' && document.getElementById('ghNewBranch').checked });
+    }
+    submit.disabled = true;
+    show('Checking GitHub…', true);
+    try {
+      var j = await syncPost(action, body);
+      if (!j || !j.ok) { show((j && j.output) || 'GitHub setup failed.', false); return; }
+      if (j.confirmation) {
+        var c = j.confirmation;
+        lkConfirm({ heading: 'Create ' + c.repository + ' on GitHub?', confirmLabel: 'Create repository',
+          detail: 'Signed in as ' + c.login + '. This will create an empty ' + (c.private ? 'private' : 'public') + ' repository.',
+          onConfirm: async function () {
+            submit.disabled = true;
+            try {
+              var created = await syncPost(action, Object.assign({}, body, { confirmation: c }));
+              show((created && created.output) || 'Could not confirm creation. Check GitHub before retrying.', !!(created && created.ok));
+              if (created && created.ok) document.getElementById('ghUrl').value = 'https://github.com/' + created.repository;
+            } finally { submit.disabled = false; }
+          }
+        });
+        show(j.output, true);
+        return;
+      }
+      syncToast(j.output + (j.warning ? ' ' + j.warning : ''), !j.warning);
+      if (j.active) {
+        await loadRepos();
+        if (location.hash === '#repos') loadReposTab();
+      }
+      if (location.hash === '#sync') loadSync();
+      else show(j.output, true);
+    } finally { submit.disabled = false; }
+  };
+}
+
 function syncToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', source: 'sync' }); }
 
 async function syncPost(action, body) {
@@ -1105,8 +2524,14 @@ function maskUrl(u) {
   });
 }
 
-var SYNC = { method: 'https', last: null, showUrl: false, dry: false,
-             auths: [], authEdit: null, authShow: {}, prefill: null, modalStep: 1 };
+// Persistent, in-card result line for Pull/Push (raw git output is the useful
+// thing on failure; a transient toast loses it). Held in SYNC so it survives the
+// re-render that loadSync triggers; cleared when a fresh action starts.
+function syncResultHTML(m) {
+  if (!m) return '';
+  return '<div class="sync-result ' + (m.ok ? 'ok' : 'bad') + '">'
+    + (m.ok ? '✓ ' : '✗ ') + esc(m.text) + '</div>';
+}
 
 function maskToken(t) { if (!t) return ''; return t.length <= 8 ? '\u2022\u2022\u2022\u2022' : (t.slice(0, 4) + '\u2026' + t.slice(-4)); }
 function authF(id, label, ph, val) {
@@ -1117,182 +2542,25 @@ function authPw(id, label, ph) {
   return '<label class="conn-field"><span class="conn-l">' + esc(label) + '</span>'
     + '<input id="' + id + '" type="password" class="hinput" placeholder="' + escAttr(ph) + '" autocapitalize="off" autocorrect="off" spellcheck="false" data-write></label>';
 }
-function syncAuthsHTML() {
-  var list = (SYNC.auths || []).map(function (a) {
-    var tok = a.token ? (SYNC.authShow[a.id] ? esc(a.token) : esc(maskToken(a.token))) : '—';
-    var scopes = (a.scopes || []).length ? esc((a.scopes || []).join(', ')) : 'any repo';
-    return '<div class="auth-row">'
-      + '<div class="auth-main"><span class="auth-label">' + esc(a.label) + '</span> '
-      + '<span class="gmuted">' + esc(a.method || 'https') + ' · ' + esc(a.host || '') + (a.username ? (' · ' + esc(a.username)) : '') + '</span></div>'
-      + '<div class="auth-tok"><span class="mono">' + tok + '</span>' + (a.token ? ' <button class="xlink" data-authmask="' + a.id + '">' + (SYNC.authShow[a.id] ? 'hide' : 'show') + '</button>' : '') + '</div>'
-      + '<div class="gmuted auth-scopes">repos: ' + scopes + '</div>'
-      + '<div class="auth-acts"><button class="clink" data-authuse="' + a.id + '">use for this repo</button>'
-      + '<button class="clink" data-authedit="' + a.id + '">edit</button>'
-      + '<button class="clink danger" data-authdel="' + a.id + '">delete</button></div>'
-      + '</div>';
-  }).join('') || '<div class="gmuted">No saved logins yet.</div>';
-  var form = '';
-  if (SYNC.authEdit !== null) {
-    var a = SYNC.authEdit === 'new' ? {} : ((SYNC.auths || []).filter(function (x) { return x.id === SYNC.authEdit; })[0] || {});
-    form = '<div class="auth-form">'
-      + authF('al_label', 'Label', 'e.g. GitHub (octocat)', a.label || '')
-      + authF('al_host', 'Host', 'github.com', a.host || 'github.com')
-      + authF('al_user', 'Username', 'e.g. octocat', a.username || '')
-      + authPw('al_token', 'Token', a.id != null ? 'leave blank to keep the stored token' : 'github_pat_\u2026 / ghp_\u2026')
-      + authF('al_name', 'Commit name (optional)', 'e.g. Octo Cat', a.name || '')
-      + authF('al_email', 'Commit email (optional)', 'octo@example.com', a.email || '')
-      + authF('al_scopes', 'Repos this login is for (optional, comma-separated)', 'owner/repo, owner/other', (a.scopes || []).join(', '))
-      + '<div class="conn-actions"><button class="clink primary" id="authSaveBtn" data-write>save login</button><button class="clink" id="authCancelBtn">cancel</button></div>'
-      + '</div>';
-  }
-  return '<details class="auth-card"><summary>Saved logins (' + (SYNC.auths || []).length + ')</summary>'
-    + '<div class="auth-body">'
-    + '<p class="gmuted">Store credentials once and reuse them across repos — useful when you work with several gits or accounts. Tokens are kept on this device (0600) and masked here. Scope a login to the repos it\u2019s for.</p>'
-    + list
-    + (SYNC.authEdit === null ? '<button class="clink" id="authAddBtn">+ add login</button>' : form)
-    + '</div></details>';
-}
-
-function connTab(id, label) {
-  var on = SYNC.method === id;
-  return '<button class="conn-tab' + (on ? ' on' : '') + '" data-method="' + id + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' + label + '</button>';
-}
-function connField(id, label, ph, val, req) {
-  return '<label class="conn-field"><span class="conn-l">' + esc(label)
-    + (req ? ' <i class="req">required</i>' : ' <i class="opt">optional</i>') + '</span>'
-    + '<input id="cf_' + id + '" class="hinput" placeholder="' + escAttr(ph) + '" value="' + escAttr(val || '')
-    + '" autocapitalize="off" autocorrect="off" spellcheck="false" data-write></label>';
-}
-function connFieldI(id, label, ph, val, req, info) {
-  var lab = esc(label) + (info ? ' ' + iBtn(info) : '') + (req ? ' <i class="req">required</i>' : ' <i class="opt">optional</i>');
-  return '<label class="conn-field"><span class="conn-l">' + lab + '</span>'
-    + '<input id="cf_' + id + '" class="hinput" placeholder="' + escAttr(ph) + '" value="' + escAttr(val || '')
-    + '" autocapitalize="off" autocorrect="off" spellcheck="false" data-write></label>';
-}
-function connPw(id, label, ph, req, val) {
-  return '<label class="conn-field"><span class="conn-l">' + esc(label) + (req ? ' <i class="req">required</i>' : '') + '</span>'
-    + '<input id="cf_' + id + '" type="password" class="hinput" placeholder="' + escAttr(ph) + '" value="' + escAttr(val || '') + '"'
-    + ' autocapitalize="off" autocorrect="off" spellcheck="false" data-write></label>';
-}
-function connPwI(id, label, ph, req, val, info) {
-  var lab = esc(label) + (info ? ' ' + iBtn(info) : '') + (req ? ' <i class="req">required</i>' : '');
-  return '<label class="conn-field"><span class="conn-l">' + lab + '</span>'
-    + '<input id="cf_' + id + '" type="password" class="hinput" placeholder="' + escAttr(ph) + '" value="' + escAttr(val || '') + '"'
-    + ' autocapitalize="off" autocorrect="off" spellcheck="false" data-write></label>';
-}
-function connActions() {
-  return '<div class="conn-actions"><button class="clink" id="connTestBtn">test connection</button>'
-    + '<button class="clink primary" id="connSaveBtn" data-write>save &amp; connect</button></div>';
-}
-function syncFormHttps() {
-  var p = SYNC.prefill || {};
-  var host = p.host || 'github.com';
-  var owner = p.owner || '';
-  var repo = p.repo || '';
-  var user = p.user || (SYNC.last && SYNC.last.ghuser) || '';
-  var token = p.token || '';
-  var savedHint = p.label ? '<p class="conn-lead">Prefilled from saved login <strong>' + esc(p.label) + '</strong>. Add the owner and repository.</p>' : '';
-  return '<div class="conn-form">'
-    + savedHint
-    + '<p class="conn-lead">Enter the parts — Layaider builds the URL, so you don\u2019t need to remember the '
-    + '<span class="mono">/OWNER/REPO.git</span> format. Use a '
-    + '<a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">fine-grained token</a> '
-    + '(repository \u2192 Contents: read &amp; write) or a '
-    + '<a href="https://github.com/settings/tokens" target="_blank" rel="noopener">classic token</a> (scope <span class="mono">repo</span>) as the password.</p>'
-    + connFieldI('host', 'Host', 'github.com', host, false, 'host')
-    + connFieldI('owner', 'Owner / user', 'e.g. octocat', owner, true, 'owner')
-    + connFieldI('repo', 'Repository', 'e.g. layaider', repo, true, 'repo')
-    + connFieldI('user', 'Your GitHub username', 'e.g. octocat', user, true, null)
-    + connPwI('token', 'Access token (used as the password)', 'github_pat_\u2026 or ghp_\u2026', true, token, 'token')
-    + connFieldI('rname', 'Remote name', 'origin (or set your own)', 'origin', false, 'rname')
-    + '<label class="conn-save"><input type="checkbox" id="cf_savelogin"> save this login for reuse'
-    + ' <input id="cf_savelabel" class="hinput hinput-inline" placeholder="label, e.g. GitHub (octocat)" value="' + escAttr(p.label || '') + '" autocapitalize="off" autocorrect="off" spellcheck="false"></label>'
-    + '<div class="conn-preview" id="connPreview"></div>' + connActions() + '</div>';
-}
-function syncFormSsh(s) {
-  var tools = (s && s.tools) || {};
-  var gen = tools.sshKeygen !== false
-    ? '<div class="conn-actions"><button class="clink" id="sshGenBtn">show / generate key</button></div><div class="conn-pubkey" id="sshPubkey"></div>'
-    : '<p class="gmuted">ssh-keygen isn\u2019t on this device \u2014 install openssh, or use the HTTPS method.</p>';
-  var p = SYNC.prefill || {};
-  return '<div class="conn-form">'
-    + '<p class="conn-lead">1 \u2014 generate a key here \u00b7 2 \u2014 add the public key to '
-    + '<a href="https://github.com/settings/keys" target="_blank" rel="noopener">GitHub \u2192 SSH keys</a> \u00b7 3 \u2014 test. No token needed.</p>'
-    + gen
-    + connFieldI('host', 'Host', 'github.com', p.host || 'github.com', false, 'host')
-    + connFieldI('owner', 'Owner / user', 'e.g. octocat', p.owner || '', true, 'owner')
-    + connFieldI('repo', 'Repository', 'e.g. layaider', p.repo || '', true, 'repo')
-    + connFieldI('rname', 'Remote name', 'origin (or set your own)', 'origin', false, 'rname')
-    + '<div class="conn-preview" id="connPreview"></div>' + connActions() + '</div>';
-}
-function syncFormManual() {
-  var p = SYNC.prefill || {};
-  return '<div class="conn-form">'
-    + '<p class="conn-lead">Paste a complete remote URL (any host or protocol). HTTPS embeds credentials; SSH uses your key.</p>'
-    + connField('url', 'Remote URL', 'https://USER:TOKEN@github.com/OWNER/REPO.git', p.url || '', true)
-    + connFieldI('rname', 'Remote name', 'origin (or set your own)', 'origin', false, 'rname')
-    + connActions() + '</div>';
-}
-function syncConnectHTML(s) {
-  var m = SYNC.method, tools = (s && s.tools) || {};
-  var tabs = '<div class="conn-tabs" role="tablist" aria-label="Connection method">' + connTab('https', 'HTTPS + token') + connTab('ssh', 'SSH key') + connTab('manual', 'Manual URL') + '</div>';
-  var gh = tools.gh ? '<div class="gmuted conn-ghhint">GitHub CLI detected \u2014 you can also run <span class="mono">gh auth login</span> in a terminal for a browser login.</div>' : '';
-  var form = m === 'ssh' ? syncFormSsh(s) : m === 'manual' ? syncFormManual() : syncFormHttps();
-  return '<div class="card-h">Connect a remote</div>' + tabs + gh + form + '<div class="conn-result" id="connResult"></div>';
-}
-function connVal(id) { var e = document.getElementById('cf_' + id); return e ? e.value.trim() : ''; }
-function buildRemoteUrl() {
-  var m = SYNC.method;
-  if (m === 'manual') return connVal('url');
-  var host = connVal('host') || 'github.com', owner = connVal('owner'), repo = connVal('repo').replace(/\.git$/, '');
-  if (!owner || !repo) return '';
-  if (m === 'ssh') return 'git@' + host + ':' + owner + '/' + repo + '.git';
-  var user = connVal('user'), token = connVal('token');
-  var auth = user ? (encodeURIComponent(user) + (token ? ':' + encodeURIComponent(token) : '') + '@') : '';
-  return 'https://' + auth + host + '/' + owner + '/' + repo + '.git';
-}
-function updateConnPreview() {
-  var el = document.getElementById('connPreview'); if (!el) return;
-  var u = buildRemoteUrl();
-  el.innerHTML = u ? '<span class="conn-plabel">resulting URL</span> <span class="mono">' + esc(maskUrl(u)) + '</span>'
-    : '<span class="gmuted">fill owner + repository to preview the URL</span>';
-}
-function connResult(msg, ok) {
-  var el = document.getElementById('connResult'); if (!el) return;
-  el.className = 'conn-result ' + (ok ? 'ok' : 'bad');
-  el.innerHTML = (ok ? '\u2713 ' : '\u2717 ') + esc(msg);
-}
-function connResultByKind(j) {
-  if (!j) { connResult('no response', false); return; }
-  if (j.ok) { connResult('connected' + (j.heads != null ? ' \u2014 ' + j.heads + ' branch(es) visible' : ''), true); return; }
-  var m = {
-    auth: 'authentication failed \u2014 check your username and token (and that the token grants repo access)',
-    notfound: 'repository not found or no access \u2014 check owner/repo and the token\u2019s repository permission',
-    sshkey: 'SSH key not accepted \u2014 add the public key above at GitHub \u2192 SSH keys',
-    hostkey: 'host key issue \u2014 test again to accept the host key',
-    network: 'could not reach the host \u2014 check connectivity and the host name'
-  };
-  connResult(m[j.kind] || j.message || 'failed', false);
-}
-
 var SYNC_NEXT = [];
 function recCls(id) { return SYNC_NEXT.indexOf(id) >= 0 ? ' rec' : ''; }
 
 function syncStateInfo(s) {
+  if (s.conflict) return { label: 'conflict — needs resolving', cls: 'bad',
+    text: 'A pull or rebase stopped on conflicts, so the repo is mid-operation.',
+    steps: ['Resolve the conflicted files (Git tab) and finish the merge/rebase — or press Abort under Pull to return to before the pull.'] };
   if (!s.remote) return { label: 'not connected', cls: 'muted',
-    text: 'No remote is set. Use the wizard below to link this repo to a GitHub (or other) repository.',
-    steps: ['Set up a connection below.'] };
+    text: 'Choose the GitHub repository and account for this local folder.',
+    steps: ['Choose Connect this local repo under GitHub setup.'] };
   if (!s.hasCommits) return { label: 'empty repo', cls: 'muted',
     text: 'This repo has no commits yet, but a remote is connected.',
     steps: ['Pull the remote in to fill this repo (Publish, below) — or make your first commit, then push.'] };
-  if (!s.upstream) return { label: 'connected · not linked', cls: 'warn',
-    text: 'A remote is set, but this branch isn\u2019t tracking a remote branch yet — so there\u2019s nothing to compare (no ahead/behind).',
-    steps: ['Press Fetch, then Set upstream to ' + esc(s.remote) + '/' + esc(s.branch) + '.',
-            'If the remote has no \u201c' + esc(s.branch) + '\u201d branch yet, Push to publish it (that also links it).'] };
+  if (!s.tracking) return { label: 'connected · waiting for a remote branch', cls: 'warn',
+    text: 'Fetch to refresh the comparison. If the remote is empty, preview a push to publish the branch.',
+    steps: [] };
   if (s.unrelated) return { label: 'unrelated histories', cls: 'bad',
     text: 'Your local history and the remote share no common starting point — usually a fresh local repo meeting a non-empty remote. Pull/merge refuses this by default.',
-    steps: ['To take the remote\u2019s content: back up local work, then reset this branch to the remote.',
-            'To keep local and overwrite the remote: push with force — destructive to the remote, only if you\u2019re sure.'] };
+    steps: ['Clone the GitHub repository into another folder. Copy your intended ZIP changes into that clone, review them in Git Changes, then commit and push.'] };
   if (s.ahead && s.behind) return { label: s.ahead + ' ahead · ' + s.behind + ' behind (diverged)', cls: 'bad',
     text: 'You and the remote each have commits the other doesn\u2019t.',
     steps: ['Pull with rebase to replay your commits on top of the remote, then Push.',
@@ -1304,11 +2572,12 @@ function syncStateInfo(s) {
     text: 'You have local commits not yet on the remote.', steps: ['Push to upload them.'] };
   return { label: 'up to date', cls: 'ok', text: 'Your branch and the remote match.', steps: [] };
 }
+var NEXT_LABEL = { fetch: 'Fetch', pull: 'Preview pull', push: 'Preview push' };
 function syncNext(s) {
   if (!s.remote) return ['connect'];
-  if (!s.upstream) return s.lastFetch ? ['setupstream', 'push'] : ['fetch', 'setupstream'];
+  if (!s.tracking && s.hasCommits) return [];
   if (s.unrelated) return [];
-  if (s.ahead && s.behind) return ['pull', 'push'];
+  if (s.ahead && s.behind) return [];
   if (s.behind) return ['pull'];
   if (s.ahead) return ['push'];
   return [];
@@ -1316,76 +2585,111 @@ function syncNext(s) {
 
 function renderSyncStatus(s, br, inc, out) {
   var el = document.getElementById('syncStatus');
-  if (!s || !s.repo) { el.innerHTML = '<div class="gmuted">No repo selected — pick one in the Git tool.</div>'; return; }
+  if (!s || !s.repo) {
+    el.innerHTML = githubSetupHTML(s, SYNC.auths)
+      + '<p class="gmuted">Choose or initialise a local folder in <a href="#repos">Repositories</a> to connect an existing project.</p>';
+    return;
+  }
+  // Cache the loaded lists so an in-place re-render (show/hide URL, auth edits)
+  // that passes only `s` doesn't blank out the branch dropdown and commit lists.
+  if (br !== undefined) SYNC.lastBr = br; else br = SYNC.lastBr;
+  if (inc !== undefined) SYNC.lastInc = inc; else inc = SYNC.lastInc;
+  if (out !== undefined) SYNC.lastOut = out; else out = SYNC.lastOut;
   SYNC.last = s;
   SYNC_NEXT = syncNext(s);
   var info = syncStateInfo(s);
-  var stepsHtml = info.steps.length
-    ? '<ul class="state-steps">' + info.steps.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' : '';
+  // The recommended next step(s) render as real buttons that perform the action.
+  // When there's no button path (destructive/manual states), fall back to prose.
+  var nextBtns = SYNC_NEXT.map(function (id) {
+    return NEXT_LABEL[id] ? '<button class="state-btn' + (id === SYNC_NEXT[0] ? ' rec' : '') + '" data-next="' + id + '">' + NEXT_LABEL[id] + '</button>' : '';
+  }).join('');
+  var guidance = nextBtns
+    ? '<div class="state-next"><span class="state-nextl">Do next</span>' + nextBtns + '</div>'
+    : (info.steps.length ? '<ul class="state-steps">' + info.steps.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' : '');
   var stateBlock = '<div class="syncstate ' + info.cls + '">' + esc(info.label) + '</div>'
-    + '<p class="state-text">' + info.text + '</p>' + stepsHtml;
+    + '<p class="state-text">' + info.text + '</p>' + guidance;
 
-  var rows = '<dl class="kv">' + kvRow('branch', s.branch);
-  rows += '</dl>';
-  // remote URL row carries a mask/unmask toggle (verify what's stored across gits).
-  var remoteRow = '';
-  if (s.remote) {
-    var shown = SYNC.showUrl ? esc(s.url || '') : esc(maskUrl(s.url) || '—');
-    remoteRow = '<dl class="kv"><dt>remote (' + esc(s.remote) + ')</dt><dd class="urlcell">'
-      + '<span class="mono">' + shown + '</span> '
-      + (s.url ? '<button class="clink xlink" id="urlMaskBtn">' + (SYNC.showUrl ? 'hide' : 'show') + '</button>' : '')
-      + '</dd>'
-      + kvRow('upstream', s.upstream || '— none —')
-      + kvRow('fetched', ageStr(s.lastFetch))
-      + '</dl>';
-  }
-  var idRow = '<dl class="kv">' + kvRow('identity', (s.name || s.email) ? (s.name + ' <' + s.email + '>') : '— not set —') + '</dl>';
-
-  // Action bar: real buttons, each with a one-line description; the recommended
-  // next step(s) are highlighted. Dry-run toggle gates pull/push.
-  var actions = '';
-  if (s.remote) {
-    actions = '<div class="sync-actions">'
-      + '<label class="dryrow"><input type="checkbox" id="dryRun"' + (SYNC.dry ? ' checked' : '') + '> dry run (preview pull/push — change nothing)</label>'
-      + '<div class="sbtn-row">'
-      + '<button class="sbtn' + recCls('fetch') + '" id="fetchBtn">Fetch<small>download remote commits; updates counts; no file changes</small></button>'
-      + '<button class="sbtn" id="testWriteBtn">Check push access<small>dry-run push to the remote; transfers nothing</small></button>'
-      + '<button class="sbtn danger" id="remoteRemoveBtn" data-write>Remove remote<small>disconnect this repo from "' + esc(s.remote) + '"</small></button>'
-      + '</div></div>';
-  }
-
-  var fields = '<div class="sync-fields">'
-    + '<div class="sync-field"><label class="sync-flabel">upstream (tracking) ' + iBtn('upstream') + '</label>'
-    +   '<div class="remote-edit">'
-    +     '<input id="upstreamInput" class="hinput" placeholder="' + escAttr(s.remote || 'origin') + '/' + escAttr(s.branch || 'main') + '" value="' + escAttr(s.upstream || '') + '" data-write autocapitalize="off" autocorrect="off" spellcheck="false">'
-    +     '<button class="clink' + recCls('setupstream') + '" id="upstreamBtn" data-write>set</button>'
-    +     '<div class="remote-help gmuted">The remote branch this branch pushes to / pulls from. Format <span class="mono">REMOTE/BRANCH</span>; empty + set clears it. A first push can set it for you.</div>'
-    +   '</div></div>'
-    + '<div class="sync-field"><label class="sync-flabel">git identity ' + iBtn('identity') + '</label>'
-    +   '<div class="remote-edit">'
-    +     '<input id="gitName" class="hinput" placeholder="Your Name" value="' + escAttr(s.name || '') + '" data-write autocapitalize="off" autocorrect="off" spellcheck="false">'
-    +     '<input id="gitEmail" class="hinput" placeholder="you@example.com" value="' + escAttr(s.email || '') + '" data-write autocapitalize="off" autocorrect="off" spellcheck="false">'
-    +     '<button class="clink" id="identityBtn" data-write>save</button>'
-    +     '<div class="remote-help gmuted">Author recorded on commits; a missing identity can get pushes rejected or mis-attributed.</div>'
-    +   '</div></div>'
-    + '</div>';
-
-  var hasRemote = !!s.remote;
-  var connectBtn = '<button class="sbtn' + recCls('connect') + '" id="connSetupBtn" data-write>'
-    + (hasRemote ? 'Edit connection' : 'Set up connection')
-    + '<small>' + (hasRemote ? 'change the remote, credentials, or method' : 'link this repo to a remote (GitHub or any git host)') + '</small></button>';
-
-  el.innerHTML = '<div class="card-h">Remote &amp; sync</div>'
-    + stateBlock
-    + rows + remoteRow + idRow
-    + actions
-    + '<div class="conn-launch">' + connectBtn + '</div>'
-    + syncAuthsHTML()
+  // Each section is its own top-level panel now (Connection / Branch / Pull /
+  // Push) so each gets its own sticky/collapsible header.
+  el.innerHTML = syncPinHTML(s)
+    + '<div class="sync-status-block">' + stateBlock + '</div>'
+    + githubSetupHTML(s, SYNC.auths)
+    + connectionCardHTML(s)
     + branchBarHTML(s, br)
     + pullHTML(s, inc)
-    + pushHTML(s, out)
-    + fields;
+    + pushHTML(s, out);
   el.querySelectorAll('.crow').forEach(wireCommit);
+  setStickyOffsets();
+}
+
+// Compact connection/target line that stays pinned under the repo selector.
+function syncPinHTML(s) {
+  if (!s.connected) {
+    return '<div class="sync-pin muted"><span class="pin-k">connection</span><span class="pin-v">not connected</span></div>';
+  }
+  var t = s.target || {};
+  return '<div class="sync-pin"><span class="pin-k">connection</span>'
+    + '<span class="pin-v">' + esc(s.connectionLabel || (t.owner + '/' + t.repo)) + '</span>'
+    + '<span class="pin-sub mono">' + esc((t.owner || '?') + '/' + (t.repo || '?') + ' · ' + (t.branch || s.branch || '')) + '</span></div>';
+}
+
+// Keep the Sync pin glued just below the (also sticky) repo selector by measuring
+// the repobar's rendered height — robust to font/safe-area differences.
+function setStickyOffsets() {
+  var w = document.querySelector('.repobar-wrap');
+  var de = document.documentElement;
+  if (!w || !de || !de.style || !de.style.setProperty) return;
+  // Scroll-independent: fixed header height (54, matches body padding-top) + the
+  // repobar's own height, so the pin offset doesn't shift as the bar sticks.
+  de.style.setProperty('--pin-top', (54 + w.offsetHeight) + 'px');
+}
+
+// Sync is pure sync-control now. The Connection group is a READ-ONLY summary of
+// which repo + target + connection the sync will use, with links to the
+// Repositories / Connections tabs to change them. The remote-talk actions
+// (Fetch / Check access) stay here since they're sync-control, not management.
+function connectionCardHTML(s) {
+  return '<div class="sync-group"><div class="synch">Connection <span class="syncn"><a href="#connections" class="xlink">manage connections</a></span></div>'
+    + (s.connected ? targetSummaryHTML(s) : chooserHTML(s))
+    + '</div>';
+}
+
+function targetSummaryHTML(s) {
+  var t = s.target || {};
+  var shown = SYNC.showUrl ? esc(s.url || '') : esc(maskUrl(s.url) || '—');
+  var rows = '<dl class="kv">'
+    + kvRow('connection', s.connectionLabel || '— unlinked remote —')
+    + '<dt>repository</dt><dd class="mono">' + esc((t.owner || '?') + '/' + (t.repo || '?')) + '</dd>'
+    + kvRow('branch', (t.branch || s.branch || '—') + ' · ' + (t.remoteName || s.remote || 'origin'))
+    + '<dt>remote url</dt><dd class="urlcell"><span class="mono">' + shown + '</span> '
+    +   (s.url ? '<button class="clink xlink" id="urlMaskBtn">' + (SYNC.showUrl ? 'hide' : 'show') + '</button>' : '') + '</dd>'
+    + kvRow('identity', (s.name || s.email) ? (s.name + ' <' + s.email + '>') : '— not set —')
+    + kvRow('fetched', ageStr(s.lastFetch))
+    + '</dl>';
+  var actions = '<div class="conn-acts">'
+    + '<div class="conn-actgrp">'
+    +   '<div class="conn-acth">Sync with remote</div>'
+    +   '<div class="conn-actx gmuted">Talk to the remote — no file changes.</div>'
+    +   '<div class="conn-btnrow">'
+    +     '<button class="conn-btn' + recCls('fetch') + '" id="fetchBtn">Fetch</button>'
+    +     '<button class="conn-btn" id="testWriteBtn">Check access</button>'
+    +   '</div>'
+    + '</div>'
+    + '<div class="conn-actgrp">'
+    +   '<div class="conn-acth">Change target / connection</div>'
+    +   '<div class="conn-actx gmuted">Manage which remote this repo uses.</div>'
+    +   '<div class="conn-btnrow">'
+    +     '<a class="conn-btn xlink" href="#connections">Connections →</a>'
+    +     '<a class="conn-btn xlink" href="#repos">Repositories →</a>'
+    +   '</div>'
+    + '</div>'
+    + '</div>';
+  return rows + actions;
+}
+
+function chooserHTML(s) {
+  return '<p class="sync-sub gmuted">This repo isn’t linked to a remote yet.</p>'
+    + '<p class="sync-sub gmuted">Create or pick a login on the <a href="#connections" class="xlink">Connections</a> tab, then apply it to a repo from there. To switch which repo is active, use the <a href="#repos" class="xlink">Repositories</a> tab.</p>';
 }
 
 // The Sync page is one panel: these return HTML strings that renderSyncStatus
@@ -1395,8 +2699,13 @@ function branchBarHTML(s, br) {
   if (!s || !s.repo) return '';
   br = br || { local: [], remote: [] };
   var opts = '';
-  (br.local || []).forEach(function (b) { opts += '<option value="' + esc(b) + '"' + (b === br.current ? ' selected' : '') + '>' + esc(b) + '</option>'; });
-  (br.remote || []).forEach(function (b) { var sh = b.replace(/^origin\//, ''); if ((br.local || []).indexOf(sh) < 0) opts += '<option value="' + esc(b) + '">' + esc(b) + ' (remote)</option>'; });
+  (br.local || []).forEach(function (b) { opts += '<option value="' + escAttr(b) + '"' + (b === br.current ? ' selected' : '') + '>' + esc(b) + '</option>'; });
+  (br.remote || []).forEach(function (branch) {
+    var prefix = (s.remote || 'origin') + '/';
+    if (branch.startsWith(prefix) && (br.local || []).indexOf(branch.slice(prefix.length)) < 0) {
+      opts += '<option data-remote-ref="1" value="' + escAttr(branch) + '">' + esc(branch) + ' (remote)</option>';
+    }
+  });
   return '<div class="sync-group syncbranch">'
     + '<span class="sbcur">branch</span>'
     + '<select id="branchSel" data-write>' + opts + '</select>'
@@ -1406,18 +2715,27 @@ function branchBarHTML(s, br) {
 }
 
 function pullHTML(s, incoming) {
-  if (!s || !s.repo || !s.upstream) return '';
+  if (!s || !s.repo || (!s.conflict && (!s.remote || !s.hasCommits))) return '';
+  // Mid-conflict: the only useful Pull action is to resolve or abort. Driven by
+  // the backend's conflict flag, so it survives a reload \u2014 not a one-shot DOM poke.
+  if (s.conflict) {
+    return '<div class="sync-group"><div class="synch">Pull <span class="syncn syncbad">conflict</span></div>'
+      + '<p class="sync-sub gmuted">A pull or rebase stopped on conflicts. Resolve the files on the <strong>Git</strong> tab and finish the merge/rebase, or abort to return to before the pull.</p>'
+      + '<button class="sbtn danger" id="abortBtn" data-write>Abort the pull<small>runs merge/rebase --abort; returns to the state before the pull</small></button>'
+      + '</div>';
+  }
   incoming = incoming || [];
   var n = s.behind || 0;
   var list = incoming.length ? '<div class="cgroup">' + incoming.map(commitRowHTML).join('') + '</div>' : '<div class="gmuted">nothing incoming</div>';
-  return '<div class="sync-group"><div class="synch">Pull <span class="syncn">' + n + ' to pull</span></div>'
+  return '<div class="sync-group"><div class="synch">Pull <span class="syncn">' + n + ' incoming at last fetch</span>' + '</div>'
     + '<p class="sync-sub gmuted">Brings the remote\u2019s commits into your branch (changes files). Fast-forward is safe; rebase replays your commits on top.</p>'
     + list
     + '<div class="syncctrl">'
-    + '<button class="sbtn' + recCls('pull') + '" id="pullBtn" data-write' + (n ? '' : ' disabled') + '>Pull (ff-only)<small>integrate remote commits</small></button>'
+    + '<button class="sbtn' + recCls('pull') + '" id="pullBtn" data-write' + '>Preview pull<small>fetch and validate incoming commits</small></button>'
     + '<label class="rebasechk"><input type="checkbox" id="rebaseChk" data-write> rebase</label>'
-    + '<button class="sbtn danger" id="abortBtn" data-write hidden>Abort</button>'
-    + '</div></div>';
+    + '</div>'
+    + syncResultHTML(SYNC.pullMsg)
+    + '</div>';
 }
 
 function pushHTML(s, outgoing) {
@@ -1431,239 +2749,118 @@ function pushHTML(s, outgoing) {
   }
   var n = s.ahead || 0;
   var noUp = !s.upstream;
-  var list = outgoing.length ? '<div class="cgroup">' + outgoing.map(commitRowHTML).join('') + '</div>' : '<div class="gmuted">nothing to push</div>';
-  var canPush = n > 0 || noUp;
-  var btn = '<button class="sbtn' + recCls('push') + '" id="pushBtn" data-write>Push' + (noUp ? ' &amp; set upstream' : '') + ' \u2192<small>upload your local commits to the remote</small></button>';
-  return '<div class="sync-group"><div class="synch">Push <span class="syncn">' + n + ' to push' + (noUp ? ' · sets upstream' : '') + '</span></div>'
-    + '<p class="sync-sub gmuted">Uploads your commits to the remote. With dry run on (above), this only previews.</p>'
+  var list = outgoing.length ? '<div class="cgroup">' + outgoing.map(commitRowHTML).join('') + '</div>' : '';
+  var btn = '<button class="sbtn' + recCls('push') + '" id="pushBtn" data-write>Preview push<small>check the remote and committed changes</small></button>';
+  return '<div class="sync-group"><div class="synch">Push <span class="syncn">' + (s.tracking ? n + ' outgoing at last fetch' : 'preview to compare') + (noUp ? ' · sets upstream' : '') + '</span>' + '</div>'
+    + '<p class="sync-sub gmuted">Review the destination and outgoing commits before sending them.</p>'
     + list
     + '<input id="pushTag" class="hinput" placeholder="tag this push, e.g. v0.086 (optional)" data-write autocapitalize="off" autocorrect="off" spellcheck="false">'
-    + (canPush ? btn : '')
-    + '<button class="sbtn danger" id="forcePushBtn" data-write>Overwrite remote (force push)<small>replace the remote history with this repo — destructive; for publishing over a different or old repo</small></button>'
+    + '<div class="syncctrl">'
+    + btn
+    + '</div>'
+    + syncResultHTML(SYNC.pushMsg)
     + '</div>';
 }
 
 function wireSync(s) {
+  wireGithubSetup();
   var fb = document.getElementById('fetchBtn');
-  if (fb) fb.addEventListener('click', async function () { fb.textContent = 'fetching…'; var j = await syncPost('fetch'); if (j) syncToast(j.ok ? 'fetched' : (j.output || 'fetch failed'), j.ok); loadSync(); });
-  var rrb = document.getElementById('remoteRemoveBtn');
-  if (rrb) rrb.addEventListener('click', function () { var nm = (s && s.remote) || 'origin'; openSheet('remove ' + nm, 'Disconnects this repo from its remote. Re-add one to reconnect.', async function () { closeSheet(); var j = await syncPost('remote-remove', { name: nm }); if (j && j.ok) { syncToast(nm + ' removed', true); loadSync(); } else if (j) syncToast(j.output || 'failed', false); }); });
-  var ub = document.getElementById('upstreamBtn');
-  if (ub) ub.addEventListener('click', async function () { var u = document.getElementById('upstreamInput').value.trim(); var j = await syncPost('set-upstream', { upstream: u }); if (j && j.ok) { syncToast(u ? 'upstream set' : 'upstream cleared', true); loadSync(); } else if (j) syncToast(j.error || j.output || 'failed', false); });
-  var ib = document.getElementById('identityBtn');
-  if (ib) ib.addEventListener('click', async function () { var name = document.getElementById('gitName').value.trim(); var email = document.getElementById('gitEmail').value.trim(); if (!name || !email) { syncToast('name and email required', false); return; } var j = await syncPost('identity', { name: name, email: email }); if (j && j.ok) { syncToast('identity saved', true); loadSync(); } else if (j) syncToast(j.error || j.output || 'failed', false); });
+  if (fb) fb.addEventListener('click', async function () { fb.textContent = 'fetching…'; var j = await syncPost('fetch', { expectedRepo: s.repoPath }); if (j) syncToast(j.ok ? 'fetched' : (j.output || 'fetch failed'), j.ok); loadSync(); });
   var bs = document.getElementById('branchSel');
-  if (bs) bs.addEventListener('change', async function () { var b = this.value; var j = await syncPost('switch', { branch: b }); if (j && j.ok) syncToast('on ' + b, true); else if (j) syncToast(j.output || 'switch failed', false); loadSync(); });
+  if (bs) bs.addEventListener('change', async function () { bs.disabled = true; var b = this.value; var j = await syncPost('switch', { branch: b, remoteRef: !!this.selectedOptions[0].dataset.remoteRef, expectedRepo: s.repoPath }); if (j && j.ok) syncToast('on ' + b, true); else if (j) syncToast(j.output || 'switch failed', false); loadSync(); });
   var nb = document.getElementById('newBranchBtn');
-  if (nb) nb.addEventListener('click', async function () { var name = document.getElementById('newBranch').value.trim(); if (!name) return; var j = await syncPost('create', { name: name }); if (j && j.ok) { syncToast('created ' + name, true); loadSync(); } else if (j) syncToast(j.output || 'create failed', false); });
+  if (nb) nb.addEventListener('click', async function () { var name = document.getElementById('newBranch').value.trim(); if (!name) return; nb.disabled = true; var j = await syncPost('create', { name: name, expectedRepo: s.repoPath }); if (j && j.ok) { syncToast('created ' + name, true); loadSync(); } else { if (j) syncToast(j.output || 'create failed', false); nb.disabled = false; } });
+  if (!s || !s.repo) return;
   var pullBtn = document.getElementById('pullBtn');
-  if (pullBtn) pullBtn.addEventListener('click', function () {
-    var rebase = document.getElementById('rebaseChk').checked;
-    if (rebase) {
-      openSheet('git pull --rebase', 'Replays your local commits on top of the upstream. A conflict pauses it — you can then abort.', async function () { closeSheet(); await doPull('rebase'); });
-    } else { doPull('ff'); }
-  });
+  if (pullBtn) pullBtn.onclick = function () {
+    reviewSync('pull', document.getElementById('rebaseChk').checked ? 'rebase' : 'ff', pullBtn);
+  };
   var abortBtn = document.getElementById('abortBtn');
-  if (abortBtn) abortBtn.addEventListener('click', async function () { var j = await syncPost('abort'); if (j) syncToast('aborted', true); loadSync(); });
+  if (abortBtn) abortBtn.onclick = async function () {
+    var j = await syncPost('abort', { expectedRepo: s.repoPath });
+    if (j) syncToast(j.ok ? 'Aborted' : j.output, j.ok);
+    loadSync();
+  };
   var pushBtn = document.getElementById('pushBtn');
-  if (pushBtn) pushBtn.addEventListener('click', function () { doPush(false); });
-  var fpb = document.getElementById('forcePushBtn');
-  if (fpb) fpb.addEventListener('click', function () {
-    var rem = (s && s.remote) || 'origin';
-    lkConfirm({
-      level: 'type', danger: true, heading: 'Overwrite ' + rem + '?', match: 'overwrite',
-      detail: 'Force-pushes this branch and REPLACES the remote’s history. Anything on the remote that isn’t in this repo is lost. Use this to publish over a different or old repo. Type "overwrite" to confirm.',
-      confirmLabel: 'Force push', onConfirm: function () { doPush(true); },
-    });
-  });
+  if (pushBtn) pushBtn.onclick = function () { reviewSync('push', 'ff', pushBtn); };
   var pop = document.getElementById('populateBtn');
-  if (pop) pop.addEventListener('click', function () {
-    lkConfirm({
-      heading: 'Pull remote into this repo?', confirmLabel: 'Pull in',
-      detail: 'Fetches the remote and checks out its branch here, filling this empty repo with the remote’s content.',
-      onConfirm: doPopulate,
-    });
-  });
+  if (pop) pop.onclick = function () { reviewSync('populate', 'ff', pop); };
   var umb = document.getElementById('urlMaskBtn');
   if (umb) umb.addEventListener('click', function () { SYNC.showUrl = !SYNC.showUrl; renderSyncStatus(SYNC.last); wireSync(SYNC.last); });
-  var dry = document.getElementById('dryRun');
-  if (dry) dry.addEventListener('change', function () { SYNC.dry = this.checked; });
   var tw = document.getElementById('testWriteBtn');
   if (tw) tw.addEventListener('click', async function () {
     tw.disabled = true; var old = tw.textContent; tw.textContent = 'checking…';
-    var j = await syncPost('test-write', {});
+    var j = await syncPost('test-write', { expectedRepo: s.repoPath });
     tw.disabled = false; tw.textContent = old;
     syncToast(j ? (j.ok ? 'push access OK (dry run)' : (j.message || 'no push access')) : 'failed', j && j.ok);
   });
-  wireAuths();
-  wireConnect();
-  var setup = document.getElementById('connSetupBtn');
-  if (setup) setup.addEventListener('click', function () {
-    openConnModal(SYNC.last && SYNC.last.remote ? parseRemoteUrl(SYNC.last.url) : null);
+  document.querySelectorAll('[data-next]').forEach(function (button) {
+    button.onclick = function () {
+      var action = button.dataset.next;
+      if (action === 'fetch' && fb) fb.click();
+      if (action === 'pull' && pullBtn) pullBtn.click();
+      if (action === 'push' && pushBtn) pushBtn.click();
+    };
   });
   wireInfoButtons();
 }
 
 function _v(id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; }
 
-function wireAuths() {
-  function rerender() { renderSyncStatus(SYNC.last); wireSync(SYNC.last); }
-  var add = document.getElementById('authAddBtn');
-  if (add) add.addEventListener('click', function () { SYNC.authEdit = 'new'; rerender(); });
-  var cancel = document.getElementById('authCancelBtn');
-  if (cancel) cancel.addEventListener('click', function () { SYNC.authEdit = null; rerender(); });
-  var save = document.getElementById('authSaveBtn');
-  if (save) save.addEventListener('click', async function () {
-    var body = {
-      id: SYNC.authEdit === 'new' ? undefined : SYNC.authEdit,
-      label: _v('al_label'), host: _v('al_host'), username: _v('al_user'), token: _v('al_token'),
-      name: _v('al_name'), email: _v('al_email'), method: 'https',
-      scopes: _v('al_scopes').split(',').map(function (x) { return x.trim(); }).filter(Boolean)
-    };
-    if (!body.label) { syncToast('label required', false); return; }
-    var j = await syncPost('auth-save', body);
-    if (j && j.ok) { SYNC.auths = j.auths || []; SYNC.authEdit = null; syncToast('login saved', true); rerender(); }
-    else syncToast((j && j.error) || 'failed', false);
-  });
-  document.querySelectorAll('[data-authedit]').forEach(function (b) {
-    b.addEventListener('click', function () { SYNC.authEdit = parseInt(b.getAttribute('data-authedit'), 10); rerender(); });
-  });
-  document.querySelectorAll('[data-authmask]').forEach(function (b) {
-    b.addEventListener('click', function () { var id = parseInt(b.getAttribute('data-authmask'), 10); SYNC.authShow[id] = !SYNC.authShow[id]; rerender(); });
-  });
-  document.querySelectorAll('[data-authdel]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      var id = parseInt(b.getAttribute('data-authdel'), 10);
-      openSheet('delete login', 'Removes this saved login from the device.', async function () {
-        closeSheet(); var j = await syncPost('auth-delete', { id: id });
-        if (j && j.ok) { SYNC.auths = j.auths || []; rerender(); }
-      });
-    });
-  });
-  document.querySelectorAll('[data-authuse]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      var id = parseInt(b.getAttribute('data-authuse'), 10);
-      var a = (SYNC.auths || []).filter(function (x) { return x.id === id; })[0];
-      if (!a) return;
-      openConnModal({ method: 'https', host: a.host, user: a.username, token: a.token, label: a.label });
-    });
-  });
-}
-
-function wireConnect() {
-  var box = document.getElementById('connectBox');
-  if (!box) return;
-  box.querySelectorAll('.conn-tab').forEach(function (t) {
-    t.addEventListener('click', function () {
-      SYNC.method = t.getAttribute('data-method');
-      SYNC.prefill = null;
-      box.innerHTML = syncConnectHTML(SYNC.last);
-      wireConnect();
-    });
-  });
-  ['cf_host', 'cf_owner', 'cf_repo', 'cf_user', 'cf_token', 'cf_url'].forEach(function (id) {
-    var i = document.getElementById(id);
-    if (i) i.addEventListener('input', updateConnPreview);
-  });
-  updateConnPreview();
-  var tb = document.getElementById('connTestBtn');
-  if (tb) tb.addEventListener('click', async function () {
-    var u = buildRemoteUrl();
-    if (!u) { connResult('fill the required fields first', false); return; }
-    tb.disabled = true; var old = tb.textContent; tb.textContent = 'testing…';
-    var j = await syncPost('test', { url: u });
-    tb.disabled = false; tb.textContent = old;
-    connResultByKind(j);
-  });
-  var sb = document.getElementById('connSaveBtn');
-  if (sb) sb.addEventListener('click', async function () {
-    var u = buildRemoteUrl();
-    if (!u) { connResult('fill the required fields first', false); return; }
-    var name = connVal('rname') || 'origin';
-    // optionally remember this login (HTTPS) for reuse, scoped to this repo
-    var saveChk = document.getElementById('cf_savelogin');
-    if (saveChk && saveChk.checked && SYNC.method === 'https') {
-      var owner = connVal('owner'), repo = connVal('repo').replace(/\.git$/, '');
-      await syncPost('auth-save', {
-        label: (_v('cf_savelabel') || (connVal('user') + '@' + (connVal('host') || 'github.com'))),
-        method: 'https', host: connVal('host') || 'github.com', username: connVal('user'),
-        token: connVal('token'), scopes: (owner && repo) ? [owner + '/' + repo] : []
-      });
+async function reviewSync(operation, mode, button) {
+  var s = SYNC.last;
+  var field = operation === 'pull' ? 'pullMsg' : 'pushMsg';
+  var body = { operation: operation, mode: mode, expectedRepo: s.repoPath, tag: _v('pushTag') };
+  button.disabled = true;
+  try {
+    var j = await syncPost('preview', body);
+    if (!j || !j.ok) {
+      SYNC[field] = { ok: false, text: (j && j.output) || 'Could not validate the update.' };
+      if (operation === 'populate') syncToast(SYNC[field].text, false);
+      loadSync();
+      return;
     }
-    sb.disabled = true; var old = sb.textContent; sb.textContent = 'connecting…';
-    var j = await syncPost('connect', { url: u, name: name });
-    sb.disabled = false; sb.textContent = old;
-    if (j && j.ok && (j.stage === 'linked')) { syncToast('connected — tracking ' + j.upstream, true); closeConnModal(); loadSync(); }
-    else if (j && j.ok && j.stage === 'nobranch') { connResult(j.message || 'fetched; push to publish', true); SYNC.prefill = null; loadSync(); }
-    else if (j && j.ok) { syncToast('saved', true); closeConnModal(); loadSync(); }
-    else if (j) connResultByKind(j);
-  });
-  var gb = document.getElementById('sshGenBtn');
-  if (gb) gb.addEventListener('click', async function () {
-    gb.disabled = true; var old = gb.textContent; gb.textContent = 'working…';
-    var j = await syncPost('ssh-keygen', {});
-    gb.disabled = false; gb.textContent = old;
-    var pk = document.getElementById('sshPubkey');
-    if (!pk) return;
-    if (j && j.ok) {
-      pk.innerHTML = '<p class="gmuted">Public key — copy and add at GitHub → SSH keys:</p>'
-        + '<textarea class="conn-pub mono" readonly rows="3">' + esc(j.pubkey) + '</textarea>'
-        + '<div class="conn-actions"><button class="clink" id="sshCopyBtn">copy</button></div>';
-      var cb = document.getElementById('sshCopyBtn');
-      if (cb) cb.addEventListener('click', function () {
-        var ta = pk.querySelector('.conn-pub');
-        try { navigator.clipboard.writeText(j.pubkey); syncToast('copied', true); }
-        catch (e) { if (ta) ta.select(); syncToast('select and copy', true); }
-      });
-    } else {
-      pk.innerHTML = '<span class="syncbad">' + esc((j && j.output) || 'failed') + '</span>';
-    }
-  });
+    var p = j.preview;
+    var title = { pull: 'Apply pull', push: 'Push commits', populate: 'Fill empty repository' }[operation];
+    var destination = ['Local ' + s.repoName + ' (' + p.local + ')', p.url + ' (' + p.remote + '/' + p.branch + ')',
+      p.connection || 'Git credentials or public access'].join(' → ');
+    var detail = destination + '. ' + p.ahead + ' outgoing, ' + p.behind + ' incoming.'
+      + (p.head ? ' Local ' + p.head.slice(0, 12) + '.' : ' Local has no commits.')
+      + (p.tip ? ' Remote ' + p.tip.slice(0, 12) + '.' : ' The remote branch is empty.')
+      + (p.tag ? ' Create tag ' + p.tag + '.' : '')
+      + (p.dirty ? ' Only committed changes will be sent.' : '')
+      + (mode === 'rebase' ? ' Rebase replays local commits when the two branches have diverged.' : '');
+    lkConfirm({ heading: title + '?', detail: detail, confirmLabel: title,
+      onConfirm: async function () {
+        var applied = await syncPost('apply', Object.assign({}, body, { preview: p }));
+        SYNC[field] = { ok: !!(applied && applied.ok), text: (applied && applied.output) || 'Update failed.' };
+        syncToast(SYNC[field].text, SYNC[field].ok);
+        loadSync();
+      }
+    });
+  } finally { button.disabled = false; }
 }
 
-async function doPull(mode) {
-  var body = { mode: mode };
-  if (SYNC.dry) body.dry = true;
-  var j = await syncPost('pull', body);
-  if (!j) return;
-  if (j.dry) { syncToast(j.output || 'dry run done', j.ok); return; }
-  if (j.ok) { syncToast('pulled', true); loadSync(); }
-  else { syncToast(j.output || 'pull failed', false); var a = document.getElementById('abortBtn'); if (a) a.hidden = false; }
+function getJSON(url, fallback) {
+  return fetch(url).then(function (r) { return r.json(); }).catch(function () { return fallback; });
 }
-
-async function doPush(force) {
-  var tag = document.getElementById('pushTag') ? document.getElementById('pushTag').value.trim() : '';
-  var body = {};
-  if (tag) body.tag = tag;
-  if (SYNC.dry) body.dry = true;
-  if (force) body.force = true;
-  var j = await syncPost('push', body);
-  if (!j) return;
-  if (j.dry) { syncToast(j.output || 'dry run done', j.ok); return; }
-  if (j.ok) {
-    var msg = force ? 'force-pushed — remote overwritten' : 'pushed';
-    if (j.tag) msg += j.tagOk ? (' · tagged ' + j.tag) : (' · push ok, tag failed');
-    syncToast(msg, true);
-    loadSync();
-  } else { syncToast(j.output || 'push failed', false); }
-}
-
-async function doPopulate() {
-  var j = await syncPost('populate', {});
-  if (!j) return;
-  if (j.ok) { syncToast('pulled remote in' + (j.branch ? ' (' + j.branch + ')' : ''), true); loadSync(); }
-  else { syncToast(j.message || j.output || 'could not pull remote in', false); }
-}
-
 async function loadSync() {
-  var s = await fetch('/api/sync/status').then(function (r) { return r.json(); }).catch(function () { return null; });
-  var br = await fetch('/api/sync/branches').then(function (r) { return r.json(); }).catch(function () { return { local: [], remote: [] }; });
-  var al = await syncPost('auth-list');
-  SYNC.auths = (al && al.auths) || [];
+  // Independent reads run together (localhost, but still cuts a connected repo
+  // briefly flashing as unconnected on a slow call).
+  var base = await Promise.all([
+    getJSON('/api/sync/status', null),
+    getJSON('/api/sync/branches', { local: [], remote: [] }),
+    syncPost('connection-list')
+  ]);
+  var s = base[0], br = base[1], al = base[2];
+  SYNC.auths = (al && al.connections) || [];
   var inc = { commits: [] }, out = { commits: [] };
-  if (s && s.repo && s.upstream) {
-    inc = await fetch('/api/sync/incoming').then(function (r) { return r.json(); }).catch(function () { return { commits: [] }; });
-    out = await fetch('/api/sync/outgoing').then(function (r) { return r.json(); }).catch(function () { return { commits: [] }; });
+  if (s && s.repo && s.tracking) {
+    var io = await Promise.all([
+      getJSON('/api/sync/incoming', { commits: [] }),
+      getJSON('/api/sync/outgoing', { commits: [] })
+    ]);
+    inc = io[0]; out = io[1];
   }
   renderSyncStatus(s, br || { local: [], remote: [] }, inc.commits || [], out.commits || []);
   wireSync(s);
@@ -1702,9 +2899,14 @@ function mdRender(src) {
   closeList();
   return out.join('\n');
 }
+var _docsRelease = null;
 async function openDocs(path, anchor) {
   var ov = document.getElementById('docsOverlay'); if (!ov) return;
+  var wasHidden = ov.hidden;
   ov.hidden = false;
+  // Trap focus on the initial open; re-entrant openDocs (doc-link navigation)
+  // keeps the existing trap.
+  if (wasHidden && !_docsRelease && typeof trapFocus === 'function') _docsRelease = trapFocus(ov);
   var body = document.getElementById('docsBody'), title = document.getElementById('docsTitle');
   if (!path) {
     var j = await fetch('/api/docs').then(function (r) { return r.json(); }).catch(function () { return { docs: [] }; });
@@ -1727,19 +2929,19 @@ function wireDocLinks(scope) {
     a.addEventListener('click', function (ev) { ev.preventDefault(); var p = a.getAttribute('data-doclink'), anc = ''; if (p.indexOf('#') >= 0) { anc = p.split('#')[1]; p = p.split('#')[0]; } openDocs(p, anc); });
   });
 }
-function closeDocs() { var ov = document.getElementById('docsOverlay'); if (ov) ov.hidden = true; }
+function closeDocs() { var ov = document.getElementById('docsOverlay'); if (ov) ov.hidden = true; if (_docsRelease) { _docsRelease(); _docsRelease = null; } }
 
 // ===== Info popovers (modeless; one pinned + one transient; scroll with page) =====
 var INFO = { pinned: null, transient: null };
 var INFO_TEXT = {
-  token: { title: 'Access token', body: 'Used as your password over HTTPS. A GitHub <strong>fine-grained</strong> token (repository → Contents: read &amp; write) or a <strong>classic</strong> token with the <code>repo</code> scope. Stored on this device only, masked here. <em>Format:</em> <code>github_pat_…</code> or <code>ghp_…</code>.', doc: { path: 'docs/SETUP.md', anchor: 'method-1-https-token-simplest' } },
+  token: { title: 'Access token', body: 'Used as your password over HTTPS. A GitHub <strong>fine-grained</strong> token (repository → Contents: read &amp; write) or a <strong>classic</strong> token with the <code>repo</code> scope. Stored on this device only, masked here. <em>Format:</em> <code>github_pat_…</code> or <code>ghp_…</code>.', doc: { path: 'docs/GIT_SYNC.md', anchor: 'choose-a-github-account' } },
   owner: { title: 'Owner / user', body: 'The account or organization that owns the repo — the part before the slash in <code>owner/repo</code>. For <code>github.com/octocat/layaider</code> the owner is <code>octocat</code>.' },
   repo: { title: 'Repository', body: 'The repository name — the part after the slash. For <code>github.com/octocat/layaider</code> it is <code>layaider</code>. Don\u2019t add <code>.git</code>; Layaider does.' },
   host: { title: 'Host', body: 'The git host. <code>github.com</code> for GitHub; change it for GitHub Enterprise, GitLab, Bitbucket, or a private server.' },
   rname: { title: 'Remote name', body: 'The local name git gives this remote. <code>origin</code> is the conventional default, but you can set your own — handy when a repo has more than one remote.' },
   upstream: { title: 'Upstream (tracking)', body: 'The remote branch your branch compares against for ahead/behind. Format <code>REMOTE/BRANCH</code>, e.g. <code>origin/main</code>. A first push can set it for you.' },
   identity: { title: 'Git identity', body: 'The author name and email recorded on your commits. A missing or wrong identity can get pushes rejected or mis-attributed. Stored in git config on this device.' },
-  ssh: { title: 'SSH key', body: 'A key pair on this device; you add the <strong>public</strong> key to GitHub once, and no token is needed afterwards. The private key never leaves the device.', doc: { path: 'docs/SETUP.md', anchor: 'method-2-ssh-key-no-token-good-for-repeated-use' } },
+  ssh: { title: 'SSH key', body: 'A key pair on this device; you add the <strong>public</strong> key to GitHub once, and no token is needed afterwards. The private key never leaves the device.', doc: { path: 'docs/GIT_SYNC.md', anchor: 'choose-a-github-account' } },
   // --- general registry: keys reused across Status / Git / other tabs ---
   changes: { title: 'Working changes', body: '<code>staged</code> = ready to commit · <code>mod</code> = tracked files changed but not staged · <code>new</code> = untracked files git isn’t following yet. Stage and commit on the <strong>Git</strong> tab.' },
   aborigin: { title: 'vs origin', body: 'How far your branch is from its upstream: <code>↑N</code> commits ahead (yours, not pushed) and <code>↓N</code> behind (theirs, not pulled). Reconcile on the <strong>Sync</strong> tab.' },
@@ -1808,106 +3010,23 @@ function wireInfoButtons(scope) {
 }
 function iBtn(key) { return '<button class="i-btn" data-info="' + key + '" aria-label="info" title="what is this?">\u24D8</button>'; }
 
-// ===== Stepped connection modal =====
-function parseRemoteUrl(u) {
-  if (!u) return null;
-  var m = u.match(/^https?:\/\/(?:([^:@\/]+)(?::([^@\/]+))?@)?([^\/]+)\/(.+?)\/([^\/]+?)(?:\.git)?\/?$/);
-  if (m) return { method: 'https', user: m[1] || '', token: m[2] || '', host: m[3], owner: m[4], repo: m[5] };
-  var s = u.match(/^git@([^:]+):(.+?)\/([^\/]+?)(?:\.git)?\/?$/);
-  if (s) return { method: 'ssh', host: s[1], owner: s[2], repo: s[3] };
-  return null;
-}
-function syncFormFor(method, s) { return method === 'ssh' ? syncFormSsh(s) : method === 'manual' ? syncFormManual() : syncFormHttps(); }
-function step1HTML() {
-  var auths = SYNC.auths || [];
-  var saved = auths.length ? '<div class="wz-saved"><div class="wz-sub">or use a saved login</div>' + auths.map(function (a) {
-    return '<button class="wz-auth" data-wzauth="' + a.id + '"><strong>' + esc(a.label) + '</strong><small>' + esc(a.host || '') + (a.username ? (' · ' + esc(a.username)) : '') + '</small></button>';
-  }).join('') + '</div>' : '';
-  return '<div class="wz-step"><div class="wz-stepn">Step 1 of 2 · choose how to connect</div>'
-    + '<div class="wz-methods">'
-    + '<button class="wz-method" data-wzm="https"><strong>HTTPS + token ' + iBtn('token') + '</strong><small>Simplest. Paste a personal access token. Best if you\u2019re not sure.</small></button>'
-    + '<button class="wz-method" data-wzm="ssh"><strong>SSH key ' + iBtn('ssh') + '</strong><small>No token. Generate a key here, add it to GitHub once.</small></button>'
-    + '<button class="wz-method" data-wzm="manual"><strong>Manual URL</strong><small>Paste a full remote URL for any host.</small></button>'
-    + '</div>'
-    + '<div class="wz-or">or paste a repo URL to autofill the fields</div>'
-    + '<div class="remote-edit"><input id="wzAuto" class="hinput" placeholder="https://github.com/OWNER/REPO or git@github.com:OWNER/REPO.git" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="clink" id="wzAutoBtn">autofill</button></div>'
-    + saved
-    + '</div>';
-}
-function syncConnectFormOnly() { return syncFormFor(SYNC.method, SYNC.last || {}) + '<div class="conn-result" id="connResult"></div>'; }
-function renderConnModal() {
-  closeInfo('transient'); closeInfo('pinned');
-  var body = document.getElementById('connModalBody'); if (!body) return;
-  var title = document.getElementById('connModalTitle');
-  if (SYNC.modalStep === 1) {
-    title.textContent = 'Connect a remote';
-    body.innerHTML = step1HTML();
-    wireStep1();
-  } else {
-    title.textContent = (SYNC.method === 'ssh' ? 'SSH key' : SYNC.method === 'manual' ? 'Manual URL' : 'HTTPS + token') + ' setup';
-    body.innerHTML = '<div class="wz-stepn">Step 2 of 2 · <button class="clink" id="wzBack">← back</button></div>'
-      + '<div id="connectBox" class="conn">' + syncConnectFormOnly() + '</div>';
-    wireConnect();
-    wireInfoButtons(body);
-    var bk = document.getElementById('wzBack'); if (bk) bk.addEventListener('click', function () { SYNC.modalStep = 1; renderConnModal(); });
-  }
-}
-function wireStep1() {
-  var body = document.getElementById('connModalBody');
-  body.querySelectorAll('[data-wzm]').forEach(function (b) {
-    b.addEventListener('click', function () { SYNC.method = b.getAttribute('data-wzm'); SYNC.prefill = null; SYNC.modalStep = 2; renderConnModal(); });
-  });
-  body.querySelectorAll('[data-wzauth]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      var a = (SYNC.auths || []).filter(function (x) { return x.id === parseInt(b.getAttribute('data-wzauth'), 10); })[0];
-      if (!a) return;
-      SYNC.method = 'https'; SYNC.prefill = { host: a.host, user: a.username, token: a.token, label: a.label };
-      SYNC.modalStep = 2; renderConnModal();
-    });
-  });
-  var ab = document.getElementById('wzAutoBtn');
-  if (ab) ab.addEventListener('click', function () {
-    var p = parseRemoteUrl(document.getElementById('wzAuto').value.trim());
-    if (!p) { syncToast('couldn\u2019t parse that URL', false); return; }
-    SYNC.method = p.method; SYNC.prefill = p; SYNC.modalStep = 2; renderConnModal();
-  });
-  wireInfoButtons(body);
-}
-var _connModalOpener = null;
-function openConnModal(prefill) {
-  SYNC.prefill = prefill || null;
-  if (prefill && prefill.method) SYNC.method = prefill.method;
-  SYNC.modalStep = prefill ? 2 : 1;
-  var m = document.getElementById('connModal'); if (!m) return;
-  var titleEl = document.getElementById('connModalTitle');
-  if (titleEl) titleEl.textContent = prefill ? 'Edit connection' : 'Connect a remote';
-  _connModalOpener = document.activeElement;
-  m.hidden = false; renderConnModal();
-  // Move focus into the modal so keyboard users land inside it, not behind it.
-  setTimeout(function () { var f = m.querySelector('input,select,button:not(.cmodal-x)'); if (f) { try { f.focus(); } catch (_) {} } }, 30);
-}
-function closeConnModal() {
-  closeInfo('transient'); closeInfo('pinned');
-  var m = document.getElementById('connModal'); if (m) m.hidden = true; SYNC.prefill = null;
-  if (_connModalOpener && _connModalOpener.focus) { try { _connModalOpener.focus(); } catch (_) {} }
-  _connModalOpener = null;
-}
-
 (function () {
-  var x = document.getElementById('connModalX'); if (x) x.addEventListener('click', closeConnModal);
   var dx = document.getElementById('docsX'); if (dx) dx.addEventListener('click', closeDocs);
   var di = document.getElementById('docsIndexBtn'); if (di) di.addEventListener('click', function () { openDocs(null); });
 })();
 
-function syncEnter() { loadSync(); }
+function syncEnter() { SYNC.pullMsg = null; SYNC.pushMsg = null; loadSync(); }
 
 // ===== Files tool =====
 var FB = {
-  path: '', show: false, sort: 'name', sortDir: 1, view: 'list', mode: 'name', filter: '',
+  path: '', show: false, sort: 'name', sortDir: 1, view: 'tree', mode: 'name', filter: '',
   entries: [], loaded: false, timer: null,
   flt: { status: 'all', ignored: 'all', stub: false },
   tree: {}, // dirpath -> { loaded, open, entries }
+  allExpanded: false,
 };
+// Remember the chosen tree/list view across navigation and sessions.
+try { var _fv = localStorage.getItem('layaider_fileview'); if (_fv === 'list' || _fv === 'tree') FB.view = _fv; } catch (e) { }
 
 // True when any meta filter (beyond name) narrows the listing — drives the badge.
 function fltActiveCount() {
@@ -1997,7 +3116,12 @@ function fileRetry() {
 async function loadFiles() {
   clearTimeout(FB.timer);
   renderCrumb();
-  if (FB.view === 'tree') { FB.tree = {}; await loadTreeLevel(''); return; }
+  if (FB.view === 'tree') {
+    FB.tree = {}; FB.allExpanded = false;
+    await loadTreeLevel(FB.path);   // tree is rooted at the current folder, like the list
+    updateTreeBtn();
+    return;
+  }
   var el = document.getElementById('fileList');
   var r = await fetchLevel(FB.path);
   if (r.error) {
@@ -2038,6 +3162,57 @@ function toggleTreeDir(path) {
   else loadTreeLevel(path);
 }
 
+// Open every folder in the tree, lazy-loading levels as we go.
+async function expandAllTree() {
+  var btn = document.getElementById('treeExpandBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'expanding…'; }
+  async function load(path) {
+    var node = FB.tree[path];
+    if (!node || !node.loaded) {
+      var r = await fetchLevel(path);
+      if (r.error) return;
+      node = FB.tree[path] = { loaded: true, open: true, entries: r.entries };
+    }
+    node.open = true;
+    var dirs = node.entries.filter(function (e) { return e.dir; });
+    for (var i = 0; i < dirs.length; i++) await load(dirs[i].path);
+  }
+  await load('');
+  FB.allExpanded = true;
+  if (btn) btn.disabled = false;
+  renderTree();
+}
+
+// Collapse everything back to the top level (root stays open).
+function collapseAllTree() {
+  Object.keys(FB.tree).forEach(function (p) { if (p !== '') FB.tree[p].open = false; });
+  if (FB.tree['']) FB.tree[''].open = true;
+  FB.allExpanded = false;
+  renderTree();
+}
+
+// Open the tree down to `path` (used when switching to tree from a subfolder).
+async function expandToPath(path) {
+  var parts = path.split('/'), cur = '';
+  for (var i = 0; i < parts.length; i++) {
+    cur = cur ? (cur + '/' + parts[i]) : parts[i];
+    var node = FB.tree[cur];
+    if (!node || !node.loaded) {
+      var r = await fetchLevel(cur);
+      if (r.error) break;
+      FB.tree[cur] = { loaded: true, open: true, entries: r.entries };
+    } else { node.open = true; }
+  }
+  renderTree();
+}
+
+function updateTreeBtn() {
+  var btn = document.getElementById('treeExpandBtn');
+  if (!btn) return;
+  btn.hidden = !(FB.view === 'tree' && FB.mode === 'name');
+  btn.textContent = FB.allExpanded ? 'collapse all' : 'expand all';
+}
+
 function fileBadges(e) {
   var b = '';
   if (e.status) b += '<span class="fbadge ' + statusCls(e.status) + '">' + statusShort(e.status) + '</span>';
@@ -2056,23 +3231,80 @@ function renderTree() {
     var node = FB.tree[path];
     if (!node || !node.loaded) return;
     sortEntries(applyMetaFilter(node.entries, true)).forEach(function (e) {
-      var pad = ' style="padding-left:' + (12 + depth * 17) + 'px"';
+      // Cap the indent step so deep nesting doesn't march off a phone screen;
+      // chevrons + (later) sticky parents carry the depth instead.
+      var pad = ' style="padding-left:' + (10 + Math.min(depth, 6) * 14) + 'px"';
       if (e.dir) {
         var child = FB.tree[e.path];
         var open = !!(child && child.open && child.loaded);
-        rows.push('<button class="frow dir ftnode" data-tdir="' + encodeURIComponent(e.path) + '"' + pad + '><span class="fic tchev' + (open ? ' open' : '') + '">▸</span><span class="fname">' + esc(e.name) + '</span>' + (e.ignored ? '<span class="fbadge ign">ign</span>' : '') + '</button>');
+        rows.push('<button class="frow dir ftnode" data-tdir="' + encodeURIComponent(e.path) + '"' + pad + ' title="tap name to open, chevron to expand"><span class="fic tchev' + (open ? ' open' : '') + '" aria-label="expand">▸</span><span class="fname">' + esc(e.name) + '</span>' + (e.ignored ? '<span class="fbadge ign">ign</span>' : '') + '</button>');
         if (open) walk(e.path, depth + 1);
       } else {
         rows.push('<button class="frow file ftnode" data-file="' + encodeURIComponent(e.path) + '"' + pad + '><span class="fic">·</span><span class="fname">' + esc(e.name) + '</span>' + fileBadges(e) + '<span class="fsize">' + sizeStr(e.size) + '</span></button>');
       }
     });
   }
-  walk('', 0);
+  walk(FB.path || '', 0);
   if (!rows.length) { el.innerHTML = '<div class="gmuted">' + emptyMsg() + '</div>'; return; }
   el.innerHTML = rows.join('');
-  el.querySelectorAll('.frow.dir').forEach(function (b) { b.addEventListener('click', function () { toggleTreeDir(decodeURIComponent(b.dataset.tdir)); }); });
+  el.querySelectorAll('.frow.dir').forEach(function (b) {
+    b.addEventListener('click', function (e) {
+      var path = decodeURIComponent(b.dataset.tdir);
+      // chevron → expand/collapse in place; folder name → open it (drill in), keeping
+      // the current view (the tree re-roots at it; the list shows it).
+      if (e.target.closest('.tchev')) { toggleTreeDir(path); }
+      else { FB.path = path; loadFiles(); }
+    });
+  });
   el.querySelectorAll('.frow.file').forEach(function (b) { b.addEventListener('click', function () { openWorkingFile(decodeURIComponent(b.dataset.file)); }); });
+  updateTreeBtn();
+  updateTreeSticky();
 }
+
+// Sticky stacked parent-folder headers: as you scroll a deep tree, the folders you
+// are inside pin and stack at the top (capped at SETTINGS.treeStickCap; beyond it
+// the shallowest scroll off and return when you scroll back up). The flat row list
+// makes this JS-driven: derive the topmost-visible row's ancestor folders.
+function updateTreeSticky() {
+  var host = document.getElementById('treeSticky');
+  if (!host) return;
+  if (FB.view !== 'tree' || FB.mode !== 'name') { host.hidden = true; host.innerHTML = ''; return; }
+  var pinTop = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--pin-top'), 10) || 112;
+  // Stable line at the pin position — feeding the stack height back in made the set
+  // jump as the stack grew/shrank, which read as "too much snap".
+  var rows = document.querySelectorAll('#fileList .frow');
+  var topRow = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].getBoundingClientRect().top < pinTop + 1) topRow = rows[i]; else break;
+  }
+  if (!topRow) { host.hidden = true; host.innerHTML = ''; return; }
+  var path = topRow.dataset.tdir ? decodeURIComponent(topRow.dataset.tdir)
+    : (topRow.dataset.file ? decodeURIComponent(topRow.dataset.file) : '');
+  var parts = path.split('/'); parts.pop();          // drop the leaf — keep ancestor folders
+  var anc = [], cur = '';
+  parts.forEach(function (seg) { cur = cur ? cur + '/' + seg : seg; anc.push({ name: seg, path: cur }); });
+  var root = FB.path || '';
+  if (root) anc = anc.filter(function (a) { return a.path.indexOf(root + '/') === 0; });  // only folders inside the current root
+  var rootDepth = root ? root.split('/').length : 0;
+  var cap = SETTINGS.treeStickCap || 8;
+  var shown = anc.length > cap ? anc.slice(anc.length - cap) : anc;   // keep the deepest `cap`
+  if (!shown.length) { host.hidden = true; host.innerHTML = ''; return; }
+  host.hidden = false;
+  host.innerHTML = shown.map(function (a) {
+    var depth = Math.max(0, a.path.split('/').length - 1 - rootDepth);
+    return '<button class="tsrow" data-tspath="' + encodeURIComponent(a.path) + '" style="padding-left:' + (10 + Math.min(depth, 6) * 14) + 'px"><span class="fic">▸</span><span class="fname">' + esc(a.name) + '</span></button>';
+  }).join('');
+}
+// Tapping a pinned ancestor scrolls back up to that folder in the tree.
+document.addEventListener('click', function (e) {
+  var b = e.target.closest ? e.target.closest('.tsrow') : null;
+  if (!b) return;
+  var row = document.querySelector('#fileList .frow.dir[data-tdir="' + b.dataset.tspath + '"]');
+  if (row) {
+    var pinTop = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--pin-top'), 10) || 112;
+    window.scrollTo({ top: window.scrollY + row.getBoundingClientRect().top - pinTop, behavior: 'smooth' });
+  }
+});
 
 async function doGrep(qstr) {
   var el = document.getElementById('fileList');
@@ -2102,7 +3334,7 @@ function filesSearch() {
 
 function renderCrumb() {
   var el = document.getElementById('fileCrumb');
-  if (FB.mode === 'content' || FB.view === 'tree') { el.innerHTML = ''; return; }
+  if (FB.mode === 'content') { el.innerHTML = ''; return; }
   var parts = FB.path ? FB.path.split('/') : [];
   var html = '<button class="crumbseg" data-cp="">repo</button>';
   var acc = '';
@@ -2162,7 +3394,7 @@ function metaEditHTML(file, meta) {
   return '<div class="metasec open"><button class="metahead"><span class="vgchev">▸</span>file details</button><div class="metabody">'
     + ro.join('')
     + '<div class="mrow edit"><span class="mk">gitignore</span>' + ig + '</div>'
-    + '<div class="mrow edit"><span class="mk">rename</span><span class="mv mvedit"><input id="fvRename" class="hinput" value="' + esc(file) + '" data-write autocapitalize="off" autocorrect="off" spellcheck="false"><button class="clink" id="fvRenameBtn" data-write>apply</button></span></div>'
+    + '<div class="mrow edit"><span class="mk">rename</span><span class="mv mvedit"><input id="fvRename" class="hinput" value="' + escAttr(file) + '" data-write autocapitalize="off" autocorrect="off" spellcheck="false"><button class="clink" id="fvRenameBtn" data-write>apply</button></span></div>'
     + '<div class="mrow edit"><span class="mk">exec</span><span class="mv"><label class="execlbl"><input type="checkbox" id="fvExec" ' + (meta.exec ? 'checked' : '') + ' data-write> executable</label></span></div>'
     + '<div class="mrow edit"><span class="mk">git</span><span class="mv" id="fvActions"></span></div>'
     + '</div></div>';
@@ -2275,6 +3507,7 @@ function updateFltUI() {
   var btn = document.getElementById('fileFilterBtn');
   if (btn) { var n = fltActiveCount(); btn.textContent = n ? 'filter · ' + n : 'filter'; btn.classList.toggle('on', !!n); }
   document.querySelectorAll('#fileView .segbtn').forEach(function (b) { b.classList.toggle('current', b.dataset.view === FB.view); });
+  updateTreeBtn();
 }
 
 function filesEnter() {
@@ -2294,16 +3527,21 @@ function filesEnter() {
     FB.mode = this.value;
     ff.placeholder = FB.mode === 'content' ? 'search file contents…' : 'filter by name…';
     renderCrumb();
+    updateTreeBtn();
     if (FB.mode === 'content') doGrep(FB.filter); else loadFiles();
   });
   document.querySelectorAll('#fileView .segbtn').forEach(function (b) {
     b.addEventListener('click', function () {
       if (FB.view === b.dataset.view) return;
       FB.view = b.dataset.view;
+      try { localStorage.setItem('layaider_fileview', FB.view); } catch (e) { }
       updateFltUI();
+      updateTreeBtn();
       if (FB.mode === 'name') loadFiles();
     });
   });
+  var teb = document.getElementById('treeExpandBtn');
+  if (teb) teb.addEventListener('click', function () { if (FB.allExpanded) collapseAllTree(); else expandAllTree(); });
   var fbtn = document.getElementById('fileFilterBtn');
   fbtn.addEventListener('click', function () {
     var p = document.getElementById('fileFilterPanel');
@@ -2358,11 +3596,33 @@ function serversStop() { clearTimeout(SRV.timer); SRV.timer = null; }
 function serversEnter() { serversLoad(); }
 function srvById(id) { return (SRV.data && SRV.data.servers || []).filter(function (s) { return s.id === id; })[0]; }
 
+// True while the user is mid-task in an open panel — the 2.5s auto-refresh must
+// not rebuild serversBody under them (that wiped open edit/add/logs forms).
+function serversBusy() {
+  if (SRV.addOpen) return true;
+  var body = document.getElementById('serversBody');
+  if (body && body.querySelector('.srv-panel:not([hidden])')) return true;
+  var sp = document.getElementById('srvSettingsPanel');
+  if (sp && !sp.hidden) return true;
+  return false;
+}
+// Structural signature (excludes volatile uptime/pid) so the 2.5s refresh only
+// rebuilds the DOM when something meaningful changed — no constant UI churn.
+function srvSig(d) {
+  if (!d) return '';
+  return JSON.stringify((d.servers || []).map(function (s) {
+    var st = s.status || {};
+    return [s.id, s.name, s.state, s.port, s.host, s.type, s.color, s.pillLabel, s.autostart, !!st.up, st.health];
+  }).concat([(d.settings || {}).hideIgnoredCount]));
+}
 async function serversLoad() {
   clearTimeout(SRV.timer);
   var d = await fetch('/api/servers').then(function (r) { return r.json(); }).catch(function () { return null; });
   if (d && !d.error) SRV.data = d;
-  renderServers();
+  if (!serversBusy()) {
+    var sig = srvSig(SRV.data);
+    if (sig !== SRV.sig) { SRV.sig = sig; renderServers(); }   // skip unchanged refreshes
+  }
   if (location.hash === '#servers') SRV.timer = setTimeout(serversLoad, 2500);
 }
 
@@ -2539,21 +3799,36 @@ function srvFormHTML(s) {
     + '<label class="srvf"><span>health check</span><select class="hinput sf-htype">' + srvHealthOpts(h.type) + '</select></label>'
     + srvFld('hpath', 'health path (http)', h.path || '/')
     + srvFld('notes', 'notes', s.notes)
+    + '<div class="srvf"><span>header pill <i class="opt">shown on every page</i></span><div class="swatches sf-swatches">'
+    +   '<button type="button" class="swatch none' + (s.color ? '' : ' sel') + '" data-color="" title="off (no pill)">∅</button>'
+    +   ['blue', 'cyan', 'teal', 'amber', 'orange', 'pink'].map(function (c) {
+          return '<button type="button" class="swatch' + (s.color === c ? ' sel' : '') + '" data-color="' + c + '" title="' + c + '"></button>';
+        }).join('')
+    + '</div></div>'
+    + srvFld('pill', 'pill label (optional)', s.pillLabel)
     + '<div class="srvf-act"><button class="clink sf-save" data-write>save</button><button class="clink sf-cancel">cancel</button></div></div>';
 }
 
 function srvCollect(panel) {
   function v(c) { var e = panel.querySelector('.sf-' + c); return e ? e.value.trim() : ''; }
   var argsStr = v('args');
+  var sw = panel.querySelector('.sf-swatches .swatch.sel');
   return {
     name: v('name'), type: panel.querySelector('.sf-type').value, host: v('host'),
     port: parseInt(v('port'), 10) || 0, directory: v('directory'), command: v('command'),
     args: argsStr ? argsStr.split(/\s+/) : [], autostart: panel.querySelector('.sf-auto').checked,
     health: { type: panel.querySelector('.sf-htype').value, path: v('hpath') || '/' }, notes: v('notes'),
+    color: sw ? sw.dataset.color : '', pillLabel: v('pill'),
   };
 }
 
 function wireSrvForm(panel, id) {
+  panel.querySelectorAll('.sf-swatches .swatch').forEach(function (sw) {
+    sw.addEventListener('click', function () {
+      panel.querySelectorAll('.sf-swatches .swatch').forEach(function (x) { x.classList.remove('sel'); });
+      sw.classList.add('sel');
+    });
+  });
   var portInput = panel.querySelector('.sf-port'), msg = panel.querySelector('.sf-portmsg');
   panel.querySelector('.sf-suggest').addEventListener('click', async function () {
     var r = await serversPost('port-suggest', {});
@@ -2574,6 +3849,7 @@ function wireSrvForm(panel, id) {
     if (r && r.ok) {
       srvToast(id ? 'saved' : 'added', true);
       if (!id) { document.getElementById('srvAddPanel').hidden = true; SRV.addOpen = false; }
+      else { panel.hidden = true; }  // close the edit panel so the refresh can re-render
       serversLoad();
     }
   });
@@ -2610,22 +3886,336 @@ function wireSrvForm(panel, id) {
   });
 })();
 
+// ===== Bashrc tool =====
+// Native replacement for the rcman console tool: edits ~/.bashrc through rcman's
+// backup structure (~/.rcman_backups, 5-slot rolling auto-queue + manual
+// snapshots) and syntax-checks every write/restore with `bash -n`.
+var BRC = { snap: null, liveText: '', dirty: false };
+
+function brcToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', source: 'bashrc' }); }
+function brcPost(action, body, opts) { return lkApi('bashrc/' + action, body, Object.assign({ source: 'bashrc' }, opts || {})); }
+
+function bashrcEnter() { loadBashrc(); }
+
+async function loadBashrc() {
+  var snap = await fetch('/api/bashrc').then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (!snap || snap.error) {
+    BRC.snap = null;
+    document.getElementById('brcBackups').innerHTML = '<div class="gmuted">could not load ~/.bashrc — is the dashboard reachable?</div>';
+    document.getElementById('brcStat').textContent = 'unavailable';
+    return;
+  }
+  BRC.snap = snap;
+  var r = await brcPost('read', { which: 'live' }, { quiet: true });
+  BRC.liveText = (r && r.text) || '';
+  var ta = document.getElementById('brcText');
+  ta.value = BRC.liveText;
+  ta.placeholder = snap.liveExists ? '' : '~/.bashrc does not exist yet — saving creates it';
+  BRC.dirty = false;
+  renderBashrc();
+}
+
+// True when the editor no longer matches the live file we loaded.
+function brcUpdateDirty() {
+  var ta = document.getElementById('brcText');
+  BRC.dirty = ta && ta.value !== BRC.liveText;
+  var save = document.getElementById('brcSave');
+  if (save) save.disabled = !BRC.dirty;
+}
+
+function brcBackupRowHTML(b) {
+  var del = (b.kind === 'manual')
+    ? '<button class="clink danger brc-act" data-act="delete">delete</button>' : '';
+  return '<div class="brc-bk" data-id="' + escAttr(b.id) + '" data-kind="' + escAttr(b.kind) + '">'
+    + '<div class="brc-bk-head">'
+    + '<span class="brc-bk-kind ' + (b.kind === 'manual' ? 'manual' : 'auto') + '">' + esc(b.kind) + '</span>'
+    + '<span class="brc-bk-label">' + esc(b.label) + '</span>'
+    + '<span class="gmuted brc-bk-meta">' + (b.lines || 0) + ' lines · ' + ageStr(b.mtime) + '</span>'
+    + '</div>'
+    + '<div class="brc-ctrls">'
+    + '<button class="clink brc-act" data-act="view">view</button>'
+    + '<button class="clink brc-act" data-act="diff">diff vs live</button>'
+    + '<button class="clink brc-act" data-act="restore" data-write>restore</button>'
+    + del
+    + '</div><div class="brc-bk-panel" hidden></div></div>';
+}
+
+function renderBashrc() {
+  var snap = BRC.snap;
+  if (!snap) return;
+  var statEl = document.getElementById('brcStat');
+  if (snap.liveExists) statEl.textContent = '~/.bashrc · ' + (snap.liveLines || 0) + ' lines · ' + fmtBytes(snap.liveBytes || 0);
+  else statEl.textContent = '~/.bashrc does not exist yet';
+  var bashEl = document.getElementById('brcBash');
+  if (snap.haveBash) { bashEl.textContent = 'bash present'; bashEl.className = 'brc-bash ok'; bashEl.title = 'saves are syntax-checked with bash -n'; }
+  else { bashEl.textContent = 'bash absent — syntax check skipped'; bashEl.className = 'brc-bash warn'; bashEl.title = 'bash not found, so bash -n validation is skipped'; }
+
+  var backups = snap.backups || [];
+  document.getElementById('brcBackN').textContent = backups.length;
+  var body = document.getElementById('brcBackups');
+  body.innerHTML = backups.length ? backups.map(brcBackupRowHTML).join('') : '<div class="gmuted">no backups yet</div>';
+  brcUpdateDirty();
+}
+
+// Render a bash -n validation result into a target message element.
+function brcShowVal(el, result) {
+  if (!result) { el.textContent = ''; el.className = 'brc-valmsg'; return; }
+  if (!result.checked) { el.textContent = 'syntax check skipped (no bash)'; el.className = 'brc-valmsg warn'; }
+  else if (result.ok) { el.textContent = '✓ syntax ok'; el.className = 'brc-valmsg ok'; }
+  else { el.textContent = '✗ ' + (result.error || 'syntax error'); el.className = 'brc-valmsg bad'; }
+}
+
+// Shared save path; force re-tries past a syntax error after confirmation.
+async function brcDoSave(text, force) {
+  var r = await brcPost('save', { text: text, force: !!force }, { returnError: true });
+  if (r && r.ok === false && r.error === 'syntax' && !force) {
+    brcShowVal(document.getElementById('brcValMsg'), r.result);
+    lkConfirm({
+      heading: 'Save despite syntax errors?',
+      danger: true,
+      detail: 'bash -n reported: ' + ((r.result && r.result.error) || 'syntax error') + '. The current ~/.bashrc is snapshotted to the auto-queue first, then overwritten with this (broken) content.',
+      confirmLabel: 'Save anyway',
+      onConfirm: function () { brcDoSave(text, true); },
+    });
+    return;
+  }
+  if (r && r.ok) {
+    brcToast('saved ~/.bashrc (previous version snapshotted)', true);
+    loadBashrc();
+  }
+}
+
+// Shared restore path; mirrors the save syntax-error/force flow.
+async function brcDoRestore(which, label, force) {
+  var r = await brcPost('restore', { which: which, force: !!force }, { returnError: true });
+  if (r && r.ok === false && r.error === 'syntax' && !force) {
+    lkConfirm({
+      heading: 'Restore despite syntax errors?',
+      danger: true,
+      detail: 'bash -n reported: ' + ((r.result && r.result.error) || 'syntax error') + ' in “' + label + '”. The current ~/.bashrc is snapshotted to the auto-queue first, then overwritten with this (broken) backup.',
+      confirmLabel: 'Restore anyway',
+      onConfirm: function () { brcDoRestore(which, label, true); },
+    });
+    return;
+  }
+  if (r && r.ok) {
+    brcToast('restored “' + label + '” to ~/.bashrc (previous version snapshotted)', true);
+    loadBashrc();
+  }
+}
+
+(function bashrcWire() {
+  var ta = document.getElementById('brcText');
+  if (!ta) return;
+  ta.addEventListener('input', function () {
+    brcUpdateDirty();
+    document.getElementById('brcValMsg').textContent = '';
+  });
+
+  document.getElementById('brcValidate').addEventListener('click', async function () {
+    var r = await brcPost('validate', { text: ta.value });
+    if (r) brcShowVal(document.getElementById('brcValMsg'), r.result);
+  });
+
+  document.getElementById('brcSave').addEventListener('click', function () {
+    var save = document.getElementById('brcSave');
+    if (save.disabled) return;
+    lkConfirm({
+      heading: 'Overwrite ~/.bashrc?',
+      detail: 'The current ~/.bashrc is snapshotted to the rolling auto-queue first, then overwritten with the editor contents.',
+      confirmLabel: 'Save',
+      onConfirm: function () { brcDoSave(ta.value, false); },
+    });
+  });
+
+  document.getElementById('brcSnap').addEventListener('click', async function () {
+    var r = await brcPost('backup', {});
+    if (r && r.ok) { brcToast('saved a manual snapshot', true); loadBashrc(); }
+  });
+
+  // Per-backup actions (event-delegated, like the Servers card controls).
+  document.getElementById('brcBackups').addEventListener('click', async function (e) {
+    var btn = e.target.closest('.brc-act');
+    if (!btn) return;
+    var row = e.target.closest('.brc-bk');
+    if (!row) return;
+    var id = row.dataset.id, kind = row.dataset.kind;
+    var label = (row.querySelector('.brc-bk-label') || {}).textContent || id;
+    var panel = row.querySelector('.brc-bk-panel');
+    var act = btn.dataset.act;
+
+    if (act === 'view') {
+      if (!panel.hidden && panel.dataset.mode === 'view') { panel.hidden = true; return; }
+      panel.dataset.mode = 'view';
+      panel.hidden = false; panel.textContent = 'loading…';
+      var r = await brcPost('read', { which: id });
+      if (r && r.ok) panel.innerHTML = '<pre class="brc-pre">' + esc(r.text || '') + '</pre>';
+      else panel.hidden = true;
+    } else if (act === 'diff') {
+      if (!panel.hidden && panel.dataset.mode === 'diff') { panel.hidden = true; return; }
+      panel.dataset.mode = 'diff';
+      panel.hidden = false; panel.textContent = 'loading diff…';
+      var d = await brcPost('diff', { base: id, target: 'live' });
+      if (d && d.ok) panel.innerHTML = (d.diff && d.diff.trim()) ? '<div class="diff">' + renderDiff(d.diff) + '</div>' : '<div class="gmuted">no differences from live</div>';
+      else panel.hidden = true;
+    } else if (act === 'restore') {
+      lkConfirm({
+        heading: 'Overwrite ~/.bashrc with this backup?',
+        detail: 'Restores “' + label + '”. The current ~/.bashrc is snapshotted to the rolling auto-queue first, then overwritten with this backup.',
+        confirmLabel: 'Restore',
+        onConfirm: function () { brcDoRestore(id, label, false); },
+      });
+    } else if (act === 'delete' && kind === 'manual') {
+      lkConfirm({
+        heading: 'Delete this snapshot?',
+        danger: true,
+        detail: 'Permanently removes the manual snapshot “' + label + '”. This does not touch ~/.bashrc.',
+        confirmLabel: 'Delete',
+        onConfirm: async function () {
+          var r = await brcPost('delete', { which: id });
+          if (r && r.ok) { brcToast('deleted “' + label + '”', true); loadBashrc(); }
+        },
+      });
+    }
+  });
+})();
+
+// ===== Security scanner =====
+// User-facing generalization of the release scanner (scripts/public_check.sh):
+// scans authorized repos for the user's own personal details + generic secret
+// patterns. Authorization is enforced server-side (src/scan.py); the UI just
+// surfaces the gate. Nothing leaves the device.
+var SEC = { snap: null };
+function secToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', source: 'security' }); }
+function secPost(action, body, opts) { return lkApi('scan/' + action, body, Object.assign({ source: 'security' }, opts || {})); }
+
+function securityEnter() { loadSecurity(); }
+
+async function loadSecurity() {
+  var snap = await fetch('/api/scan').then(function (r) { return r.json(); }).catch(function () { return null; });
+  SEC.snap = snap;
+  if (!snap) {
+    document.getElementById('scRepos').innerHTML = '<div class="gmuted">could not load — is the dashboard reachable?</div>';
+    return;
+  }
+  var ta = document.getElementById('scNeedles');
+  ta.value = (snap.needles || []).join('\n');
+  document.getElementById('scNeedlesSave').disabled = true;
+  document.getElementById('scNeedleCount').textContent = snap.needleCount ? (snap.needleCount + ' saved') : 'none yet';
+  document.getElementById('scPatterns').textContent = 'Also scans for: ' + (snap.patterns || []).join(', ') + ', and non-local IPs.';
+  document.getElementById('scScanAll').checked = !!snap.scanAll;
+  renderSecRepos(snap);
+  var anyAuth = (snap.repos || []).some(function (r) { return r.authorized; });
+  document.getElementById('scRunAll').hidden = !(snap.scanAll && anyAuth);
+}
+
+function renderSecRepos(snap) {
+  var el = document.getElementById('scRepos');
+  var repos = snap.repos || [];
+  if (!repos.length) { el.innerHTML = '<div class="gmuted">no repositories managed yet — add one in the Repositories tab.</div>'; return; }
+  el.innerHTML = repos.map(function (r) {
+    var badge = r.active ? ' <span class="fbadge">active</span>' : '';
+    var scanBtn = r.authorized
+      ? '<button class="clink" data-scan="' + escAttr(r.path) + '" data-write>scan</button>'
+      : '';
+    return '<div class="sc-repo">'
+      + '<label class="sc-repo-tog"><input type="checkbox" data-auth="' + escAttr(r.path) + '"' + (r.authorized ? ' checked' : '') + '>'
+      + '<span class="sc-repo-name">' + esc(r.name) + badge + '<br><span class="gmuted mono">' + esc(r.path) + '</span></span></label>'
+      + scanBtn + '</div>';
+  }).join('');
+}
+
+function renderScanResults(data) {
+  var el = document.getElementById('scResults');
+  if (!data || !data.ok) { el.innerHTML = '<div class="gmuted">scan failed.</div>'; return; }
+  var results = data.results || [];
+  if (!results.length) { el.innerHTML = '<div class="gmuted">nothing scanned.</div>'; return; }
+  var head = '<div class="sc-sum">' + (data.total === 0
+    ? '<span class="fbadge ok">clean</span> no findings in ' + results.length + ' repo' + (results.length > 1 ? 's' : '')
+    : '<span class="fbadge warn">' + data.total + ' finding' + (data.total > 1 ? 's' : '') + '</span> across ' + results.length + ' repo' + (results.length > 1 ? 's' : '')) + '</div>';
+  var kindCls = { personal: 'warn', secret: 'error', ip: '' };
+  var body = results.map(function (r) {
+    var h = '<div class="sc-res-h"><b>' + esc(r.name) + '</b> · ' + r.filesScanned + ' files · '
+      + (r.clean ? '<span class="fbadge ok">clean</span>' : '<span class="fbadge warn">' + r.count + '</span>')
+      + (r.truncated ? ' <span class="gmuted">(capped)</span>' : '') + '</div>';
+    var rows = (r.findings || []).map(function (f) {
+      var s = f.sample ? ' <span class="mono gmuted">' + esc(f.sample) + '</span>' : '';
+      return '<div class="sc-find"><span class="fbadge ' + (kindCls[f.kind] || '') + '">' + esc(f.kind) + '</span> '
+        + '<span class="mono">' + esc(f.file) + ':' + f.line + '</span> — ' + esc(f.label) + s + '</div>';
+    }).join('');
+    return '<div class="sc-res">' + h + rows + '</div>';
+  }).join('');
+  el.innerHTML = head + body;
+}
+
+async function secRunScan(scope, path) {
+  document.getElementById('scResults').innerHTML = '<div class="gmuted">scanning…</div>';
+  var r = await secPost('run', { scope: scope, path: path }, { returnError: true });
+  if (!r || r.ok === false) {
+    document.getElementById('scResults').innerHTML = '<div class="gmuted">' + esc((r && (r.detail || r.error)) || 'scan failed') + '</div>';
+    return;
+  }
+  renderScanResults(r);
+}
+
+(function securityWire() {
+  var ta = document.getElementById('scNeedles');
+  if (!ta) return;
+  ta.addEventListener('input', function () { document.getElementById('scNeedlesSave').disabled = false; });
+  document.getElementById('scNeedlesSave').addEventListener('click', async function () {
+    var lines = ta.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+    var r = await secPost('needles', { needles: lines });
+    if (r && r.ok) { secToast('saved your details (' + r.needleCount + ')', true); loadSecurity(); }
+  });
+  document.getElementById('scRepos').addEventListener('change', async function (e) {
+    var box = e.target.closest('input[data-auth]');
+    if (!box) return;
+    var path = box.getAttribute('data-auth');
+    var r = await secPost('authorize', { path: path, allow: box.checked });
+    if (r && r.ok) { secToast(box.checked ? 'authorized ' + path : 'removed authorization', true); loadSecurity(); }
+    else loadSecurity();
+  });
+  document.getElementById('scRepos').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-scan]');
+    if (!b) return;
+    secRunScan('repo', b.getAttribute('data-scan'));
+  });
+  document.getElementById('scScanAll').addEventListener('change', function (e) {
+    var on = e.target.checked;
+    if (on) {
+      lkConfirm({
+        heading: 'Allow scanning all repositories?',
+        detail: 'A scan-all run will read the shippable files of every repository Layaider manages (listed above), on this device. No repo outside that list is touched and nothing is sent anywhere.',
+        confirmLabel: 'Allow',
+        onConfirm: function () { secPost('scan-all', { agree: true }).then(function (r) { if (r && r.ok) { secToast('scan-all enabled', true); } loadSecurity(); }); },
+        onCancel: function () { e.target.checked = false; },
+      });
+    } else {
+      secPost('scan-all', { agree: false }).then(function (r) { if (r && r.ok) secToast('scan-all disabled', true); loadSecurity(); });
+    }
+  });
+  document.getElementById('scRunAll').addEventListener('click', function () { secRunScan('all', null); });
+})();
+
 // ===== System tool =====
-var SYS = { timer: null };
+var SYS = { timer: null, spSig: null };
+function sysSPSig(d) {
+  return JSON.stringify([(d.servers || []).map(function (s) { return [s.id, s.name, s.up, s.port, s.dash, s.auto]; }),
+                         (d.ports || []).map(function (p) { return [p.port, p.live, p.server]; })]);
+}
 
 function sysToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', source: 'system' }); }
 
 function pct(used, total) { return total ? Math.round(used / total * 100) : 0; }
 function gb(n) { return (n / 1073741824).toFixed(1) + 'G'; }
 function mb(n) { return (n / 1048576).toFixed(0) + 'M'; }
-function dur(s) { if (s == null) return '—'; var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + 'd ' : '') + (h ? h + 'h ' : '') + m + 'm'; }
 
 function renderSystem(d) {
   var el = document.getElementById('sysMetrics');
   if (!d) { el.innerHTML = '<div class="gmuted">could not read system</div>'; return; }
   var m = d.mem || {};
   var bars = '<dl class="kv">'
-    + '<dt>uptime</dt><dd>' + dur(d.uptime) + '</dd>'
+    + '<dt>dashboard up</dt><dd>' + dur(d.uptime) + '</dd>'
     + '<dt>load</dt><dd>' + (d.load || []).join(' · ') + '  <span class="gmuted">(' + d.cpus + ' cpu)</span></dd>'
     + '<dt>memory</dt><dd>' + mb(m.used) + ' / ' + mb(m.total) + ' <span class="gmuted">(' + pct(m.used, m.total) + '%)</span></dd>'
     + (m.swapTotal ? '<dt>swap</dt><dd>' + mb(m.swapTotal - m.swapFree) + ' / ' + mb(m.swapTotal) + '</dd>' : '')
@@ -2645,70 +4235,36 @@ function renderSystem(d) {
     ael.innerHTML = '<div class="card-h">aider</div><div class="gmuted">not running</div>';
   }
 
+  // Servers: a compact live-status summary from the native registry; management
+  // lives on the Servers tab (linked), not duplicated here.
+  // Servers + ports rarely change — only rebuild them when they do, so the 3s
+  // metrics refresh doesn't churn these (collapsible) cards under the user.
+  var spSig = sysSPSig(d);
+  if (spSig === SYS.spSig) return;
+  SYS.spSig = spSig;
   var sel = document.getElementById('sysServers');
   var servers = d.servers || [];
-  if (!serverEditOpen()) {
-    sel.innerHTML = '<div class="card-h">Servers</div><div class="gmuted" style="margin-bottom:6px">Discover, control, and create servers on the <a href="#servers" class="xlink">Servers</a> tab.</div>' + (servers.length ? servers.map(function (s) {
-      var ctrl;
-      if (s.dash) ctrl = '<button class="clink srvbtn" data-act="restart" data-id="' + escAttr(s.id) + '">restart</button>';
-      else if (s.up) ctrl = '<button class="clink danger srvbtn" data-act="server-stop" data-id="' + escAttr(s.id) + '" data-name="' + escAttr(s.name) + '">stop</button>';
-      else ctrl = '<button class="clink srvbtn" data-act="server-start" data-id="' + escAttr(s.id) + '" data-name="' + escAttr(s.name) + '">start</button>';
-      var addr = (s.host ? esc(s.host) : '') + ':' + s.port + ' ' + esc(s.type) + (s.auto ? ' · auto' : '') + (s.dash ? ' · this dashboard' : '');
-      return '<div class="srvitem" data-id="' + escAttr(s.id) + '" data-name="' + escAttr(s.name) + '" data-port="' + s.port + '">'
-        + '<div class="srow"><span class="sdot ' + (s.up ? 'up' : 'down') + '"></span><span class="sname">' + esc(s.name) + '</span>'
-        + '<span class="gmuted">' + addr + '</span>'
-        + ctrl + '<button class="clink srvedit-btn" title="edit">edit</button></div>'
-        + (s.detail ? '<div class="srvdetail">' + esc(s.detail) + '</div>' : '')
-        + (s.file ? '<div class="srvmeta">source: <span class="mono">' + esc(s.file) + '</span></div>' : '')
-        + (s.boot ? '<div class="srvmeta">autostart: <span class="mono">' + esc(s.boot) + '</span></div>' : '')
-        + '<div class="srvedit" hidden>'
-        + '<label class="srvf"><span>name</span><input class="hinput srv-name" value="' + escAttr(s.name) + '"></label>'
-        + '<label class="srvf"><span>host / IP</span><input class="hinput srv-host" value="' + escAttr(s.host || '') + '" placeholder="display only — e.g. 127.0.0.1"></label>'
-        + '<label class="srvf"><span>port</span><input class="hinput srv-port" value="' + s.port + '" inputmode="numeric"></label>'
-        + '<label class="srvf"><span>source file</span><input class="hinput srv-file" value="' + escAttr(s.file || '') + '" placeholder="path to the file that sets this server up"></label>'
-        + '<label class="srvf"><span>autostart</span><input class="hinput srv-boot" value="' + escAttr(s.boot || '') + '" placeholder="where the auto-launch is configured"></label>'
-        + '<label class="srvf"><span>notes</span><input class="hinput srv-det" value="' + escAttr(s.detail || '') + '" maxlength="500"></label>'
-        + '<div class="srvf"><span>header pill</span><div class="swatches">'
-        +   '<button type="button" class="swatch none' + (s.color ? '' : ' sel') + '" data-color="">\u2205</button>'
-        +   ['blue', 'cyan', 'teal', 'amber', 'orange', 'pink'].map(function (c) {
-              return '<button type="button" class="swatch' + (s.color === c ? ' sel' : '') + '" data-color="' + c + '" title="' + c + '"></button>';
-            }).join('')
-        + '</div></div>'
-        + '<label class="srvf"><span>pill label</span><input class="hinput srv-pill" value="' + escAttr(s.pillLabel || '') + '" maxlength="40" placeholder="optional — blank = dot only"></label>'
-        + '<div class="srvf-act"><button class="clink srv-save">save</button><button class="clink srv-cancel">cancel</button></div>'
-        + '</div></div>';
-    }).join('') : '');
-    sel.querySelectorAll('.srvbtn').forEach(function (b) {
-      b.addEventListener('click', function () {
-        if (b.dataset.act === 'restart') restartDashboard();
-        else serverAction(b.dataset.act, b.dataset.id, b.dataset.name);
-      });
-    });
-    sel.querySelectorAll('.srvedit-btn').forEach(function (b) {
-      b.addEventListener('click', function () {
-        var panel = b.closest('.srvitem').querySelector('.srvedit');
-        panel.hidden = !panel.hidden;
-        if (!panel.hidden) { var f = panel.querySelector('.srv-name'); if (f) f.focus(); }
-      });
-    });
-    sel.querySelectorAll('.srv-cancel').forEach(function (b) {
-      b.addEventListener('click', function () { b.closest('.srvedit').hidden = true; systemLoad(); });
-    });
-    sel.querySelectorAll('.srv-save').forEach(function (b) {
-      b.addEventListener('click', function () { saveServer(b.closest('.srvitem')); });
-    });
-    sel.querySelectorAll('.swatches').forEach(function (grp) {
-      grp.querySelectorAll('.swatch').forEach(function (sw) {
-        sw.addEventListener('click', function () {
-          grp.querySelectorAll('.swatch').forEach(function (x) { x.classList.remove('sel'); });
-          sw.classList.add('sel');
-        });
-      });
-    });
-  }
+  sel.innerHTML = '<div class="card-h">Servers</div>'
+    + '<div class="gmuted" style="margin-bottom:8px">Live status of your servers. Manage them on the <a href="#servers" class="xlink">Servers</a> tab.</div>'
+    + (servers.length ? servers.map(function (s) {
+        var addr = (s.host ? esc(s.host) : '') + ':' + s.port + ' ' + esc(s.type) + (s.auto ? ' · auto' : '') + (s.dash ? ' · this dashboard' : '');
+        return '<a class="sysmini" href="#servers"><span class="sdot ' + (s.up ? 'up' : 'down') + '"></span><span class="sname">' + esc(s.name) + '</span><span class="gmuted">' + addr + '</span></a>';
+      }).join('') : '<div class="gmuted">No servers yet — add one on the <a href="#servers" class="xlink">Servers</a> tab.</div>');
 
+  // Ports: each listener with its status — live, monitored-but-not-live (a
+  // registered server's port that isn't listening), or a plain listener.
   var pel = document.getElementById('sysPorts');
-  pel.innerHTML = '<div class="card-h">Listening ports</div><div class="ports">' + (d.ports || []).map(function (p) { return '<span class="port">' + p + '</span>'; }).join('') + '</div>';
+  var ports = d.ports || [];
+  pel.innerHTML = '<div class="card-h">Listening ports</div>'
+    + '<div class="gmuted port-legend"><span class="pdot live"></span> live <span class="pdot mon"></span> monitored <span class="pdot unk"></span> listener</div>'
+    + (ports.length ? '<div class="ports2">' + ports.map(function (p) {
+        var cls = p.live ? 'live' : (p.server ? 'mon' : 'unk');
+        var inner = '<span class="pdot ' + cls + '"></span><span class="pnum">' + p.port + '</span>' + (p.server ? '<span class="plab">' + esc(p.server) + '</span>' : '');
+        var titl = p.live ? 'live' : (p.server ? 'monitored, not live' : 'listening');
+        return p.serverId
+          ? '<a class="port2 ' + cls + '" href="#servers" title="' + titl + '">' + inner + '</a>'
+          : '<span class="port2 ' + cls + '" title="' + titl + '">' + inner + '</span>';
+      }).join('') + '</div>' : '<div class="gmuted">nothing listening</div>');
 }
 
 function renderProcs(procs) {
@@ -2720,7 +4276,7 @@ function renderProcs(procs) {
     return '<div class="proc' + (dev.test(p.cmd) ? ' devp' : '') + '">'
       + '<div class="procline"><span class="ppid">' + p.pid + '</span><span class="pcmd">' + esc(p.cmd || p.name) + '</span>'
       + '<span class="prss">' + mb(p.rss) + '</span>'
-      + '<button class="clink danger pkill" data-pid="' + p.pid + '" data-name="' + esc(p.name) + '">kill</button></div></div>';
+      + '<button class="clink danger pkill" data-pid="' + p.pid + '" data-name="' + escAttr(p.name) + '">kill</button></div></div>';
   }).join('');
   el.querySelectorAll('.pkill').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -2734,55 +4290,6 @@ function renderProcs(procs) {
         });
     });
   });
-}
-
-async function serverAction(act, id, name) {
-  async function run() {
-    var res = await fetch('/api/system/' + act, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
-    var j = await res.json().catch(function () { return {}; });
-    if (j && j.ok) { sysToast((act === 'server-start' ? 'started ' : 'stopped ') + name, true); systemLoad(); }
-    else sysToast((j && (j.error || j.output)) || 'failed', false);
-  }
-  if (act === 'server-stop') {
-    openSheet('stop ' + name, 'Stops the ' + name + ' server (pkill on its process). Anyone connected to it will be dropped.',
-      async function () { closeSheet(); await run(); });
-  } else { run(); }
-}
-
-function serverEditOpen() {
-  var sel = document.getElementById('sysServers');
-  if (!sel) return false;
-  if (sel.querySelector('.srvedit:not([hidden])')) return true;
-  var a = document.activeElement;
-  return !!(a && sel.contains(a) && a.tagName === 'INPUT');
-}
-
-async function saveServer(item) {
-  var id = item.dataset.id;
-  var name = item.querySelector('.srv-name').value.trim();
-  var host = item.querySelector('.srv-host').value.trim();
-  var portStr = item.querySelector('.srv-port').value.trim();
-  var file = item.querySelector('.srv-file').value.trim();
-  var boot = item.querySelector('.srv-boot').value.trim();
-  var detail = item.querySelector('.srv-det').value.trim();
-  var pillLabel = (item.querySelector('.srv-pill') || {}).value || '';
-  pillLabel = pillLabel.trim();
-  var swatch = item.querySelector('.swatch.sel');
-  var color = swatch ? (swatch.dataset.color || '') : '';
-  var port = parseInt(portStr, 10);
-  if (!name) { sysToast('name required', false); return; }
-  if (!(port >= 1 && port <= 65535)) { sysToast('port must be 1–65535', false); return; }
-  var ok = true;
-  if (name !== (item.dataset.name || '') || String(port) !== (item.dataset.port || '')) {
-    var r = await fetch('/api/system/server-config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, name: name, port: port }) })
-      .then(function (x) { return x.json(); }).catch(function () { return null; });
-    if (!r || !r.ok) { ok = false; sysToast((r && (r.error || r.output)) || 'config save failed', false); }
-  }
-  await fetch('/api/system/server-meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, host: host, file: file, boot: boot, detail: detail, color: color, pillLabel: pillLabel }) })
-    .catch(function () {});
-  item.querySelector('.srvedit').hidden = true;
-  if (ok) sysToast('saved', true);
-  systemLoad();
 }
 
 // ===== aider chat-history parser + shared chat renderer =====
@@ -3000,13 +4507,22 @@ function noticeKind(t) {
 // the banner without prefixes, the launch echo, spinner residue, multi-line litellm
 // JSON errors, Tokens lines, and assistant prose. Built to run on the in-flight tail
 // (commit-on-boundary parks finished turns), but it parses arbitrary text safely.
+// Structural prompt matcher: REQUIRES a mode prefix (code>/architect>/…). Kept strict
+// so markdown blockquotes, ">>>" REPL, and ">"-prefixed shell output inside an answer
+// don't count as turn boundaries (liveIsStructural / liveAnswerEnd / liveLastPromptOffset
+// all use it). A bare "> message" prompt echo is handled separately, top-level only.
 var LIVE_PROMPT_RE = /^(code|ask|architect|help|context|multi)(?: multi)?>\s?(.*)$/;
+var LIVE_BAREPROMPT_RE = /^>(?!>)\s?(.*)$/;   // bare "> msg" — only trusted in the prompt branch
 var LIVE_BANNER_RE = /^(?:Aider v|Main model:|Model:|Editor model:|Weak model:|Git repo:|Repo-map:|Multiline mode:)/;
 var LIVE_PREAMBLE_RE = /^(?:\uD83D\uDE80|\uD83D\uDD11|\u2699\uFE0F?|-{5,}|Initializing|Loaded \w+ Key:|Invoking Command:)/;
-var LIVE_ERRSTART_RE = /^(?:litellm\.\w+|[\w.]*Exception\b|Traceback \(most recent call last\))/;
-var LIVE_NOTICE_RE = /^(?:Retrying in \d|Added .+ to (?:the chat|read-only)|Added [\/~].+ to read-only|Removed .+ from|Dropped |Restored previous|No matches found for:|The API provider|Repo-map: |Initial repo scan|Scanning repo|Commit [0-9a-f]{6,}|Applied edit to |Can't initialize|Warning: )/;
+var LIVE_ERRSTART_RE = /^\s*(?:litellm\.\w+|[\w.]*Exception\b|Traceback \(most recent call last\))/;
+var LIVE_NOTICE_RE = /^\s*(?:Retrying in \d|Added .+ to (?:the chat|read-only)|Added [\/~].+ to read-only|Added .+ to \.gitignore|Removed .+ from|Dropped |Restored previous|No matches found for:|The API provider|Repo-map: |Initial repo scan|Scanning repo|Commit [0-9a-f]{6,}|Applied edit to |You can use \/|Can't initialize|Warning: )/;
 var LIVE_TOKENS_RE = /^Tokens:/;
 var LIVE_THINK_OPEN_RE = /^<thinking-content-[0-9a-f]+>/i;
+// aider 0.86.2 section markers: "► **THINKING**" / "► **ANSWER**" (bullet + bold, tolerant).
+var LIVE_THINK_MARK_RE = /^\s*[▶▸►]?\s*\**THINKING\**\s*$/i;
+var LIVE_ANSWER_MARK_RE = /^\s*[▶▸►]?\s*\**ANSWER\**\s*$/i;
+var LIVE_RULE_RE = /^\s*[-─━]{3,}\s*$/;   // horizontal rule / separator
 var LIVE_CONFIRM_RE = /\(Y\)es\/\(N\)o|Add .+ to the chat\?|Do you want to |Run shell command|\(A\)ll|Skip all|Don't ask again/i;
 // aider reprints the in-chat file list before prompts: a bare path, optionally "(read only)".
 // Excludes URLs (no ':' in the class) and anything with spaces (whole-line anchored).
@@ -3015,7 +4531,61 @@ var LIVE_FILE_RE = /^([\w./@+-]+\.[A-Za-z0-9]+)( \(read only\))?$/;
 function liveIsStructural(line) {
   return LIVE_PROMPT_RE.test(line) || LIVE_BANNER_RE.test(line) || LIVE_PREAMBLE_RE.test(line)
       || LIVE_ERRSTART_RE.test(line) || LIVE_NOTICE_RE.test(line) || LIVE_TOKENS_RE.test(line)
-      || LIVE_THINK_OPEN_RE.test(line) || LIVE_CONFIRM_RE.test(line) || LIVE_FILE_RE.test(line);
+      || LIVE_THINK_OPEN_RE.test(line) || LIVE_THINK_MARK_RE.test(line) || LIVE_ANSWER_MARK_RE.test(line)
+      || LIVE_CONFIRM_RE.test(line) || LIVE_FILE_RE.test(line);
+}
+// The answer body (which contains a filename + fenced code) ends only at a strong
+// boundary — NOT at a bare filename/plain line — so the code stays inside the answer.
+function liveAnswerEnd(line) {
+  return LIVE_TOKENS_RE.test(line) || LIVE_PROMPT_RE.test(line) || LIVE_CONFIRM_RE.test(line)
+      || LIVE_ERRSTART_RE.test(line) || LIVE_NOTICE_RE.test(line) || LIVE_BANNER_RE.test(line)
+      || LIVE_THINK_MARK_RE.test(line) || LIVE_ANSWER_MARK_RE.test(line);
+}
+// A NARROW set of strong boundaries honored even INSIDE a fence. An unbalanced/odd ``` count
+// (a model omits the opening fence, or leaves one unclosed) would otherwise leave `fence`
+// stuck true and swallow the trailing Tokens: line, the y/n confirmation and the next prompt
+// into one runaway block (RC8). Kept deliberately narrow — tokens / prompt / confirmation —
+// so a genuine nested ``` inside real fenced code isn't split.
+function liveStrongBoundary(line) {
+  return LIVE_TOKENS_RE.test(line) || LIVE_PROMPT_RE.test(line) || LIVE_CONFIRM_RE.test(line);
+}
+// Gather body lines from `start` until stopFn(line) is true OUTSIDE a fenced code block,
+// so a ``` block keeps its content even if a line inside looks like Tokens:/a notice/a
+// filename — except a narrow strong boundary (above) still ends it even mid-fence, to
+// recover from an unbalanced fence. Returns the index of the first line not gathered.
+function liveGatherBody(lines, start, n, stopFn) {
+  var i = start, fence = false;
+  while (i < n) {
+    if (/^\s*```/.test(lines[i])) { fence = !fence; i++; continue; }
+    if (fence) { if (liveStrongBoundary(lines[i])) break; i++; continue; }
+    if (stopFn(lines[i], i)) break;
+    i++;
+  }
+  return i;
+}
+
+// A bare "> msg" is a real prompt only at a resolved turn boundary — the buffer start, or
+// right after the Tokens: line that ends a response (aider's definitive end-of-turn marker).
+// Right after a user/command prompt the model is ANSWERING, so a leading "> " is a blockquote
+// in that prose (free models stream no ► ANSWER marker) — it must fall into the assistant
+// gather, not become a fake "you" bubble + a spurious reduceSession turn (RC9). A mode-prefixed
+// prompt (code>/ask>/…) is always a turn and never routes through here.
+function liveBareTurnOk(blocks) {
+  if (!blocks.length) return true;
+  return blocks[blocks.length - 1].type === 'tokens';
+}
+
+// A bare path is the ANSWER's own code header (e.g. the model writes "index.html" then a
+// fenced block) — as opposed to the in-chat file list aider reprints before a prompt — iff
+// its next non-blank line opens a fence. Used to keep such a header (and its code) inside
+// the assistant answer rather than tearing it off as a `file` chip that pollutes Files (RC7).
+function liveFileHeaderAt(lines, idx, n) {
+  if (!LIVE_FILE_RE.test(lines[idx])) return false;
+  for (var j = idx + 1; j < n; j++) {
+    if (lines[j].trim() === '') continue;
+    return /^\s*```/.test(lines[j]);
+  }
+  return false;   // path runs to end-of-buffer with no fence yet: treat as a file-list entry
 }
 
 function parseAiderLive(text) {
@@ -3025,7 +4595,10 @@ function parseAiderLive(text) {
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')  // other control (keep \t and \n)
     .replace(/\r/g, '')
     .replace(/[\u2580-\u259F]/g, '')               // block-drawing spinner glyphs
-    .replace(/Updating repo map:.*?(?=\s{2,}\S|\n|$)/g, ' '); // strip progress (recovers text concatenated after it)
+    .replace(/Updating repo map:.*?(?=\s{2,}\S|\n|$)/g, ' ') // strip progress (recovers text concatenated after it)
+    // strip the spinner-repeated "Generating commit message with <model>" progress
+    // (CR frames concatenate once \r is removed) up to the next real token on the line.
+    .replace(/(?:Generating (?:commit message|repo map)[^\n]*?)(?=litellm|Retrying|The API|Commit [0-9a-f])/gi, ' ');
   var lines = src.split('\n'), n = lines.length, i = 0, blocks = [];
 
   function emit(type, raw, extra) {
@@ -3037,6 +4610,7 @@ function parseAiderLive(text) {
   while (i < n) {
     var line = lines[i];
     if (line.trim() === '') { i++; continue; }                 // live: blanks aren't blocks
+    if (LIVE_RULE_RE.test(line)) { i++; continue; }            // horizontal rule around THINKING/ANSWER
 
     // session banner + launch preamble (a contiguous run, no '>' prefix)
     if (LIVE_PREAMBLE_RE.test(line) || LIVE_BANNER_RE.test(line)) {
@@ -3052,11 +4626,14 @@ function parseAiderLive(text) {
       continue;
     }
 
-    // prompt line carries the user's command/message inline
-    var mp = line.match(LIVE_PROMPT_RE);
-    if (mp) {
-      var pmode = mp[1], rest = (mp[2] || '').trim();
-      if (rest === '') { i++; continue; }                      // idle prompt, no content
+    // prompt line carries the user's command/message inline. A mode-prefixed prompt is
+    // always a turn; a bare "> msg" is a turn only here at the top level (blockquotes and
+    // ">"-output stay inside their answer/prose gather, never reaching this branch).
+    var ms = line.match(LIVE_PROMPT_RE), pmode, rest = null;
+    if (ms) { pmode = ms[1]; rest = (ms[2] || '').trim(); }
+    else { var mb = line.match(LIVE_BAREPROMPT_RE); if (mb && liveBareTurnOk(blocks)) { pmode = undefined; rest = (mb[1] || '').trim(); } }
+    if (rest !== null) {
+      if (rest === '' || /^\^C\b/.test(rest)) { i++; continue; }   // idle prompt / ^C interrupt echo
       if (rest.charAt(0) === '/') emit('command', line, { cmd: rest, output: '', mode: pmode });
       else emit('user', line, { text: rest, mode: pmode });
       i++; continue;
@@ -3090,13 +4667,38 @@ function parseAiderLive(text) {
       continue;
     }
 
-    // in-chat file list (reprinted before prompts): bare path, optionally read-only
-    var mfile = line.match(LIVE_FILE_RE);
-    if (mfile) { emit('file', line, { path: mfile[1], readonly: !!mfile[2] }); i++; continue; }
+    // aider 0.86.2 reasoning marker: "► **THINKING**" then prose until the answer/rule/boundary
+    if (LIVE_THINK_MARK_RE.test(line)) {
+      i++; var tms = i;
+      i = liveGatherBody(lines, i, n, function (l) { return liveAnswerEnd(l) || LIVE_RULE_RE.test(l); });
+      var tt = lines.slice(tms, i).join('\n').trim();
+      if (tt) emit('reasoning', line + '\n' + lines.slice(tms, i).join('\n'), { text: tt });
+      continue;
+    }
+    // aider 0.86.2 answer marker: "► **ANSWER**" then the reply (keeping any fenced code)
+    if (LIVE_ANSWER_MARK_RE.test(line)) {
+      i++; var ams = i;
+      i = liveGatherBody(lines, i, n, liveAnswerEnd);
+      var aa = lines.slice(ams, i).join('\n').trim();
+      if (aa) emit('assistant', line + '\n' + lines.slice(ams, i).join('\n'), { text: aa });
+      continue;
+    }
 
-    // otherwise: assistant prose — gather until the next structural line (internal blanks ok)
+    // in-chat file list (reprinted before prompts): bare path, optionally read-only.
+    // A path that heads a fenced block is the answer's OWN code header, not the file list —
+    // fall through so it (and its code) is gathered into the assistant answer (RC7).
+    var mfile = line.match(LIVE_FILE_RE);
+    if (mfile && !liveFileHeaderAt(lines, i, n)) { emit('file', line, { path: mfile[1], readonly: !!mfile[2] }); i++; continue; }
+
+    // otherwise: assistant prose — gather until the next structural line (fenced code is
+    // kept whole even if a line inside looks structural; internal blanks ok). A bare path
+    // that heads a fence is NOT a boundary here — it's the answer's code header, kept inline
+    // with its fence so a multi-file answer stays one assistant block (RC7).
     var as = i;
-    while (i < n && !liveIsStructural(lines[i])) i++;
+    i = liveGatherBody(lines, i, n, function (l, idx) {
+      if (LIVE_FILE_RE.test(l)) return !liveFileHeaderAt(lines, idx, n);
+      return liveIsStructural(l);
+    });
     var rawA = lines.slice(as, i).join('\n');
     var at = rawA.trim();
     if (at) emit('assistant', rawA, { text: at });
@@ -3131,7 +4733,7 @@ function parseTokens(text) {
 // status panels read (files, mode, models, tokens, pending confirmation). Reads blocks only —
 // format-agnostic, so it works the same on history or live blocks.
 function reduceSession(blocks) {
-  var st = { models: { main: '', editor: '', weak: '' }, repo: '', version: '', mode: '', files: [], tokens: null, pending: null };
+  var st = { models: { main: '', editor: '', weak: '' }, repo: '', version: '', mode: '', files: [], tokens: null, pending: null, lastEdit: '' };
   var run = null; // current contiguous run of file-list lines (aider reprints the full set)
   function flush() { if (run) { st.files = run; run = null; } }
   (blocks || []).forEach(function (b) {
@@ -3170,6 +4772,15 @@ function reduceSession(blocks) {
       case 'assistant':
         st.pending = null; // a response means the prompt was answered
         break;
+      case 'edit':                              // history parser emits structured edits
+        if (b.file) st.lastEdit = b.file;
+        st.pending = null;
+        break;
+      case 'notice': {                          // live stream reports edits as "Applied edit to X" notices
+        var em = (b.text || '').match(/^Applied edit to (.+)$/);
+        if (em) st.lastEdit = em[1].replace(/\.$/, '').trim();
+        break;
+      }
     }
   });
   flush();
@@ -3243,8 +4854,29 @@ function chatMdLite(src) {
   return out.join('');
 }
 
-// type -> css class (block type names differ from class suffixes)
-var CH_CLS = { user: 'ch-user', assistant: 'ch-assistant', command: 'ch-cmd', edit: 'ch-edit', reasoning: 'ch-reason', unmatched: 'ch-unmatched' };
+// Split an assistant answer into prose (kept inline, expanded) and fenced code blocks,
+// each wrapped in its OWN collapsed fold so long code doesn't dominate the text reply.
+function assistantBody(src) {
+  var parts = String(src).split('```'), out = [];
+  for (var i = 0; i < parts.length; i++) {
+    if (i % 2 === 1) {                                   // fenced code segment
+      var lang = (parts[i].match(/^([\w.+-]+)\n/) || [])[1] || '';
+      var body = parts[i].replace(/^[\w.+-]+\n/, '');
+      var nlines = body.replace(/^\n+/, '').replace(/\n+$/, '').split('\n').length;
+      var code = esc(body);
+      // Collapsed stub carries the size so a folded block reads "code · lang · N lines" (rec 5).
+      out.push(chatFold('<span class="ch-code-tag">code</span>'
+        + (lang ? '<span class="ch-code-lang">' + esc(lang) + '</span>' : '')
+        + '<span class="ch-code-size">' + nlines + ' line' + (nlines === 1 ? '' : 's') + '</span>',
+        '<pre><code>' + code + '</code></pre>', 'ch-code', false));   // collapsed by default
+    } else if (parts[i].trim()) {                        // prose segment
+      var t = esc(parts[i]).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+      out.push('<div class="ch-asst-text">' + t + '</div>');
+    }
+  }
+  return out.join('');
+}
+
 // default open state per type: the conversation (user/assistant) is open, machinery collapsed
 function chTypeOpenDefault(t) { return t === 'user' || t === 'assistant'; }
 function chIsOpen(t, opts) {
@@ -3287,12 +4919,14 @@ var LEAF_RENDERERS = {
     return chatFold('<span class="ch-label">user</span>', b.text ? chatRestHtml(b.text) : '', 'ch-user', op);
   },
   command: function (b, op) {
+    var c = (b.cmd || '').trim();
+    var open = op || /^\/(exit|quit)\b/i.test(c);       // /exit (and /quit) stay open by default
     return chatFold('<span class="ch-label">command</span>',
       '<div class="ch-cmd-line">' + esc(b.cmd) + '</div>' + ((b.output || '').trim() ? '<pre>' + esc(b.output) + '</pre>' : ''),
-      'ch-cmd', op);
+      'ch-cmd', open);
   },
   assistant: function (b, op) {
-    return chatFold('<span class="ch-label">assistant</span>', b.text ? chatMdLite(b.text) : '', 'ch-assistant', op);
+    return chatFold('<span class="ch-label">assistant</span>', b.text ? assistantBody(b.text) : '', 'ch-assistant', op);
   },
   reasoning: function (b, op) {
     return chatFold('<span class="ch-think-tag">thinking</span>', b.text ? chatRestHtml(b.text) : '', 'ch-reason', op);
@@ -3309,8 +4943,11 @@ var LEAF_RENDERERS = {
     return '<div class="ch-line ch-notice ' + esc(b.kind) + '"><span class="dot"></span><span>' + esc(b.text) + '</span></div>';
   },
   prompt: function (b) {
-    var ans = b.answer ? '<div class="ch-a"><span class="ch-text">' + esc(b.answer) + '</span></div>' : '';
-    return '<div class="ch-promptpair"><div class="ch-q"><span class="ch-text">' + esc(b.question) + '</span></div>' + ans + '</div>';
+    // The question stays as an open prompt line; the answer renders as a distinct,
+    // right-aligned user reply (its own colour, separate from a typed command).
+    var q = '<div class="ch-line ch-confirm"><span class="ch-confirm-tag">prompt</span><span class="ch-confirm-q">' + esc(b.question) + '</span></div>';
+    var a = b.answer ? '<div class="ch-preply"><span class="ch-label">you</span><span class="ch-text">' + esc(b.answer) + '</span></div>' : '';
+    return q + a;
   },
   unmatched: function (b, op) {
     return chatFold('<span class="ch-utag">unparsed</span>', '<pre>' + esc(b.raw) + '</pre>', 'ch-unmatched', op);
@@ -3332,8 +4969,13 @@ var LEAF_RENDERERS = {
     var when = b.startedAt || b.version || '';
     return chatFold('<span class="ch-sess-tag">session</span>' + (when ? '<span class="ch-sess-when">' + esc(when) + '</span>' : ''), body, 'ch-session', op);
   },
-  confirmation: function (b) {
-    return '<div class="ch-line ch-confirm"><span class="ch-confirm-tag">prompt</span><span>' + esc(b.text) + '</span></div>';
+  confirmation: function (b, op, opts) {
+    // A pending prompt stays open with an action-indicator colour and (in the live view)
+    // inline choice buttons that send the answer; past/committed prompts render as a plain line.
+    var live = !!(opts && opts.live);
+    var btns = live ? '<span class="ch-confirm-btns">' + liveConfirmButtons(b.text) + '</span>' : '';
+    return '<div class="ch-line ch-confirm' + (live ? ' ch-confirm-open' : '') + '">'
+      + '<span class="ch-confirm-tag">prompt</span><span class="ch-confirm-q">' + esc(b.text) + '</span>' + btns + '</div>';
   },
   file: function (b) {
     return '<div class="ch-line ch-file-line"><span class="dot"></span><span>' + esc(b.path)
@@ -3364,24 +5006,133 @@ function renderBlock(b, opts) {
     + '<div class="ch-insp-raw hidden"><pre>' + esc(b.raw) + '</pre></div></div>';
 }
 
-// Consecutive same-type blocks (>=2) collapse into one group. Skipped in inspect
-// mode so every block stays individually visible.
-function renderItems(items, opts) {
+// --- non-chat event grouping ------------------------------------------------
+// Chat (user/assistant) renders inline and prominent. Every OTHER event type
+// (command/edit/notice/error/tokens/file/reasoning/confirmation/prompt/unmatched)
+// folds into a single "events" super-group per run \u2014 one collapsed indicator that
+// holds one collapsed sub-group per type (with a count), in first-appearance order.
+// A run is bounded by chat turns, so super-groups recur wherever events cluster.
+function chIsChat(t) { return t === 'user' || t === 'assistant'; }
+// Prominent (inline) types: the conversation plus user-side commands and prompts/replies.
+// Everything else (edit/notice/error/tokens/file/reasoning/unmatched) folds into the ⚙ group.
+function chIsEvent(t) {
+  return t !== 'user' && t !== 'assistant' && t !== 'command'
+    && t !== 'confirmation' && t !== 'prompt' && t !== 'session';
+}
+// A type is hidden when the filter excludes it, or (reasoning) the thinking toggle is off.
+function chHidden(t, opts) {
+  if (opts && opts.hidden && opts.hidden[t]) return true;
+  if (t === 'reasoning' && opts && opts.hideReasoning && !opts.inspect) return true;
+  return false;
+}
+var CH_EVENT_LABEL = {
+  command: 'cmd', edit: 'edit', notice: 'note', error: 'err', tokens: 'tokens',
+  file: 'file', confirmation: 'prompt', prompt: 'prompt', reasoning: 'think', unmatched: 'raw',
+};
+function chEvLabel(t) { return CH_EVENT_LABEL[t] || t; }
+
+// Compact per-type count badges for a collapsed super-group: "cmd\u00b72  edit\u00b71  err\u00b73".
+function evSummaryHtml(order, byType) {
+  var vis = order.filter(function (t) { return byType[t].length; });
+  var shown = vis.slice(0, 4).map(function (t) {
+    return '<span class="ch-ev-badge">' + esc(chEvLabel(t)) + '\u00b7' + byType[t].length + '</span>';
+  });
+  if (vis.length > 4) shown.push('<span class="ch-ev-badge ch-ev-more">+' + (vis.length - 4) + '</span>');
+  return shown.join('');
+}
+
+// One run of consecutive non-chat events -> a single collapsed super-group with
+// per-type sub-groups. Honors hidden types, inspect mode, and search (noGroup).
+function renderEventCluster(evs, opts) {
+  var order = [], byType = {};
+  evs.forEach(function (b) {
+    if (chHidden(b.type, opts)) return;
+    if (!byType[b.type]) { byType[b.type] = []; order.push(b.type); }
+    byType[b.type].push(b);
+  });
+  var total = order.reduce(function (n, t) { return n + byType[t].length; }, 0);
+  if (!total) return '';                                  // whole cluster hidden away
+  // Inspect + search flatten so every block (and match) stays individually visible.
+  if (opts.inspect || opts.noGroup) {
+    return evs.map(function (b) { return chHidden(b.type, opts) ? '' : renderBlock(b, opts); }).join('');
+  }
+  // Sub-folds follow DOCUMENT ORDER: one fold per contiguous same-type run, so an
+  // edit,notice,edit sequence keeps the notice between the two edits instead of hoisting
+  // both edits above it (RC6). The collapsed super-group summary above still shows per-type
+  // totals (order/byType), so the count badges are unchanged.
+  var vis = evs.filter(function (b) { return !chHidden(b.type, opts); });
+  var subs = [];
+  for (var i = 0; i < vis.length;) {
+    var t = vis[i].type, run = [];
+    while (i < vis.length && vis[i].type === t) { run.push(vis[i]); i++; }
+    var inner = run.map(function (b) { return renderBlock(b, opts); }).join('');
+    subs.push(chatFold('<span class="ch-runlabel">' + esc(chEvLabel(t)) + ' \u00d7' + run.length + '</span>',
+      inner, 'ch-eventsub ch-ev-' + t, chIsOpen(t, opts), 'data-runtype="' + esc(t) + '"'));
+  }
+  // A collapsed machinery group should say what it hides \u2014 surface the most salient concrete
+  // item (the last edited file, or an error) beside the count badges (S5). Edits arrive as
+  // structured 'edit' blocks in history and as "Applied edit to X" notices in the live stream.
+  var lead = '';
+  if (byType.edit && byType.edit.length) lead = 'edited ' + shortPath(byType.edit[byType.edit.length - 1].file || '');
+  else if (byType.notice) {
+    for (var j = byType.notice.length - 1; j >= 0; j--) {
+      var nm = (byType.notice[j].text || '').match(/^Applied edit to (.+)$/);
+      if (nm) { lead = 'edited ' + shortPath(nm[1].replace(/\.$/, '').trim()); break; }
+    }
+  }
+  if (!lead && byType.error && byType.error.length) lead = 'error';
+  var head = '<span class="ch-ev-icon" aria-hidden="true">\u2699</span>'
+    + '<span class="ch-ev-summary">' + evSummaryHtml(order, byType) + '</span>'
+    + (lead ? '<span class="ch-ev-lead">' + esc(lead) + '</span>' : '');
+  return chatFold(head, subs.join(''), 'ch-events', chIsOpen('events', opts), 'data-runtype="events"');
+}
+
+// Partition the stream into chat runs (inline) and event clusters (super-grouped),
+// preserving document order. Chat keeps the consecutive-same-type run collapse.
+function renderItemsFlat(items, opts) {
   var html = [], k = 0;
   while (k < items.length) {
-    var t = items[k].type, run = [items[k]];
-    k++;
-    while (k < items.length && items[k].type === t) { run.push(items[k]); k++; }
-    var inner = run.map(function (b) { return renderBlock(b, opts); }).join('');
-    if (run.length >= 2 && !opts.inspect && !opts.noGroup) {
+    var t = items[k].type;
+    if (chIsEvent(t)) {
+      var run = [];
+      while (k < items.length && chIsEvent(items[k].type)) { run.push(items[k]); k++; }
+      html.push(renderEventCluster(run, opts));
+      continue;
+    }
+    if (chHidden(t, opts)) { k++; continue; }
+    var run2 = [items[k]]; k++;
+    while (k < items.length && items[k].type === t) { run2.push(items[k]); k++; }
+    var inner = run2.map(function (b) { return renderBlock(b, opts); }).join('');
+    if (run2.length >= 2 && !opts.inspect && !opts.noGroup) {
       var side = (t === 'user' || t === 'command') ? ' ch-side-user' : '';
-      html.push(chatFold('<span class="ch-runlabel">' + esc(t) + ' \u00d7' + run.length + '</span>',
+      html.push(chatFold('<span class="ch-runlabel">' + esc(t) + ' \u00d7' + run2.length + '</span>',
         inner, 'ch-run' + side, chIsOpen(t, opts), 'data-runtype="' + t + '"'));
     } else {
       html.push(inner);
     }
   }
   return html.join('');
+}
+
+// Turn-level partition, shared by Live and History so both read the same (RC11a). Each
+// user/command opens a new turn that runs until the next one, wrapping [prompt \u00b7 machinery \u00b7
+// reply] in one .ch-turn separated by a hairline \u2014 the clean request/response break-out
+// (I5/I7). Leading machinery before the first prompt forms its own turn. Search/inspect stay
+// flat (they flatten the whole stream for scanning). .ch-turn is itself a flex column so the
+// bubbles keep their align-self left/right sides (S2) inside each turn.
+function renderItems(items, opts) {
+  opts = opts || {};
+  if (opts.inspect || opts.noGroup) return renderItemsFlat(items, opts);
+  var turns = [], cur = null;
+  for (var i = 0; i < items.length; i++) {
+    var ty = items[i].type;
+    if (ty === 'user' || ty === 'command') { cur = [items[i]]; turns.push(cur); }
+    else { if (!cur) { cur = []; turns.push(cur); } cur.push(items[i]); }
+  }
+  return turns.map(function (t) {
+    var inner = renderItemsFlat(t, opts);
+    return inner ? '<div class="ch-turn">' + inner + '</div>' : '';
+  }).join('');
 }
 
 function renderBlocks(blocks, opts) {
@@ -3410,6 +5161,9 @@ function renderBlocks(blocks, opts) {
     var label = [s.startedAt ? 'chat \u00b7 ' + s.startedAt : 'chat'];
     if (s.model) label.push(s.model);
     label.push(msgs + ' msg' + (msgs === 1 ? '' : 's'));
+    // so a collapsed session says what it did, not just how many messages (S5)
+    var gst = reduceSession(g.items);
+    if (gst.lastEdit) label.push('edited ' + shortPath(gst.lastEdit));
     var badge = (opts.inspect && g.session)
       ? ' <span class="ch-rule">session</span> <span class="ch-loc">' + chatLoc(g.session) + '</span>' : '';
     var gc = q ? '' : ' collapsed', gb = q ? '' : ' hidden';
@@ -3428,7 +5182,7 @@ function renderBlocks(blocks, opts) {
 }
 
 var CH = {
-  blocks: [], src: '', hideReasoning: true, inspect: false, query: '',
+  blocks: [], src: '', hideReasoning: true, inspect: false, query: '', hidden: {},
   typeOpen: { user: true, assistant: true, command: false, edit: false, reasoning: false, unmatched: false }
 };
 
@@ -3464,9 +5218,8 @@ function chatHistoryEnter() {
     chips.addEventListener('click', function (e) {
       var btn = e.target.closest('.chtype'); if (!btn) return;
       var t = btn.dataset.type;
-      CH.typeOpen[t] = !CH.typeOpen[t];
-      chBulkType(t, CH.typeOpen[t]);
-      btn.classList.toggle('open', CH.typeOpen[t]);
+      CH.hidden[t] = !CH.hidden[t];   // filter: hide this event type entirely
+      chatHistoryRender();
     });
   }
   var tg = document.getElementById('chTopToggle');
@@ -3522,7 +5275,7 @@ async function chatHistoryLoad() {
 
 function chatHistoryRender() {
   var c = document.getElementById('chatHistory');
-  c.innerHTML = renderBlocks(CH.blocks, { hideReasoning: CH.hideReasoning, inspect: CH.inspect, typeOpen: CH.typeOpen, query: CH.query });
+  c.innerHTML = renderBlocks(CH.blocks, { hideReasoning: CH.hideReasoning, inspect: CH.inspect, typeOpen: CH.typeOpen, query: CH.query, hidden: CH.hidden });
   c.querySelectorAll('[data-collapse]').forEach(function (head) {
     function toggle() {
       var collapsed = head.classList.toggle('collapsed');
@@ -3563,27 +5316,30 @@ function chFoldSet(head, open) {
 function chBulkFolds(scope, open) {
   scope.querySelectorAll('.ch-foldhead').forEach(function (h) { chFoldSet(h, open); });
 }
-function chBulkType(type, open) {
-  var c = document.getElementById('chatHistory'); if (!c) return;
-  var cls = CH_CLS[type] || ('ch-' + type);
-  c.querySelectorAll('.' + cls + '>.ch-foldhead, .ch-run[data-runtype="' + type + '"]>.ch-foldhead')
-    .forEach(function (h) { chFoldSet(h, open); });
-}
 function chBulkAll(open) {
   var c = document.getElementById('chatHistory'); if (!c) return;
   c.querySelectorAll('.ch-foldhead').forEach(function (h) { chFoldSet(h, open); });
   Object.keys(CH.typeOpen).forEach(function (t) { CH.typeOpen[t] = open; });
   chRenderTypeChips();
 }
+// Filter chips: one per EVENT type present in the history. Tapping a chip HIDES
+// that type entirely (dropped from the stream + its super-group), tap again to
+// show. Chat (user/assistant) is never hidden; reasoning has its own thinking
+// toggle. "off" = currently hidden.
+var CH_EVENT_ORDER = ['command', 'edit', 'notice', 'error', 'tokens', 'file', 'confirmation', 'prompt', 'unmatched'];
 function chRenderTypeChips() {
   var box = document.getElementById('chTypeChips'); if (!box) return;
   var present = {};
-  CH.blocks.forEach(function (b) { if (CH_CLS[b.type] && b.type !== 'reasoning') present[b.type] = 1; });
-  var order = ['user', 'assistant', 'command', 'edit', 'unmatched'];
-  var disp = { unmatched: 'unparsed' };
-  box.innerHTML = order.filter(function (t) { return present[t]; }).map(function (t) {
-    var open = chIsOpen(t, { typeOpen: CH.typeOpen });
-    return '<button class="chtype' + (open ? ' open' : '') + '" data-type="' + t + '">' + esc(disp[t] || t) + '</button>';
+  CH.blocks.forEach(function (b) { if (chIsEvent(b.type) && b.type !== 'reasoning') present[b.type] = 1; });
+  var chips = CH_EVENT_ORDER.filter(function (t) { return present[t]; });
+  var row = document.getElementById('chFilterRow');
+  if (row) row.hidden = !chips.length;
+  box.innerHTML = chips.map(function (t) {
+    var hidden = !!CH.hidden[t];
+    return '<button class="chtype' + (hidden ? ' off' : '') + '" data-type="' + t
+      + '" aria-pressed="' + (hidden ? 'true' : 'false')
+      + '" title="' + (hidden ? 'hidden — tap to show' : 'shown — tap to hide') + '">'
+      + esc(chEvLabel(t)) + '</button>';
   }).join('');
 }
 
@@ -3686,6 +5442,164 @@ function systemPoll() {
 
 function systemEnter() { clearTimeout(SYS.timer); systemPoll(); }
 
+/* ===================== Dev page (consolidated, dev-gated, read-only) ======= */
+// DEV state is declared up top (before the first route()) so devEnter/devLeave are
+// safe during the initial cold load. JS errors are captured globally (see
+// devErrorWire) but only surfaced while effective dev mode is on.
+
+function devInDevMode() { return !!(window._devState && window._devState.mode === 'dev'); }
+
+function devEnter() {
+  DEV.open = true;
+  // Surface the API call log into this page's render target.
+  if (window.lkRenderApiLog) window.lkRenderApiLog();
+  devRenderErrors();
+  if (window._lastStatus) devOnPoll(window._lastStatus);
+  if (!DEV._wired) devWire();
+  // Auto-fetch environment info on first open (cheap, dev-gated).
+  if (!DEV.infoLoaded) devFetchInfo();
+}
+function devLeave() { DEV.open = false; }
+
+function devWire() {
+  DEV._wired = true;
+  var on = function (id, fn) { var e = document.getElementById(id); if (e) e.addEventListener('click', fn); };
+  on('devInfoRefresh', function () { devFetchInfo(); });
+  on('devProbeBtn', function () { devProbe(); });
+  on('devErrClear', function () { DEV.errors = []; devRenderErrors(); });
+  var pi = document.getElementById('devProbeInput');
+  if (pi) pi.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); devProbe(); } });
+}
+
+// ---- Environment & paths + effective config -------------------------------
+function devFetchInfo(body) {
+  if (!devInDevMode()) return Promise.resolve(null);
+  var target = document.getElementById('devInfoBody');
+  if (target && !body) target.innerHTML = '<div class="gmuted">loading…</div>';
+  return lkApi('system/dev-info', body || {}, { source: 'dev', returnError: true }).then(function (r) {
+    if (!r || r.ok === false || !r.info) {
+      if (target && !body) target.innerHTML = '<div class="gmuted">unavailable (dev mode required)</div>';
+      return r;
+    }
+    DEV.infoLoaded = true;
+    if (!body) devRenderInfo(r.info);   // a probe-only call leaves the env view intact
+    return r;
+  });
+}
+
+function devToolRows(tools) {
+  var names = Object.keys(tools || {}).sort();
+  if (!names.length) return '<div class="gmuted">no tools reported</div>';
+  return '<table class="dev-tools"><thead><tr><th>tool</th><th>present</th><th>version</th><th>path</th></tr></thead><tbody>'
+    + names.map(function (n) {
+      var t = tools[n] || {};
+      var badge = t.present ? '<span class="dev-badge ok">yes</span>' : '<span class="dev-badge warn">no</span>';
+      return '<tr><td class="mono">' + esc(n) + '</td><td>' + badge + '</td>'
+        + '<td class="mono">' + esc(t.version || '—') + '</td>'
+        + '<td class="mono dev-pathcell">' + esc(t.path || '—') + '</td></tr>';
+    }).join('') + '</tbody></table>';
+}
+
+function devPathRows(paths) {
+  var names = Object.keys(paths || {});
+  if (!names.length) return '<div class="gmuted">no paths reported</div>';
+  var flag = function (label, v) {
+    return '<span class="dev-badge ' + (v ? 'ok' : 'warn') + '">' + label + (v ? '' : '✗') + '</span>';
+  };
+  return '<table class="dev-paths"><thead><tr><th>name</th><th>path</th><th>facts</th></tr></thead><tbody>'
+    + names.map(function (n) {
+      var p = paths[n] || {};
+      var facts = flag('exists', p.exists) + ' ' + flag('read', p.readable) + ' ' + flag('write', p.writable);
+      return '<tr><td class="mono">' + esc(n) + '</td>'
+        + '<td class="mono dev-pathcell">' + esc(p.path || '—') + '</td>'
+        + '<td class="dev-facts">' + facts + '</td></tr>';
+    }).join('') + '</tbody></table>';
+}
+
+function devRenderInfo(info) {
+  var target = document.getElementById('devInfoBody');
+  if (target) {
+    var head = '<dl class="kv dev-kv"><dt>python</dt><dd class="mono">' + esc(info.python || '—') + '</dd>'
+      + '<dt>platform</dt><dd class="mono">' + esc(info.platform || '—') + '</dd></dl>';
+    target.innerHTML = head
+      + '<div class="dev-subh">Tools</div>' + devToolRows(info.tools)
+      + '<div class="dev-subh">Paths</div>' + devPathRows(info.paths);
+  }
+  var cfg = document.getElementById('devConfig');
+  if (cfg) {
+    try { cfg.textContent = JSON.stringify(info.config || {}, null, 2); }
+    catch (e) { cfg.textContent = '(could not serialize config)'; }
+  }
+}
+
+// ---- safe_path probe ------------------------------------------------------
+function devProbe() {
+  var inp = document.getElementById('devProbeInput');
+  var out = document.getElementById('devProbeResult');
+  if (!inp || !out) return;
+  var val = inp.value;
+  if (!val.trim()) { out.innerHTML = '<div class="gmuted">enter a path to probe</div>'; return; }
+  out.innerHTML = '<div class="gmuted">probing…</div>';
+  devFetchInfo({ probe: val }).then(function (r) {
+    if (!r || r.ok === false || !r.info || !r.info.probe) {
+      out.innerHTML = '<div class="gmuted">no verdict (dev mode required)</div>';
+      return;
+    }
+    var p = r.info.probe;
+    var verdict = p.allowed
+      ? '<span class="dev-badge ok">ALLOWED</span>'
+      : '<span class="dev-badge bad">DENIED</span>';
+    out.innerHTML = '<div class="dev-probe-verdict">' + verdict + '</div>'
+      + '<dl class="kv dev-kv">'
+      + '<dt>input</dt><dd class="mono">' + esc(p.input || val) + '</dd>'
+      + '<dt>root</dt><dd class="mono">' + esc(p.root || '—') + '</dd>'
+      + '<dt>resolved</dt><dd class="mono">' + esc(p.resolved || '—') + '</dd>'
+      + '<dt>reason</dt><dd>' + esc(p.reason || '—') + '</dd>'
+      + '</dl>';
+  });
+}
+
+// ---- poll inspector -------------------------------------------------------
+function devOnPoll(d) {
+  if (!DEV.open) return;
+  var raw = document.getElementById('devPollRaw');
+  if (raw) { try { raw.textContent = JSON.stringify(d, null, 2); } catch (e) { raw.textContent = '(could not serialize status)'; } }
+  var meta = document.getElementById('devPollMeta');
+  if (meta) {
+    var ms = Math.max(1, (typeof SETTINGS !== 'undefined' && SETTINGS.refresh) || 2) * 1000;
+    meta.textContent = 'interval ' + ms + 'ms · updated ' + new Date().toLocaleTimeString();
+  }
+}
+
+// ---- JS error capture (cross-page; recorded only while dev mode is on) -----
+function devRecordError(msg) {
+  if (!devInDevMode()) return;            // user mode: capture nothing, leak nothing
+  DEV.errors.push({ ts: Date.now(), msg: String(msg) });
+  if (DEV.errors.length > DEV.errCap) DEV.errors.shift();
+  try { notify({ level: 'error', source: 'js-error', msg: String(msg) }); } catch (_) {}
+  devRenderErrors();
+}
+function devRenderErrors() {
+  var el = document.getElementById('devErrList');
+  if (!el) return;
+  if (!DEV.errors.length) { el.innerHTML = '<div class="gmuted">no errors captured</div>'; return; }
+  el.innerHTML = DEV.errors.slice().reverse().map(function (e) {
+    var t = new Date(e.ts).toLocaleTimeString();
+    return '<div class="dev-err"><span class="dev-err-t mono">' + esc(t) + '</span><span class="dev-err-m">' + esc(e.msg) + '</span></div>';
+  }).join('');
+}
+(function devErrorWire() {
+  window.addEventListener('error', function (e) {
+    var where = e.filename ? ' (' + e.filename + ':' + (e.lineno || 0) + ')' : '';
+    devRecordError((e.message || 'unknown error') + where);
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e.reason;
+    var msg = (r && r.message) || (typeof r === 'string' ? r : '') || 'unhandled rejection';
+    devRecordError('Unhandled rejection: ' + msg);
+  });
+})();
+
 /* ===================== aider config (Phase 1a: store + catalogs) ========== */
 var AID = { store: null };
 var BP = { index: -1, files: [], origName: '', opts: {}, keys: { arch: '', editor: '', weak: '' } };
@@ -3716,6 +5630,7 @@ function effectiveHTML(eff) {
   var extra = '';
   if (eff.flags) extra += '<div class="yline ycomment"><span class="ytext"># + cli flags: ' + esc(eff.flags) + '</span></div>';
   if (eff.files) extra += '<div class="yline ycomment"><span class="ytext"># + files: ' + esc(eff.files) + '</span></div>';
+  if (eff.fallbacks && eff.fallbacks.length) extra += '<div class="yline ycomment"><span class="ytext"># + OpenRouter fallback (.aider.model.settings.yml): ' + esc(eff.fallbacks.join(', ')) + '</span></div>';
   return '<div class="effview"><div class="effh">.aider.conf.yml — effective for ' + esc(eff.name) + '</div>'
     + layerLegendHTML()
     + '<div class="yaml">' + (lines || '<div class="gmuted"># no options set</div>') + extra + '</div></div>';
@@ -3798,7 +5713,18 @@ function aiderRender() {
 
   body.innerHTML = dls + head + nav + sections;
   body.querySelectorAll('.asec').forEach(function (sec) {
-    sec.querySelector('.asec-head').addEventListener('click', function () { toggleSection(sec.dataset.sec); });
+    sec.querySelector('.asec-head').addEventListener('click', function (e) {
+      // Tapping a PINNED header re-orients (scrolls the section back to the pin
+      // line) instead of collapsing it — matches the global .card-h-toggle
+      // behaviour so a pinned aider header isn't a destructive collapse trap. The
+      // chevron always toggles.
+      if (!e.target.closest('.asec-chev') && e.currentTarget.classList.contains('stuck')) {
+        var pinTop = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--pin-top'), 10) || 112;
+        window.scrollTo({ top: window.scrollY + sec.getBoundingClientRect().top - pinTop, behavior: 'smooth' });
+        return;
+      }
+      toggleSection(sec.dataset.sec);
+    });
     if (sec.dataset.open) wireSection(sec.dataset.sec, sec.querySelector('.asec-body'));
   });
   body.querySelectorAll('.aseclink[data-go]').forEach(function (b) { b.addEventListener('click', function () { gotoSection(b.dataset.go); }); });
@@ -3810,7 +5736,6 @@ var SECTION_DESC = {
   defaults: 'Options here layer around every blueprint. Base is the floor a blueprint can override; Override always wins over the blueprint. Effective order: base → blueprint → override.',
   blocks: 'The reference data blueprints are built from. You rarely edit these directly.',
   keys: 'API keys live in keys.list. Each is a reference, a supplier var (e.g. GEMINI_API_KEY), the key, and a note. A blueprint attaches keys by reference; at launch the keys are written to the repo’s .env. Values are masked here.',
-  tools: 'Live provider integrations, added after the config layer: aider’s own tools first, then OpenRouter, then others.',
 };
 
 function sectionBodyHTML(id) {
@@ -3819,7 +5744,6 @@ function sectionBodyHTML(id) {
   if (id === 'defaults') return desc + layerLegendHTML() + defaultsCardHTML();
   if (id === 'blocks') return desc + blocksBodyHTML();
   if (id === 'keys') return desc + keysCardHTML();
-  if (id === 'tools') return desc + placeholdersHTML();
   return '';
 }
 
@@ -3898,12 +5822,6 @@ function keysCardHTML() {
     + '<label class="afield"><span>note</span><input class="hinput akeydesc" placeholder="optional"></label>'
     + '<div class="af-act"><button class="clink keyaddsave" data-write>save</button><button class="clink acancel">cancel</button></div></div>'
     + '<div class="arows">' + (rows || '<div class="gmuted">no keys yet</div>') + '</div></div>';
-}
-
-function placeholdersHTML() {
-  return '<div class="placeholder aext">aider tools — version, model list, launch check <span class="aext-tag">next</span></div>'
-    + '<div class="placeholder aext">OpenRouter — live catalog &amp; quota <span class="aext-tag">planned</span></div>'
-    + '<div class="placeholder aext">Other providers <span class="aext-tag">planned</span></div>';
 }
 
 function optionWidgetHTML(o, val) {
@@ -4116,7 +6034,7 @@ function syncLive(aider) {
       var bits = [];
       if (aider.blueprint) bits.push(esc(aider.blueprint));
       bits.push('session ' + esc(aider.session || 'la-aider'));
-      if (aider.started) bits.push('up ' + esc(fmtDur((Date.now() / 1000) - aider.started)));
+      if (aider.started) bits.push('up ' + esc(dur((Date.now() / 1000) - aider.started)));
       if (aider.pids && aider.pids.length) bits.push('pid ' + esc(aider.pids.join(', ')));
       sp.className = 'live-session running';
       sp.innerHTML = '<span class="live-dot"></span><span>running — ' + bits.join(' <span class="adot">·</span> ') + '</span>';
@@ -4131,10 +6049,19 @@ function syncLive(aider) {
   }
   var inWrap = document.getElementById('liveInputWrap');
   if (inWrap) inWrap.hidden = !aider.active;
+  // Session controls only mean anything during a live turn — disable when idle so
+  // Exit/Interrupt/Force-stop/Kill can't be tapped with no session (.clink:disabled).
+  ['liveExit', 'liveInterrupt', 'liveTerm', 'liveKill'].forEach(function (id) {
+    var b = document.getElementById(id); if (b) b.disabled = !aider.active;
+  });
   // swap the shared panel: launcher when idle, session info when live (collapse stays manual)
   var launchPane = document.getElementById('liveLaunchPane'), sessPane = document.getElementById('liveSessionPane');
   if (launchPane) launchPane.hidden = !!aider.active;
   if (sessPane) sessPane.hidden = !aider.active;
+  // Header status chip: idle when no session; the stream (liveRenderedUpdate) refines it to
+  // ready/working/awaiting while live. Seed 'ready' on activation until the first chunk lands.
+  if (!aider.active) liveSetStatus('idle');
+  else if (!LIVE.status || LIVE.status === 'idle') liveSetStatus('ready');
   if (!aider.active) liveSheetClose();
 }
 
@@ -4153,7 +6080,8 @@ function liveRender() {
   var body = document.getElementById('liveBody');
   if (!body) return;
   body.innerHTML =
-    '<div class="alist live-card"><div class="card-h">Session'
+    '<div class="alist live-card"><div class="card-h"><span class="card-h-title">Session</span>'
+    + '<span id="liveStatus" class="sess-status" title="aider status" hidden></span>'
     + '<button class="info-i" data-info="sessInfo" aria-label="info">\u24d8</button>'
     + '<button class="card-fold" data-cardfold="liveCardBody" aria-label="collapse">\u25be</button></div>'
     + '<div class="card-info" id="sessInfo" hidden>When idle this panel launches a blueprint — it writes the effective <span class="mono">.aider.conf.yml</span> (forced <span class="mono">--no-pretty</span>) and launches it in a tmux session via the configured engine. While live it shows the running session and model. <span class="mono">view</span> toggles rendered \u21c4 raw; the <span class="mono">\u22ef</span> menu holds commands, files and session controls; <span class="mono">\u2328</span> is a symbol keyboard. Attach with <span class="mono">tmux attach -t la-aider</span>.</div>'
@@ -4161,10 +6089,10 @@ function liveRender() {
     + '<div id="liveLaunchPane">' + launcherBarHTML() + '</div>'
     + '<div id="liveSessionPane" hidden>'
     + '<div id="liveSession" class="live-session idle"><span class="live-dot"></span><span class="gmuted">no session running</span></div>'
-    + '<div id="liveSessInfo" class="live-sessinfo"></div>'
     + '</div></div>'
     + '<div id="liveState" class="live-state" hidden></div>'
-    + '<div class="live-toolbar"><button id="liveFontDn" class="lc-btn" title="smaller text">A\u2212</button>'
+    + '<div class="live-toolbar"><span id="liveModelTag" class="live-modeltag" title="model"></span>'
+    + '<button id="liveFontDn" class="lc-btn" title="smaller text">A\u2212</button>'
     + '<button id="liveFontUp" class="lc-btn" title="larger text">A+</button>'
     + '<button id="liveKbdToggle" class="lc-btn" title="symbol keyboard">\u2328</button>'
     + '<button id="liveViewToggle" class="lc-btn" title="rendered / raw">view: raw</button>'
@@ -4173,13 +6101,15 @@ function liveRender() {
     + '<div id="liveRendered" class="live-rendered"><div id="liveCommitted"></div><div id="liveTail"></div></div>'
     + '<div id="liveLog" class="live-log" hidden></div>'
     + '<div id="liveKbd" class="live-kbd" hidden></div>'
+    + '<div id="liveAction" class="live-action" hidden></div>'
     + '<div id="liveInputWrap" class="live-inputwrap" hidden>'
+    + '<span id="liveInputDot" class="live-input-dot st-idle" aria-hidden="true"></span>'
     + '<button id="liveSheetBtn" class="lc-btn live-menu" title="commands & controls" aria-label="menu">\u22ef</button>'
-    + '<input id="liveInput" class="hinput" placeholder="message aider… (Enter to send)" autocapitalize="off" autocorrect="off" spellcheck="false">'
+    + '<textarea id="liveInput" class="hinput live-input" rows="1" placeholder="message aider… (Enter to send · Shift+Enter newline)" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>'
     + '<button id="liveSend" class="clink launchbtn">send</button>'
     + '</div>'
     + '</div>'
-    + '<div id="liveSheet" class="sheet" hidden>'
+    + '<div id="liveSheet" class="live-sheet" hidden>'
     + '<div class="sheet-scrim" data-sheetclose></div>'
     + '<div class="sheet-panel">'
     + '<div class="sheet-tabs">'
@@ -4191,22 +6121,32 @@ function liveRender() {
     + '<div class="sheet-body">'
     + '<div class="sheet-pane" data-pane="cmd">'
     + '<div id="cmdTip" class="cmd-tip" hidden></div>'
+    + '<input id="cmdFilter" class="hinput cmd-filter" placeholder="filter commands…" aria-label="filter commands" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search">'
     + '<div id="cmdPalette" class="cmd-palette"></div>'
+    + '<div id="cmdDetail" class="cmd-detail" hidden></div>'
     + '</div>'
     + '<div class="sheet-pane" data-pane="files" hidden>'
+    + '<div class="live-files-h">in chat</div>'
+    + '<div id="liveFiles" class="live-files"></div>'
+    + '<div class="live-files-h live-add-h">add a file</div>'
     + '<div id="liveFileAdd" class="live-fileadd">'
     + '<input id="liveAddInput" class="hinput" placeholder="path to add…" autocapitalize="off" autocorrect="off" spellcheck="false">'
     + '<button id="liveAddBtn" class="clink lc-btn">/add</button>'
     + '<button id="liveAddRoBtn" class="clink lc-btn">/read-only</button>'
     + '</div>'
-    + '<div id="liveFiles" class="live-files"></div>'
+    + '<button id="livePickToggle" class="clink lc-btn live-pick-toggle">browse files…</button>'
+    + '<div id="livePick" class="live-pick" hidden><div id="livePickCrumb" class="live-pick-crumb"></div><div id="livePickList" class="live-pick-list"></div></div>'
     + '</div>'
     + '<div class="sheet-pane" data-pane="session" hidden>'
+    + '<div id="liveSessInfo" class="live-sessinfo sheet-sessinfo"></div>'
     + '<div id="liveControls" class="live-controls">'
-    + '<button id="liveInterrupt" class="clink lc-btn">interrupt (Ctrl-C)</button>'
-    + '<button id="liveExit" class="clink lc-btn">/exit</button>'
-    + '<button id="liveTerm" class="clink lc-btn lc-warn">end aider (PID)</button>'
-    + '<button id="liveKill" class="clink lc-btn lc-bad">kill session</button>'
+    + '<div class="lc-ctrl"><button id="liveExit" class="clink lc-btn lc-primary" aria-describedby="liveExitSub">Exit aider</button><div id="liveExitSub" class="lc-sub">quit cleanly · sends /exit</div></div>'
+    + '<div class="lc-ctrl"><button id="liveInterrupt" class="clink lc-btn" aria-describedby="liveInterruptSub">Interrupt</button><div id="liveInterruptSub" class="lc-sub">stop the current action · Ctrl-C</div></div>'
+    + '<div class="lc-zone-danger" role="group" aria-label="force stop">'
+    + '<div class="lc-danger-h">force stop <span>if it won’t respond</span></div>'
+    + '<div class="lc-ctrl"><button id="liveTerm" class="clink lc-btn lc-warn" aria-describedby="liveTermSub">Force-stop aider</button><div id="liveTermSub" class="lc-sub">SIGTERM, then SIGKILL after 1s</div></div>'
+    + '<div class="lc-ctrl"><button id="liveKill" class="clink lc-btn lc-bad" aria-describedby="liveKillSub">Kill session</button><div id="liveKillSub" class="lc-sub">destroys the tmux session</div></div>'
+    + '</div>'
     + '</div>'
     + '</div></div></div>';
   wireLive(body);
@@ -4217,7 +6157,7 @@ function liveRender() {
   var cm = document.getElementById('liveCommitted');
   if (cm) cm.innerHTML = LIVE.committedHtml;
   var rd = document.getElementById('liveRendered');
-  if (rd) rd.addEventListener('click', liveFoldClick); // one delegated handler for [data-collapse]
+  if (rd) { rd.addEventListener('click', liveFoldClick); rd.addEventListener('click', liveStateClick); } // folds + inline confirm/drop buttons
   var ls = document.getElementById('liveState');
   if (ls) ls.addEventListener('click', liveStateClick); // confirmation responses + open-files
   var lf = document.getElementById('liveFiles');
@@ -4244,35 +6184,93 @@ function liveFoldClick(e) {
   var head = e.target.closest && e.target.closest('[data-collapse]');
   if (!head || !document.getElementById('liveRendered').contains(head)) return;
   head.classList.toggle('collapsed');
+  head.setAttribute('aria-expanded', head.classList.contains('collapsed') ? 'false' : 'true');
   var body = head.nextElementSibling;
   if (body) body.classList.toggle('hidden');
+  // Tail heads carry a stable data-foldkey (assigned in liveTailFoldRestore). Record the
+  // user's choice — open OR collapsed — so it survives the innerHTML rewrite each chunk (RC5).
+  // Committed heads have no key and don't need it (their DOM is never recomputed).
+  var tl = document.getElementById('liveTail');
+  var key = head.getAttribute('data-foldkey');
+  if (key && tl && tl.contains(head)) LIVE.tailOpen[key] = !head.classList.contains('collapsed');
 }
 
-// Render the catalog as a palette: pinned commands first, each with pin (★) and help (?) toggles.
-function renderCmdPalette() {
+// A fold's stable identity within the in-flight tail: its type token (the ch-* classes that
+// name the block, minus layout-only ones) plus its occurrence index among same-type folds in
+// document order. Position-based, NOT text-based — the tail's text grows char-by-char each
+// chunk, but folds only ever append at the streaming frontier, so an existing fold keeps its
+// (type, occurrence) across chunks. Nested heads count too; order is deterministic.
+function liveFoldType(box) {
+  return Array.prototype.filter.call(box.classList, function (c) {
+    return c !== 'ch-fold' && c !== 'ch-side-user';
+  }).join('.');
+}
+// Re-key the freshly re-rendered tail and re-apply any fold state the user set this turn.
+function liveTailFoldRestore(tl) {
+  var counts = {};
+  tl.querySelectorAll('.ch-foldhead').forEach(function (head) {
+    var box = head.parentElement;
+    if (!box) return;
+    var type = liveFoldType(box);
+    var key = type + '#' + (counts[type] = (counts[type] || 0) + 1) + '';   // 1-based occurrence
+    head.setAttribute('data-foldkey', key);
+    if (!Object.prototype.hasOwnProperty.call(LIVE.tailOpen, key)) return;   // no user override
+    var open = LIVE.tailOpen[key];
+    head.classList.toggle('collapsed', !open);
+    head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    var body = head.nextElementSibling;
+    if (body) body.classList.toggle('hidden', !open);
+  });
+}
+
+var CMD_GROUPS = ['files', 'mode', 'models', 'git', 'shell', 'context', 'meta'];
+var CMD_GROUP_LABEL = { files: 'files', mode: 'chat mode', models: 'models', git: 'git', shell: 'shell', context: 'context', meta: 'meta' };
+
+function cmdItemHtml(c) {
+  var pinned = CMD.pins.indexOf(c.name) >= 0;
+  return '<div class="cmd-item">'
+    + '<button class="cmd-pick" data-pick="' + escAttr(c.name) + '">' + esc(c.name)
+    + (c.args ? ' <span class="cmd-args mono">' + esc(c.args) + '</span>' : '') + '</button>'
+    + '<button class="cmd-help" data-help="' + escAttr(c.name) + '" title="what it does" aria-label="help">?</button>'
+    + '<button class="cmd-star' + (pinned ? ' on' : '') + '" data-star="' + escAttr(c.name) + '" title="pin" aria-label="pin">★</button>'
+    + '</div>';
+}
+function cmdGroupHtml(label, cmds) {
+  if (!cmds.length) return '';
+  return '<div class="cmd-group"><div class="cmd-grouphead">' + esc(label) + '</div>'
+    + cmds.map(cmdItemHtml).join('') + '</div>';
+}
+// Grouped, filterable command list: a pinned section first, then one section per
+// category. Filter is a substring on name + help.
+function renderCmdPalette(q) {
   var el = document.getElementById('cmdPalette');
   if (!el) return;
-  var pins = CMD.pins;
-  var cmds = AIDER_COMMANDS.slice().sort(function (a, b) {
-    var pa = pins.indexOf(a.name), pb = pins.indexOf(b.name);
-    if ((pa >= 0) !== (pb >= 0)) return pa >= 0 ? -1 : 1; // pinned first
-    if (pa >= 0 && pb >= 0) return pa - pb;               // by pin order
-    return 0;                                             // otherwise catalog order
+  q = (q || '').trim().toLowerCase();
+  function match(c) { return !q || (c.name + ' ' + c.help).toLowerCase().indexOf(q) !== -1; }
+  var html = cmdGroupHtml('pinned', CMD.pins.map(aiderCommand).filter(Boolean).filter(match));
+  CMD_GROUPS.forEach(function (g) {
+    html += cmdGroupHtml(CMD_GROUP_LABEL[g] || g, AIDER_COMMANDS.filter(function (c) {
+      return c.group === g && CMD.pins.indexOf(c.name) < 0 && match(c);
+    }));
   });
-  el.innerHTML = cmds.map(function (c) {
-    var pinned = pins.indexOf(c.name) >= 0;
-    var chips = c.name === '/chat-mode'
-      ? '<div class="cmd-vals">' + ['code', 'ask', 'architect', 'context'].map(function (v) {
-          return '<button class="cmd-val" data-val="/chat-mode ' + v + '">' + v + '</button>';
-        }).join('') + '</div>' : '';
-    return '<div class="cmd-item">'
-      + '<button class="cmd-pick" data-pick="' + esc(c.name) + '">' + esc(c.name) + '</button>'
-      + '<button class="cmd-star' + (pinned ? ' on' : '') + '" data-star="' + esc(c.name) + '" title="pin">\u2605</button>'
-      + '<button class="cmd-help" data-help="' + esc(c.name) + '" title="help">?</button>'
-      + '<div class="cmd-helprow" data-helprow="' + esc(c.name) + '" hidden>'
-      + '<span class="cmd-args mono">' + esc(c.args || '(no args)') + '</span> — ' + esc(c.help) + chips
-      + '</div></div>';
-  }).join('');
+  el.innerHTML = html || '<div class="cmd-none gmuted">no commands match “' + esc(q) + '”</div>';
+}
+
+// Shared detail line (bottom of the pane): args + help for the inspected command,
+// plus /chat-mode value shortcuts — replaces the per-row inline expansion.
+function cmdShowDetail(name) {
+  var el = document.getElementById('cmdDetail');
+  if (!el) return;
+  var c = aiderCommand(name);
+  if (!c) { el.hidden = true; el.innerHTML = ''; return; }
+  var chips = c.name === '/chat-mode'
+    ? '<div class="cmd-vals">' + ['code', 'ask', 'architect', 'context'].map(function (v) {
+        return '<button class="cmd-val" data-val="/chat-mode ' + v + '">' + v + '</button>';
+      }).join('') + '</div>' : '';
+  el.innerHTML = '<div class="cmd-dt-top"><span class="cmd-dt-name mono">' + esc(c.name) + '</span>'
+    + '<span class="cmd-args mono">' + esc(c.args || '(no args)') + '</span></div>'
+    + '<div class="cmd-dt-help">' + esc(c.help) + '</div>' + chips;
+  el.hidden = false;
 }
 
 // Contextual nudge based on reduced state — tappable to stage the suggested command.
@@ -4284,13 +6282,25 @@ function liveCmdTip(st) {
     if (!st.files.length) { cmd = '/add '; label = 'no files in chat — add one to start'; }
     else if (st.mode === 'architect') { cmd = '/code'; label = 'architect mode — /code to make edits directly'; }
   }
-  if (label) { el.innerHTML = '<button class="cmd-tipbtn" data-tipcmd="' + esc(cmd) + '">tip</button> ' + esc(label); el.hidden = false; }
+  if (label) { el.innerHTML = '<button class="cmd-tipbtn" data-tipcmd="' + escAttr(cmd) + '">tip</button> ' + esc(label); el.hidden = false; }
   else { el.hidden = true; el.innerHTML = ''; }
 }
 
 function wireCmd(scope) {
   var pal = scope.querySelector('#cmdPalette');
   var tip = scope.querySelector('#cmdTip');
+  var filt = scope.querySelector('#cmdFilter');
+  var detail = scope.querySelector('#cmdDetail');
+  var detailName = null;   // the command currently shown in the detail line
+  function detailMatches() {
+    var c = detailName && aiderCommand(detailName), q = (filt ? filt.value : '').trim().toLowerCase();
+    return c && (!q || (c.name + ' ' + c.help).toLowerCase().indexOf(q) !== -1);
+  }
+  function refresh() {
+    renderCmdPalette(filt ? filt.value : '');
+    // don't keep describing a command the filter has hidden
+    if (detailName && !detailMatches()) { detailName = null; cmdShowDetail(null); }
+  }
   // Stage the chosen command into the main message input, then close the sheet so the
   // user reviews/sends from the single send row (no second input line).
   function stage(text) {
@@ -4305,22 +6315,25 @@ function wireCmd(scope) {
     if ((b = t.closest('[data-pick]'))) {
       var c = aiderCommand(b.getAttribute('data-pick'));
       stage(c && c.args ? c.name + ' ' : (c ? c.name : b.getAttribute('data-pick')));
-    } else if ((b = t.closest('[data-val]'))) {
-      stage(b.getAttribute('data-val'));
     } else if ((b = t.closest('[data-star]'))) {
       var name = b.getAttribute('data-star'), k = CMD.pins.indexOf(name);
       if (k >= 0) CMD.pins.splice(k, 1); else CMD.pins.push(name);
-      cmdSavePins(); renderCmdPalette();
+      cmdSavePins(); refresh();
     } else if ((b = t.closest('[data-help]'))) {
-      var row = pal.querySelector('[data-helprow="' + b.getAttribute('data-help') + '"]');
-      if (row) row.hidden = !row.hidden;
+      detailName = b.getAttribute('data-help'); cmdShowDetail(detailName);   // -> shared detail line
     }
   });
+  // /chat-mode value shortcuts live in the shared detail line.
+  if (detail) detail.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-val]');
+    if (b) stage(b.getAttribute('data-val'));
+  });
+  if (filt) filt.addEventListener('input', refresh);
   if (tip) tip.addEventListener('click', function (e) {
     var b = e.target.closest('[data-tipcmd]');
     if (b) stage(b.getAttribute('data-tipcmd'));
   });
-  renderCmdPalette();
+  renderCmdPalette('');
 }
 
 // --- transcript font size ---
@@ -4331,6 +6344,17 @@ function applyLiveFont() {
 function liveFontStep(d) {
   LIVEUI.font = Math.max(10, Math.min(24, LIVEUI.font + d));
   liveSaveFont(); applyLiveFont();
+}
+
+// Focus-trap for the Live zen (full-screen) view. Idempotent: install on enter,
+// release+restore on exit. Called from the zen toggle, the Esc dispatcher, and
+// the route-away — wherever the live-zen body class flips off.
+var _zenRelease = null;
+function liveZenTrap(on) {
+  if (on) {
+    var page = document.querySelector('.page[data-page="live"]');
+    if (page && !_zenRelease && typeof trapFocus === 'function') _zenRelease = trapFocus(page);
+  } else if (_zenRelease) { _zenRelease(); _zenRelease = null; }
 }
 
 // Keep the full-screen view sized to the *visible* area (above the soft keyboard) so the
@@ -4436,6 +6460,45 @@ function infoPopupClick(e) {
 
 function shortModel(m) { m = String(m || '').replace(/\s+with\s+.*edit format.*$/i, ''); var p = m.split('/'); return p[p.length - 1].slice(0, 30); }
 
+// Session status shown in the header with colour. There is no ground-truth "model is
+// generating" signal from aider, so it's inferred: a pending confirmation = awaiting the
+// user; a non-empty in-flight tail (content after the last prompt, not yet committed) =
+// working; otherwise ready (at a fresh prompt). [heuristic — tune against on-device output]
+function liveStatusFor(st, tailBlocks) {
+  if (st && st.pending) return 'waiting';
+  var busy = (tailBlocks || []).some(function (b) {
+    return b.type === 'assistant' || b.type === 'reasoning' || b.type === 'user'
+      || b.type === 'tokens' || b.type === 'edit' || b.type === 'command'
+      || b.type === 'notice' || b.type === 'error';
+  });
+  return busy ? 'working' : 'ready';
+}
+// Basename of a path, for the compact "last action" readout.
+function shortPath(p) { p = String(p || ''); var s = p.split('/'); return s[s.length - 1]; }
+// One-line "what just happened / what's it waiting on", from the reduced state + status (S5).
+function liveActionLine(st, status) {
+  if (status === 'waiting') return { cls: 'la-wait', text: 'awaiting your reply' };
+  if (status === 'working') return { cls: 'la-work', text: 'working…' };
+  var bits = [];
+  if (st && st.lastEdit) bits.push('edited ' + shortPath(st.lastEdit));
+  if (st && st.tokens && st.tokens.sent) bits.push(st.tokens.sent + ' tok');
+  return { cls: 'la-ready', text: bits.length ? bits.join(' · ') : 'ready' };
+}
+function liveSetStatus(s) {
+  LIVE.status = s;
+  // Mirror the same state onto the dot in the compose row (where the user's eyes are), painted
+  // by this single writer so it can never disagree with the header text (S2). Above the
+  // #liveStatus early-return so it updates even if the header chip isn't present.
+  var dot = document.getElementById('liveInputDot');
+  if (dot) dot.className = 'live-input-dot st-' + s;
+  var el = document.getElementById('liveStatus');
+  if (!el) return;
+  el.hidden = (s === 'idle');
+  var LABEL = { ready: 'ready', working: 'working…', waiting: 'awaiting you' };
+  el.className = 'sess-status st-' + s;
+  el.textContent = LABEL[s] || '';
+}
+
 // Read-only readout of the reduced session state (mode · files · model · tokens · pending).
 function liveApplyState(st) {
   var si = document.getElementById('liveSessInfo');
@@ -4444,6 +6507,9 @@ function liveApplyState(st) {
   var fb = document.getElementById('liveFilesBtn');
   var has = st && (st.files.length || st.mode || st.tokens || st.pending || st.models.main);
   if (fb) fb.textContent = 'files ' + ((st && st.files.length) || 0);
+  // model tag in the toolbar/header strip (shown the same way in normal and full-screen)
+  var mt = document.getElementById('liveModelTag');
+  if (mt) mt.textContent = (st && st.models.main) ? shortModel(st.models.main) : '';
   // model / mode / tokens summary lives in the session panel
   if (si) {
     var bits = [];
@@ -4462,13 +6528,32 @@ function liveApplyState(st) {
       el.hidden = false;
     } else { el.innerHTML = ''; el.hidden = true; }
   }
-  // file chips (with drop) live in the sheet's files pane
+  // files-in-chat list (path split into dir/name, read-only toggle + drop) in the sheet's files pane
   if (fl) {
     fl.innerHTML = (st && st.files.length) ? st.files.map(function (f) {
-      return '<span class="ls-file' + (f.readonly ? ' ro' : '') + '">' + esc(f.path)
-        + (f.readonly ? ' <span class="ls-ro">ro</span>' : '')
-        + '<button class="ls-drop" data-drop="' + esc(f.path) + '" title="drop ' + esc(f.path) + '">\u00d7</button></span>';
-    }).join('') : '<span class="gmuted">no files in chat</span>';
+      var p = String(f.path || ''), cut = p.lastIndexOf('/');
+      var dir = cut >= 0 ? p.slice(0, cut + 1) : '', name = cut >= 0 ? p.slice(cut + 1) : p;
+      var ro = !!f.readonly;
+      return '<div class="lf-row' + (ro ? ' ro' : '') + '">'
+        + '<span class="lf-path" title="' + escAttr(p) + '">'
+        + (dir ? '<span class="lf-dir">' + esc(dir) + '</span>' : '') + '<span class="lf-name">' + esc(name) + '</span></span>'
+        + '<button class="lf-mode' + (ro ? ' ro' : '') + '" data-rotoggle="' + escAttr(p) + '" data-ro="' + (ro ? '1' : '0') + '" '
+        + 'title="' + (ro ? 'make editable (/add)' : 'make read-only (/read-only)') + '">' + (ro ? 'read-only' : 'editable') + '</button>'
+        + '<button class="lf-drop" data-drop="' + escAttr(p) + '" title="drop ' + escAttr(name) + '" aria-label="drop ' + escAttr(name) + '">\u00d7</button>'
+        + '</div>';
+    }).join('') : '<div class="lf-empty gmuted">no files in chat \u2014 add one below</div>';
+  }
+  // "last action" line above the compose row \u2014 what aider just did / is waiting on (S5). Lives
+  // outside #liveCommitted/#liveTail so the per-chunk rewrite + fold keys never touch it.
+  var la = document.getElementById('liveAction');
+  if (la) {
+    var live = st && (st.files.length || st.tokens || st.lastEdit || st.pending || (LIVE.status && LIVE.status !== 'idle'));
+    if (live) {
+      var a = liveActionLine(st, LIVE.status);
+      la.className = 'live-action ' + a.cls;
+      la.textContent = a.text;
+      la.hidden = false;
+    } else { la.hidden = true; la.textContent = ''; }
   }
   liveCmdTip(st);
 }
@@ -4514,11 +6599,20 @@ function liveRenderedUpdate(tailOnly) {
     LIVE.committedHtml = cm.innerHTML;
     LIVE.committedBlocks = LIVE.committedBlocks.concat(segBlocks);
     LIVE.committedOffset = bound;
+    LIVE.tailOpen = {};   // the completed turn is now committed (stable DOM); the fresh tail re-keys from scratch
   }
   var tail = LIVE.buffer.slice(LIVE.committedOffset);
   var tailBlocks = tail.trim() ? parseAiderLive(tail) : [];
-  tl.innerHTML = renderItems(tailBlocks, { hideReasoning: false });
-  liveApplyState(reduceSession(LIVE.committedBlocks.concat(tailBlocks)));
+  // Rewrite the in-flight tail, then re-key its folds and re-apply the user's fold choices
+  // (open OR collapsed) so they survive the innerHTML rewrite each chunk instead of resetting
+  // to defaults (RC5). The reconcile runs synchronously before paint, so there's no flicker.
+  tl.innerHTML = renderItems(tailBlocks, { hideReasoning: false, live: true });
+  liveTailFoldRestore(tl);
+  var st = reduceSession(LIVE.committedBlocks.concat(tailBlocks));
+  // Set status BEFORE applying state so liveApplyState's "last action" line reads the fresh
+  // LIVE.status (was one chunk behind when applied first).
+  liveSetStatus(liveStatusFor(st, tailBlocks));
+  liveApplyState(st);
 }
 
 // ---- live output stream (SSE) ----  (LIVE state is declared near the bootstrap)
@@ -4549,7 +6643,7 @@ function liveStreamReset() {
   // New session: drop the old transcript (both views) and rewind offsets before (re)streaming.
   liveStreamStop();
   LIVE.buffer = ''; LIVE.offset = 0;
-  LIVE.committedOffset = 0; LIVE.committedHtml = ''; LIVE.committedBlocks = [];
+  LIVE.committedOffset = 0; LIVE.committedHtml = ''; LIVE.committedBlocks = []; LIVE.tailOpen = {};
   var lg = document.getElementById('liveLog'); if (lg) lg.textContent = '';
   var cm = document.getElementById('liveCommitted'); if (cm) cm.innerHTML = '';
   var tl = document.getElementById('liveTail'); if (tl) tl.innerHTML = '';
@@ -4575,21 +6669,6 @@ function liveCtrl(name) {
 }
 
 // Two-tap confirm for destructive buttons (mobile fat-finger guard).
-function armButton(btn, confirmLabel, fire) {
-  if (btn._armTimer) {
-    clearTimeout(btn._armTimer); btn._armTimer = null;
-    btn.textContent = btn._label; btn.classList.remove('armed');
-    fire();
-    return;
-  }
-  btn._label = btn.textContent;
-  btn.textContent = confirmLabel;
-  btn.classList.add('armed');
-  btn._armTimer = setTimeout(function () {
-    btn._armTimer = null; btn.textContent = btn._label; btn.classList.remove('armed');
-  }, 3000);
-}
-
 // Send a line of text/command to the running aider (literal text + Enter, server-side).
 function liveSendText(text) {
   return fetch('/api/aider/input', {
@@ -4607,8 +6686,21 @@ function liveSend() {
   if (!inp) return;
   var text = inp.value;
   inp.value = '';
+  liveInputGrow(inp);           // collapse the compose box back to one line
   liveSendText(text);
   inp.focus();
+}
+
+// Auto-grow the compose box up to ~half the chat area, then scroll internally so the
+// cursor line stays visible instead of the text running off to the left.
+function liveInputGrow(inp) {
+  inp = inp || document.getElementById('liveInput');
+  if (!inp) return;
+  var rd = document.getElementById('liveRendered');
+  var cap = (rd && rd.clientHeight) ? Math.max(80, Math.round(rd.clientHeight * 0.5)) : 200;
+  inp.style.height = 'auto';
+  inp.style.height = Math.min(inp.scrollHeight, cap) + 'px';
+  inp.style.overflowY = (inp.scrollHeight > cap) ? 'auto' : 'hidden';
 }
 
 // Delegated handler for the state bar's interactive bits: drop-file ✕ and confirmation responses.
@@ -4616,10 +6708,78 @@ function liveStateClick(e) {
   var t = e.target;
   var drop = t.closest && t.closest('[data-drop]');
   if (drop) { liveSendText('/drop ' + drop.getAttribute('data-drop')); return; }
+  var rot = t.closest && t.closest('[data-rotoggle]');
+  if (rot) {
+    // flip a file between editable and read-only; aider reprints its file list, the parser
+    // picks it up and liveApplyState re-renders — no optimistic mutation of st.files here.
+    var p = rot.getAttribute('data-rotoggle');
+    liveSendText((rot.getAttribute('data-ro') === '1' ? '/add ' : '/read-only ') + p);
+    return;
+  }
   var conf = t.closest && t.closest('[data-confirm]');
   if (conf) { liveSendText(conf.getAttribute('data-confirm')); return; }
   var open = t.closest && t.closest('[data-opensheet]');
   if (open) { liveSheetOpen(open.getAttribute('data-opensheet')); return; }
+}
+
+// --- files-pane picker: browse the repo (GET /api/files/list) and add by tapping, instead of
+// typing a path. Self-contained (own path state; NOT the Files-tab FB state) so the two never
+// interfere; reuses only the pure helpers sizeStr/statusShort/statusCls. Its OWN delegated
+// listener (data-lpdir/lpcp/lpadd/lpaddro) — liveStateClick only knows data-drop/confirm/opensheet.
+var LIVEPICK = { path: '' };
+
+function livePickFetch(path) {
+  return fetch('/api/files/list?path=' + encodeURIComponent(path) + '&show=0')
+    .then(function (r) { return r.json(); })
+    .catch(function () { return { error: 'server error' }; });
+}
+function livePickCrumbHtml(path) {
+  var parts = path ? path.split('/') : [], acc = '';
+  var html = '<button class="lp-seg" data-lpcp="">repo</button>';
+  parts.forEach(function (p) {
+    acc = acc ? acc + '/' + p : p;
+    html += '<span class="lp-sep">/</span><button class="lp-seg" data-lpcp="' + encodeURIComponent(acc) + '">' + esc(p) + '</button>';
+  });
+  return html;
+}
+function renderLivePick() {
+  var crumb = document.getElementById('livePickCrumb'), list = document.getElementById('livePickList');
+  if (!crumb || !list) return;
+  crumb.innerHTML = livePickCrumbHtml(LIVEPICK.path);
+  list.innerHTML = '<div class="lp-msg gmuted">loading…</div>';
+  livePickFetch(LIVEPICK.path).then(function (d) {
+    if (!list.isConnected) return;
+    if (!d || d.error) { list.innerHTML = '<div class="lp-msg gmuted">could not list files' + (d && d.error ? ' — ' + esc(d.error) : '') + '</div>'; return; }
+    var entries = (d.entries || []).slice().sort(function (a, b) {
+      if (a.dir !== b.dir) return a.dir ? -1 : 1;               // folders first
+      return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
+    });
+    if (!entries.length) { list.innerHTML = '<div class="lp-msg gmuted">empty folder</div>'; return; }
+    list.innerHTML = entries.map(function (e) {
+      var ep = encodeURIComponent(e.path);
+      if (e.dir) return '<button class="lp-row lp-dir" data-lpdir="' + ep + '"><span class="lp-ic">▸</span><span class="lp-name">' + esc(e.name) + '</span></button>';
+      var meta = (e.status ? '<span class="lp-st ' + statusCls(e.status) + '">' + esc(statusShort(e.status)) + '</span>' : '') + '<span class="lp-size">' + sizeStr(e.size) + '</span>';
+      return '<div class="lp-row lp-file">'
+        + '<button class="lp-add" data-lpadd="' + ep + '" title="/add ' + esc(e.path) + '"><span class="lp-ic">+</span><span class="lp-name">' + esc(e.name) + '</span></button>'
+        + '<span class="lp-meta">' + meta + '</span>'
+        + '<button class="lp-ro" data-lpaddro="' + ep + '" title="add read-only (/read-only ' + esc(e.path) + ')">ro</button>'
+        + '</div>';
+    }).join('');
+  });
+}
+function livePickAck(btn) {
+  var row = btn.closest && btn.closest('.lp-row');
+  if (!row) return;
+  row.classList.add('lp-added');
+  setTimeout(function () { if (row) row.classList.remove('lp-added'); }, 1400);
+}
+function livePickClick(e) {
+  var t = e.target, d;
+  if (!t || !t.closest) return;
+  if ((d = t.closest('[data-lpdir]'))) { LIVEPICK.path = decodeURIComponent(d.getAttribute('data-lpdir')); renderLivePick(); return; }
+  if ((d = t.closest('[data-lpcp]'))) { LIVEPICK.path = decodeURIComponent(d.getAttribute('data-lpcp')); renderLivePick(); return; }
+  if ((d = t.closest('[data-lpadd]'))) { liveSendText('/add ' + decodeURIComponent(d.getAttribute('data-lpadd'))); livePickAck(d); return; }
+  if ((d = t.closest('[data-lpaddro]'))) { liveSendText('/read-only ' + decodeURIComponent(d.getAttribute('data-lpaddro'))); livePickAck(d); return; }
 }
 
 function wireLive(scope) {
@@ -4627,7 +6787,8 @@ function wireLive(scope) {
   var inp = scope.querySelector('#liveInput');
   var sendBtn = scope.querySelector('#liveSend');
   if (sendBtn) sendBtn.addEventListener('click', function () { liveSend(); });
-  if (inp) inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); liveSend(); } });
+  if (inp) inp.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); liveSend(); } });
+  if (inp) inp.addEventListener('input', function () { liveInputGrow(inp); });
 
   // Session controls (escalation ladder). Destructive two require a confirming second tap.
   var bI = scope.querySelector('#liveInterrupt');
@@ -4636,8 +6797,8 @@ function wireLive(scope) {
   var bK = scope.querySelector('#liveKill');
   if (bI) bI.addEventListener('click', function () { liveCtrl('interrupt'); });
   if (bX) bX.addEventListener('click', function () { liveCtrl('exit'); });
-  if (bT) bT.addEventListener('click', function () { armButton(bT, 'confirm — end aider?', function () { liveCtrl('terminate'); }); });
-  if (bK) bK.addEventListener('click', function () { armButton(bK, 'confirm — kill session?', function () { liveCtrl('kill'); }); });
+  if (bT) bT.addEventListener('click', function () { lkArm(bT, 'confirm — end aider?', function () { liveCtrl('terminate'); }); });
+  if (bK) bK.addEventListener('click', function () { lkArm(bK, 'confirm — kill session?', function () { liveCtrl('kill'); }); });
   var bV = scope.querySelector('#liveViewToggle');
   if (bV) bV.addEventListener('click', function () {
     LIVE.view = (LIVE.view === 'raw') ? 'rendered' : 'raw';
@@ -4657,6 +6818,18 @@ function wireLive(scope) {
   if (bAddRo) bAddRo.addEventListener('click', function () { sendAdd('/read-only'); });
   if (addInp) addInp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); sendAdd('/add'); } });
 
+  // Repo file picker (browse + tap to /add, instead of typing a path).
+  var pick = scope.querySelector('#livePick');
+  if (pick) pick.addEventListener('click', livePickClick);
+  var pickToggle = scope.querySelector('#livePickToggle');
+  if (pickToggle) pickToggle.addEventListener('click', function () {
+    var el = document.getElementById('livePick');
+    if (!el) return;
+    el.hidden = !el.hidden;
+    pickToggle.textContent = el.hidden ? 'browse files…' : 'hide browser';
+    if (!el.hidden) renderLivePick();   // (re)load the current level each time it opens
+  });
+
   // Track which live input symbol keys insert into.
   ['liveInput', 'cmdInput', 'liveAddInput'].forEach(function (id) {
     var el = scope.querySelector('#' + id);
@@ -4672,10 +6845,18 @@ function wireLive(scope) {
     var el = document.getElementById('liveKbd');
     if (el) { el.hidden = !el.hidden; if (!el.hidden) renderKbd(); }
   });
+  // In full-screen, the ℹ icon exits zen first, then the global handler opens the about pane.
+  var sinfo = scope.querySelector('.info-i[data-info="sessInfo"]');
+  if (sinfo) sinfo.addEventListener('click', function () {
+    if (document.body.classList.contains('live-zen')) {
+      document.body.classList.remove('live-zen'); liveZenViewport(); liveZenTrap(false);
+    }
+  });
   var zen = scope.querySelector('#liveZen');
   if (zen) zen.addEventListener('click', function () {
     var on = document.body.classList.toggle('live-zen');
     liveZenViewport();
+    liveZenTrap(on);
     if (on) { LIVE.stick = true; liveScrollBottom(); }
   });
   // bottom sheet: ⋯ opens/closes; tabs switch panes; scrim/handle close
@@ -4728,6 +6909,9 @@ function wireLive(scope) {
       if (res.status === 423) { liveToast('aider already running', false); syncLive(window._lastAider); return; }
       if (!res.ok || j.ok === false) { liveToast(j.error || ('error ' + res.status), false); btn.disabled = !sel.value; return; }
       liveToast('launched ' + name, true);
+      // Heads-ups (e.g. Defaults forcing dry-run/git-off) that would otherwise make the
+      // run silently save or commit nothing — surface them as persistent notifications.
+      (j.warnings || []).forEach(function (w) { notify({ msg: '⚠ ' + w, level: 'warn', source: 'aider' }); });
       liveStreamReset(); // fresh session: clear old transcript/offset before the new stream
       document.body.classList.add('aider-active'); // optimistic; next poll confirms
       syncLive({ active: true, session: j.session, blueprint: j.blueprint, started: Math.floor(Date.now() / 1000), pids: [] });
@@ -4778,7 +6962,8 @@ function blueprintsCardHTML() {
       : '<div class="aempty">No blueprints yet — tap <span class="mono">+ build</span> to make your first launch config.</div>';
   }
   return '<div class="alist" data-bp="card"><div class="card-h">Blueprints <span class="gmuted">' + bps.length + '</span>'
-    + '<button class="clink bpnew" data-write>+ build</button></div>'
+    + '<button class="clink bpnew" data-write>+ build</button>'
+    + '<button class="clink bppreset" data-write>+ free-model preset</button></div>'
     + '<div class="bpbuilder" hidden></div>'
     + '<div class="bprows">' + (rows || empty) + '</div></div>';
 }
@@ -4792,6 +6977,106 @@ function bpModelOptions(role, selected, allowInherit) {
     return '<option value="' + escAttr(r[0]) + '"' + (r[0] === selected ? ' selected' : '') + '>' + esc(r[0]) + ' — ' + esc(r[1]) + ' [' + esc(r[scoreIdx] || '0') + ']</option>';
   }).join('');
   return opts;
+}
+
+// One role selector (architect/editor/weak): the model <select> + an inline
+// "+ new" model button + a resolved-string preview line under it.
+function bpRoleField(role, label, selected, allowInherit) {
+  return '<div class="afield bprole"><span>' + esc(label) + '</span>'
+    + '<div class="bprole-main"><div class="bprole-row">'
+    + '<select class="hinput bpf-' + role + '" aria-label="' + esc(label) + ' model">' + bpModelOptions(role, selected, allowInherit) + '</select>'
+    + '<button type="button" class="clink bpnm-open" data-role="' + role + '" title="add a new model for this role">+ new</button>'
+    + '</div><div class="bpf-res" data-role="' + role + '"></div></div></div>';
+}
+
+// Shared inline "new model" mini-form (hidden until a role's "+ new" is tapped).
+// Creates a real Models row so you never have to leave the builder to add a model.
+function bpNewModelHTML() {
+  return '<div class="bpnewmodel" hidden>'
+    + '<div class="bpnm-title">New model <span class="gmuted" data-role-label></span></div>'
+    + '<input class="hinput bpnm-id" placeholder="id (e.g. gpt4o)" autocapitalize="off" autocorrect="off" spellcheck="false">'
+    + '<input class="hinput bpnm-str" list="dl-modelstrings" placeholder="model string (e.g. openai/gpt-4o)" autocapitalize="off" autocorrect="off" spellcheck="false">'
+    + '<label class="bpnm-score">quality for this role (0–9) <input class="hinput bpnm-sc" inputmode="numeric" maxlength="1" value="5"></label>'
+    + '<div class="af-act"><button type="button" class="clink bpnm-create" data-write>create model</button><button type="button" class="clink bpnm-cancel">cancel</button></div>'
+    + '<input type="hidden" class="bpnm-role"></div>';
+}
+
+// Under each role select, show what the selected id resolves to (and inheritance
+// for editor/weak when left blank), so the real model string is visible on a phone.
+function updateResolved(panel) {
+  var archId = (panel.querySelector('.bpf-arch') || {}).value || '';
+  ['arch', 'editor', 'weak'].forEach(function (role) {
+    var res = panel.querySelector('.bpf-res[data-role="' + role + '"]');
+    var sel = panel.querySelector('.bpf-' + role);
+    if (!res || !sel) return;
+    var id = sel.value;
+    if (id) res.textContent = '→ ' + bpModelStr(id);
+    else if (role !== 'arch') res.textContent = archId ? '↳ inherits architect → ' + bpModelStr(archId) : '↳ inherits architect';
+    else res.textContent = '';
+  });
+}
+
+// Re-render the three role selects in place (preserving each selection) after a
+// model was added inline — avoids a full aiderLoad() that would wipe the form.
+function refreshRoleSelects(panel, setRole, setId) {
+  ['arch', 'editor', 'weak'].forEach(function (role) {
+    var sel = panel.querySelector('.bpf-' + role);
+    if (!sel) return;
+    var val = (role === setRole) ? setId : sel.value;
+    sel.innerHTML = bpModelOptions(role, val, role !== 'arch');
+    sel.value = val;
+  });
+  updateResolved(panel);
+  renderBpKeys(panel);
+}
+
+function wireNewModel(panel) {
+  var form = panel.querySelector('.bpnewmodel');
+  if (!form) return;
+  panel.querySelectorAll('.bpnm-open').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var role = btn.dataset.role;
+      form.querySelector('.bpnm-role').value = role;
+      form.querySelector('[data-role-label]').textContent = 'for ' + (role === 'arch' ? 'architect' : role);
+      form._opener = btn;                      // restore focus here on cancel
+      form.hidden = false;
+      var idEl = form.querySelector('.bpnm-id'); idEl.focus();
+      form.scrollIntoView({ block: 'nearest' });
+    });
+  });
+  form.querySelector('.bpnm-cancel').addEventListener('click', function () {
+    form.hidden = true;
+    if (form._opener) form._opener.focus();   // don't drop focus to <body>
+  });
+  form.querySelector('.bpnm-create').addEventListener('click', async function () {
+    var role = form.querySelector('.bpnm-role').value || 'arch';
+    var id = form.querySelector('.bpnm-id').value.trim();
+    var str = form.querySelector('.bpnm-str').value.trim();
+    var sc = (form.querySelector('.bpnm-sc').value || '').replace(/[^0-9]/g, '').slice(0, 1) || '0';
+    if (!id) { aiderToast('model id required', false); return; }
+    if (!str) { aiderToast('model string required', false); return; }
+    if ((AID.store.lists.models.rows || []).some(function (r) { return r[0] === id; })) {
+      aiderToast('a model “' + id + '” already exists — pick it from the list or use a new id', false);
+      return;
+    }
+    var values = [id, str, role === 'arch' ? sc : '0', role === 'editor' ? sc : '0', role === 'weak' ? sc : '0'];
+    var r = await aiderPost('list/models', { op: 'add', values: values });
+    if (!r) return;   // dup/invalid — aiderPost already surfaced the error
+    // Update the store locally so the new model is selectable WITHOUT reloading
+    // (a full aiderLoad would discard the in-progress blueprint edits). Re-check by
+    // id after the await so a concurrent real reload can't leave a duplicate row.
+    var rows = AID.store.lists.models.rows || (AID.store.lists.models.rows = []);
+    if (!rows.some(function (x) { return x[0] === id; })) rows.push(values);
+    refreshRoleSelects(panel, role, id);
+    BP.dirty = true;
+    form.hidden = true;
+    form.querySelector('.bpnm-id').value = '';
+    form.querySelector('.bpnm-str').value = '';
+    form.querySelector('.bpnm-sc').value = '5';
+    var sel = panel.querySelector('.bpf-' + role);   // land focus on the new model
+    if (sel) sel.focus();
+    aiderToast('model “' + id + '” added', true);
+  });
 }
 
 function bpFilesHTML() {
@@ -4825,9 +7110,10 @@ function bpBuilderHTML() {
   return '<div class="bpedit">'
     + '<label class="afield"><span>name</span><input class="hinput bpf-name" value="' + escAttr(b.name || '') + '" autocapitalize="off" autocorrect="off" spellcheck="false"></label>'
     + '<label class="afield"><span>description</span><input class="hinput bpf-desc" value="' + escAttr(b.desc || '') + '"></label>'
-    + '<label class="afield"><span>architect</span><select class="hinput bpf-arch">' + bpModelOptions('arch', b.arch, false) + '</select></label>'
-    + '<label class="afield"><span>editor</span><select class="hinput bpf-editor">' + bpModelOptions('editor', b.editor, true) + '</select></label>'
-    + '<label class="afield"><span>weak</span><select class="hinput bpf-weak">' + bpModelOptions('weak', b.weak, true) + '</select></label>'
+    + bpRoleField('arch', 'architect', b.arch, false)
+    + bpRoleField('editor', 'editor', b.editor, true)
+    + bpRoleField('weak', 'weak', b.weak, true)
+    + bpNewModelHTML()
     + bpSec('flag sets', '<div class="bpflags">' + flagBoxes + '</div>', true)
     + bpSec('read / edit files', bpFilesHTML(), false)
     + bpSec('keys <span class="gmuted">(per provider — auto when only one)</span>', '<div class="bpkeys-body"></div>', false, 'bpkeys-sec')
@@ -4887,8 +7173,10 @@ function wireBuilder(panel) {
   renderBpKeys(panel);
   ['.bpf-arch', '.bpf-editor', '.bpf-weak'].forEach(function (s) {
     var el = panel.querySelector(s);
-    if (el) el.addEventListener('change', function () { renderBpKeys(panel); });
+    if (el) el.addEventListener('change', function () { renderBpKeys(panel); updateResolved(panel); });
   });
+  updateResolved(panel);
+  wireNewModel(panel);
   wireOptions(panel);
   // Collapsible sub-sections (delegated so it survives sub-section re-renders).
   panel.addEventListener('click', function (e) {
@@ -4903,8 +7191,11 @@ function wireBuilder(panel) {
   function bpValid() { return !!(panel.querySelector('.bpf-name').value.trim() && panel.querySelector('.bpf-arch').value); }
   function refreshSave() { saveBtn.disabled = !bpValid(); }
   refreshSave();
-  panel.addEventListener('input', function () { BP.dirty = true; refreshSave(); });
-  panel.addEventListener('change', function () { BP.dirty = true; refreshSave(); });
+  // Edits mark the blueprint dirty — but NOT typing inside the inline new-model
+  // form (that's its own thing; a real model-add sets BP.dirty explicitly).
+  function bpEdited(e) { if (e.target.closest && e.target.closest('.bpnewmodel')) return; BP.dirty = true; refreshSave(); }
+  panel.addEventListener('input', bpEdited);
+  panel.addEventListener('change', bpEdited);
   panel.querySelector('.bpcancel').addEventListener('click', function () {
     function discard() { panel.hidden = true; panel.innerHTML = ''; BP.dirty = false; }
     if (BP.dirty) lkConfirm({ heading: 'Discard changes?', detail: 'This blueprint has unsaved edits.', danger: true, confirmLabel: 'Discard', onConfirm: discard });
@@ -4972,6 +7263,21 @@ function wireBlueprints(scope) {
   var bpCard = scope.querySelector('[data-bp="card"]');
   if (!bpCard) return;
   bpCard.querySelector('.bpnew').addEventListener('click', function () { openBuilder(-1); });
+  var presetBtn = bpCard.querySelector('.bppreset');
+  if (presetBtn) presetBtn.addEventListener('click', function () {
+    lkConfirm({
+      heading: 'Seed the free-model preset?',
+      detail: 'Adds a “free-model” blueprint using current free OpenRouter models (with in-chat 429 fallback), tuned options and a CONVENTIONS scaffold, plus an OpenRouter key placeholder. Re-running refreshes the model list. Then paste your OpenRouter key on the Keys card.',
+      confirmLabel: 'Seed preset',
+      onConfirm: async function () {
+        var r = await aiderPost('preset', {});
+        if (!r) return;
+        var fb = (r.fallbacks && r.fallbacks.length) ? ' (+' + r.fallbacks.length + ' fallback' + (r.fallbacks.length > 1 ? 's' : '') + ')' : '';
+        aiderToast('seeded “' + (r.blueprint || 'free-model') + '”' + fb + ' — paste your OpenRouter key on the Keys card', true);
+        aiderLoad();
+      }
+    });
+  });
   var goLink = bpCard.querySelector('.alink[data-go]');
   if (goLink) goLink.addEventListener('click', function () { gotoSection(goLink.dataset.go); });
   bpCard.querySelectorAll('.bprow').forEach(function (rowEl) {
