@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-desk>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Layaider</title>
+<link rel="stylesheet" href="type.css">
+<link rel="stylesheet" href="desk.css">
+<link rel="stylesheet" href="colours.css">
+<script src="palette.js"></script>
+<script src="colours.js"></script>
+<script src="harbour.js"></script>
+<script src="desk-service.js" defer></script>
+<script src="desk.js" defer></script>
+</head>
+<body>
+<aside id="rail" aria-label="Workspace"></aside>
+<header id="bar">
+<button class="icon mobile" id="menu" data-act="menu" aria-label="Menu"></button>
+<button id="switcher" data-go="repos" aria-label="Select repository">Repositories</button>
+<div id="tools"></div>
+</header>
+<div id="connections" aria-label="Service status"></div>
+<main id="page" tabindex="-1"><p>Opening Layaider…</p></main>
+<nav id="tabs" aria-label="Main navigation"></nav>
+<div id="veil" hidden data-act="dismiss"></div>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<div id="busy" role="status" hidden></div>
+<div id="toast" role="status" hidden></div>
+</body></html>

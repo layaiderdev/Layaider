@@ -1,0 +1,413 @@
+package dev.layaider.app;
+
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.*;
+
+/** Only the packaged Harbour client can use this dispatcher. No paths are accepted as device paths. */
+final class WorkspaceBridge {
+    interface Reply { void ok(Object value); void error(String message); }
+    private interface Job { Object run() throws Exception; }
+    private final MainActivity app;
+    private final SharedPreferences settings;
+    private static final ExecutorService disk=Executors.newSingleThreadExecutor();
+    private final ExecutorService reads=Executors.newSingleThreadExecutor();
+    private static final int PICK=376;
+    private Reply pending;
+    private String kind;
+    private JSONObject params;
+    private volatile boolean closed;
+    private Plan plan;
+
+    WorkspaceBridge(MainActivity a){app=a;settings=a.getSharedPreferences("workspace",0);}
+    void close(){closed=true;pending=null;params=null;plan=null;reads.shutdownNow();}
+    private void async(ExecutorService thread,Reply callback,Job task){
+        thread.execute(()->{
+            if(closed) return;
+            try{ Object value=task.run(); if(!closed) callback.ok(value); }
+            catch(Exception e){
+                if(closed) return;
+                String m=e.getMessage();
+                if(e instanceof SecurityException) m="Folder permission changed. Choose your workspace again.";
+                if(e instanceof JSONException) m="Unexpected response. Refresh the workspace or check the server version.";
+                if(e instanceof java.net.SocketTimeoutException) m="Request timed out. Refresh before retrying.";
+                if(m==null||m.isEmpty()) m="Unable to complete this operation.";
+                callback.error(m.substring(0,Math.min(1200,m.length())));
+            }
+        });
+    }
+    void request(String op,JSONObject a,Reply reply){
+        if("pick".equals(op)){
+            if(pending!=null){reply.error("Finish the current file selection first.");return;}
+            kind=a.optString("kind","");
+            Intent i;
+            if(kind.matches("standard|direct|folder")){
+                i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                if(kind.equals("standard")) i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:Documents"));
+                if(!kind.equals("folder")) i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            } else if(kind.matches("zip|readJSON")){
+                i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+            } else if(kind.matches("export|bundle|saveJSON")){
+                String name=a.optString("name","Layaider").replaceAll("[^a-zA-Z0-9 _.-]","_");
+                String ext=kind.equals("bundle")?".bundle":kind.equals("export")?".zip":".json";
+                i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(kind.equals("saveJSON")?"application/json":
+                    kind.equals("export")?"application/zip":"application/octet-stream")
+                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,name+ext);
+            } else {reply.error("Unknown picker.");return;}
+            pending=reply;params=a;
+            try{app.startActivityForResult(i,PICK);}
+            catch(RuntimeException e){pending=null;params=null;reply.error("Android Files is unavailable.");}
+            return;
+        }
+        boolean background="api".equals(op)&&!a.has("body")&&Arrays.asList("ping","repos","status").contains(a.optString("path",""));
+        async(background?reads:disk,reply,()->handle(op,a));
+    }
+    void activityResult(int request,int result,Intent data){
+        if(request!=PICK||pending==null) return;
+        Reply cb=pending; String k=kind; JSONObject a=params;
+        pending=null;params=null;
+        if(result!=MainActivity.RESULT_OK||data==null||data.getData()==null){cb.error("Cancelled");return;}
+        Uri uri=data.getData();
+        if(!"content".equals(uri.getScheme())){cb.error("Select a document in Android Files.");return;}
+        async(disk,cb,()->{
+            if(k.equals("direct")||k.equals("standard")){
+                int flags=Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                if((data.getFlags()&flags)!=flags) throw new IOException("Choose a writable directory.");
+                RepoFolder folder=new RepoFolder(app.getContentResolver(),uri,k.equals("standard"));
+                app.getContentResolver().takePersistableUriPermission(uri,flags);
+                String old=settings.getString("tree","");
+                settings.edit().putString("tree",uri.toString()).putString("root",folder.id()).putString("label",folder.label()).apply();
+                if(!old.isEmpty()&&!old.equals(uri.toString())) try {
+                    app.getContentResolver().releasePersistableUriPermission(Uri.parse(old),flags);
+                } catch(SecurityException alreadyExpired) { /* Old grant expired. */ }
+                plan=null;
+                return directory();
+            }
+            if(k.equals("readJSON")){
+                try(InputStream in=app.getContentResolver().openInputStream(uri)){
+                    return new JSONObject(ServiceLink.readText(in,512*1024));
+                }
+            }
+            if(k.equals("saveJSON")){
+                byte[] content=a.getJSONObject("document").toString(2).getBytes(StandardCharsets.UTF_8);
+                if(content.length>512*1024) throw new IOException("Backup exceeds 512 KiB.");
+                try(OutputStream out=app.getContentResolver().openOutputStream(uri,"wt")){out.write(content);}
+                return true;
+            }
+            RepoFolder root=root(a);
+            String name=a.optString("project","");
+            if(k.equals("zip")||k.equals("folder")){
+                Map<String,byte[]> input=k.equals("zip")?WorkspaceFiles.unzip(app.getContentResolver().openInputStream(uri)):
+                        new RepoFolder(app.getContentResolver(),uri).read("");
+                if(input.isEmpty()) throw new IOException("There are no files to import.");
+                Plan p=prepare(a,name,input,"import");
+                p.wrapper=k.equals("zip")?WorkspaceFiles.wrapper(input):"";
+                plan=p;
+                return p.describe();
+            }
+            name=WorkspaceFiles.projectName(name);
+            if(k.equals("bundle")){
+                PhoneGit git=git(a,name);
+                if(git.head().isEmpty()) throw new IOException("Create a commit first.");
+                try(OutputStream out=app.getContentResolver().openOutputStream(uri,"wt")){git.writeBundle(out);}
+            }else{
+                Map<String,byte[]> current=root.read(name);
+                checkFiles(a,current);
+                WorkspaceFiles.export(name,current,app.getContentResolver().openOutputStream(uri,"wt"));
+            }
+            return true;
+        });
+    }
+
+    private String key(){return settings.getString("tree","")+"|"+settings.getString("root","")+"|";}
+    private static String hash(String text) throws Exception {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+    }
+    private String workspace() throws Exception {return hash(key());}
+    private RepoFolder root(JSONObject a) throws Exception {
+        if(settings.getString("tree","").isEmpty()) throw new IOException("Choose a repository folder first.");
+        if(!workspace().equals(a.getString("workspace"))) throw new IOException("Workspace changed. Refresh repositories.");
+        return new RepoFolder(app.getContentResolver(),Uri.parse(settings.getString("tree","")),settings.getString("root",""));
+    }
+    private JSONObject directory() throws Exception {
+        JSONObject value=new JSONObject().put("workspace",workspace()).put("label",settings.getString("label","")).put("folders",new JSONArray());
+        if(!settings.getString("tree","").isEmpty()) value.put("folders",new JSONArray(root(value).folders()));
+        return value;
+    }
+    private File history(JSONObject a,String project) throws Exception {
+        if(!workspace().equals(a.getString("workspace"))) throw new IOException("The workspace changed.");
+        String id=hash(Uri.parse(settings.getString("tree","")).getAuthority()+"|"+settings.getString("root","")+"|"+WorkspaceFiles.projectName(project));
+        return new File(new File(app.getFilesDir(),"history"),id);
+    }
+    private PhoneGit git(JSONObject a,String project) throws Exception {
+        return new PhoneGit(history(a,project));
+    }
+    private void newProject(JSONObject a,RepoFolder root,String name,Map<String,byte[]> files) throws Exception {
+        File folder=history(a,name);
+        if(folder.exists()&&!new PhoneGit(folder).head().isEmpty())
+            throw new IOException("A prior phone history exists under this name. Use a new name or restore the original folder.");
+        root.create(name,files);
+    }
+    private static Map<String,byte[]> safe(Map<String,byte[]> input){
+        Map<String,byte[]> filtered=new TreeMap<>();
+        for(String path:input.keySet()) if(!WorkspaceFiles.privatePath(path)) filtered.put(path,input.get(path));
+        return filtered;
+    }
+    private static String stamp(Map<String,byte[]> files) throws Exception {
+        StringBuilder b=new StringBuilder();
+        for(String path:new TreeSet<>(files.keySet())) b.append(path).append('\0').append(Hub.blob(files.get(path))).append('\n');
+        return hash(b.toString());
+    }
+    private static void checkFiles(JSONObject a,Map<String,byte[]> files) throws Exception {
+        if(!stamp(files).equals(a.getString("revision"))) throw new IOException("Local files changed. Refresh and review again.");
+    }
+    private static JSONArray changes(Map<String,byte[]> from,Map<String,byte[]> to,boolean deletes) throws Exception {
+        Set<String> keys=new TreeSet<>(to.keySet());
+        if(deletes) keys.addAll(from.keySet());
+        JSONArray result=new JSONArray();
+        for(String k:keys) if(!Arrays.equals(to.get(k),from.get(k)))
+            result.put(new JSONObject().put("path",k).put("kind",!from.containsKey(k)?"Add":!to.containsKey(k)?"Remove":"Replace")
+                    .put("size",to.containsKey(k)?to.get(k).length:0));
+        return result;
+    }
+    private JSONObject summary(JSONObject a,String name,Map<String,byte[]> files) throws Exception {
+        PhoneGit g=git(a,name);
+        JSONObject value=new JSONObject().put("head",g.head()).put("branch",g.branch())
+            .put("branches",new JSONArray(g.branches())).put("stashes",new JSONArray(g.stashes()))
+            .put("revision",stamp(files)).put("changes",changes(g.tree("HEAD"),safe(files),true));
+        JSONArray items=new JSONArray(),log=new JSONArray();
+        for(String path:files.keySet())items.put(new JSONObject().put("path",path).put("size",files.get(path).length)
+                .put("excluded",WorkspaceFiles.privatePath(path)));
+        for(String[] row:g.history(50)) log.put(new JSONArray(Arrays.asList(row)));
+        String prefix=key()+name+"|";
+        return value.put("files",items).put("history",log).put("remote",settings.getString(prefix+"repo",""))
+            .put("ref",settings.getString(prefix+"branch","")).put("last",settings.getString(prefix+"head",""));
+    }
+    private void remember(String name,Hub.Snapshot remote,String head){
+        String prefix=key()+name+"|";
+        settings.edit().putString(prefix+"repo",remote.repo).putString(prefix+"branch",remote.branch)
+            .putString(prefix+"head",head).apply();
+    }
+    private Object handle(String op,JSONObject a) throws Exception {
+        String project=a.optString("project","");
+        if("api".equals(op)) return new ServiceLink(a).api(a.getString("path"),a.optJSONObject("body"));
+        if("directory".equals(op)) return directory();
+        if("cancelPlan".equals(op)){plan=null;return true;}
+        if("createRemote".equals(op)){
+            new Hub(a.getString("remote"),"",a.getString("token")).createPrivate();return true;
+        }
+        RepoFolder repo=root(a);
+        if("create".equals(op)){
+            newProject(a,repo,WorkspaceFiles.projectName(project),Collections.emptyMap());return true;
+        }
+        if("review".equals(op))return review(a,project);
+        if("apply".equals(op)||"strip".equals(op)||"link".equals(op))return finishPlan(op,a);
+        project=WorkspaceFiles.projectName(project);
+        if("unlink".equals(op)){
+            String k=key()+project+"|";
+            settings.edit().remove(k+"repo").remove(k+"branch").remove(k+"head").apply();return true;
+        }
+        Map<String,byte[]> files=repo.read(project);
+        if("summary".equals(op)) return summary(a,project,files);
+        checkFiles(a,files);
+        if("read".equals(op)||"save".equals(op)){
+            String path=a.getString("path"); WorkspaceFiles.validate(path);
+            if("read".equals(op)){
+                if(!files.containsKey(path)) throw new IOException("File is missing.");
+                return WorkspaceFiles.text(files.get(path));
+            }
+            if(a.optBoolean("create")&&files.containsKey(path)) throw new IOException("File already exists.");
+            byte[] bytes=a.getString("text").getBytes(StandardCharsets.UTF_8);
+            WorkspaceFiles.text(bytes);
+            repo.apply(project,files,Collections.singletonMap(path,bytes));return true;
+        }
+        PhoneGit g=git(a,project);
+        if(!g.branch().equals(a.getString("branch"))||!g.head().equals(a.getString("head")))
+            throw new IOException("Git branch changed. Check the latest changes.");
+        Map<String,byte[]> base=g.tree("HEAD"),working=safe(files);
+        String head=g.head(),ref=a.optString("ref",""),author=a.optString("author",""),email=a.optString("email","");
+        if("diff".equals(op)){
+            String path=a.getString("path");
+            return new JSONObject().put("before",WorkspaceFiles.text(base.containsKey(path)?base.get(path):new byte[0]))
+                    .put("after",WorkspaceFiles.text(working.containsKey(path)?working.get(path):new byte[0]));
+        }
+        if("commit".equals(op)){
+            JSONArray paths=a.getJSONArray("paths");
+            Map<String,byte[]> next=new TreeMap<>(base);
+            for(int i=0;i<paths.length();i++){
+                String path=paths.getString(i);WorkspaceFiles.validate(path);
+                if(working.containsKey(path)) next.put(path,working.get(path));
+                else if(!files.containsKey(path)) next.remove(path);
+            }
+            return g.commit(next,a.getString("message"),author,email,head);
+        }
+        if("branch".equals(op)){g.createBranch(ref,head);return true;}
+        if("checkoutReview".equals(op)){
+            String action=a.getString("action");
+            if(!action.equals("stash")&&!WorkspaceFiles.equal(base,working))
+                throw new IOException("Commit or stash your pending changes first.");
+            Plan p=new Plan();
+            p.local=files;p.from=files;p.action=action;p.project=project;p.workspace=workspace();
+            p.head=head;p.branch=g.branch();p.ref=ref;
+            if(action.equals("merge")||action.equals("switch")) p.target=g.resolve(ref);
+            if(action.equals("switch")) p.incoming=g.tree(ref);
+            else if(action.equals("merge")) p.incoming=g.mergePreview(ref);
+            else if(action.equals("stash")) p.incoming=base;
+            else if(action.equals("restore")) p.incoming=g.stashTree(ref);
+            else throw new IOException("Unknown Git operation.");
+            p.incoming=new TreeMap<>(p.incoming);
+            for(String path:files.keySet())if(WorkspaceFiles.privatePath(path))p.incoming.put(path,files.get(path));
+            p.checkout=true;
+            plan=p;
+            return p.describe();
+        }
+        throw new IOException("Unknown operation.");
+    }
+
+    private static final class Plan {
+        final String ticket=UUID.randomUUID().toString();
+        String project,workspace,action,branch,ref,head,target,wrapper="",remoteRevision="",service="";
+        long created=System.currentTimeMillis();
+        boolean checkout;
+        Map<String,byte[]> from,incoming,local;
+        Hub hub;
+        Hub.Snapshot remote;
+        JSONObject describe() throws Exception {
+            JSONArray rows=changes(from,incoming,checkout);
+            JSONObject view=new JSONObject().put("ticket",ticket).put("rows",rows).put("wrapper",wrapper).put("action",action);
+            if(remote!=null) view.put("remote",remote.repo).put("branch",remote.branch)
+                .put("head",remote.head).put("user",remote.user);
+            return view;
+        }
+    }
+    private Plan prepare(JSONObject a,String name,Map<String,byte[]> data,String action) throws Exception {
+        plan=null;
+        Plan p=new Plan();
+        p.incoming=data;p.action=action;p.project=name;p.workspace=workspace();
+        p.local=name.isEmpty()?new TreeMap<>():root(a).read(WorkspaceFiles.projectName(name));
+        if(!name.isEmpty()) checkFiles(a,p.local);
+        p.from=p.local;
+        return p;
+    }
+    private static String serviceKey(JSONObject a) throws Exception {
+        return a.getInt("port")+"|"+a.getString("boot")+"|"+a.getString("active");
+    }
+    private Object review(JSONObject a,String name) throws Exception {
+        String action=a.getString("action");
+        Plan p=prepare(a,name,null,action);
+        if(action.equals("toServer")||action.equals("toPhone")){
+            String active=a.getString("active");
+            JSONObject copy=new ServiceLink(a).copy(active,null);
+            if(!active.equals(copy.getString("repo")))throw new IOException("Server repository changed.");
+            p.service=serviceKey(a);p.remoteRevision=copy.getString("revision");
+            JSONObject encoded=copy.getJSONObject("files");
+            Map<String,byte[]> server=new TreeMap<>();
+            for(Iterator<String> keys=encoded.keys();keys.hasNext();){
+                String path=keys.next();WorkspaceFiles.validate(path);
+                if(WorkspaceFiles.privatePath(path)) continue;
+                server.put(path,Base64.getDecoder().decode(encoded.getString(path)));
+            }
+            WorkspaceFiles.validateAll(server);
+            if(action.equals("toServer")){p.from=server;p.incoming=safe(p.local);}
+            else p.incoming=server;
+        } else if(action.equals("pull")||action.equals("push")||action.equals("connect")){
+            p.hub=new Hub(a.getString("remote"),a.optString("ref",""),a.optString("token",""));
+            p.remote=p.hub.inspect();
+            if(action.equals("push")){
+                if(p.remote.user.isEmpty()) throw new IOException("Enter a GitHub token for this push.");
+                p.from=new TreeMap<>();
+                p.incoming=safe(p.local);
+                for(String path:p.incoming.keySet()){
+                    String sha=p.remote.blobs.get(path);
+                    if(sha!=null){
+                        byte[] value=p.incoming.get(path);
+                        p.from.put(path,sha.equals(Hub.blob(value))?value:new byte[value.length==0?1:0]);
+                    }
+                }
+            } else if(action.equals("pull")) p.incoming=p.hub.pull(p.remote);
+            else p.incoming=p.from;
+        } else throw new IOException("Unknown comparison.");
+        plan=p;
+        return p.describe();
+    }
+    private Object finishPlan(String op,JSONObject a) throws Exception {
+        Plan p=plan;
+        if(p==null||!p.ticket.equals(a.getString("ticket"))||!p.project.equals(a.optString("project",""))
+                ||!p.workspace.equals(workspace())||System.currentTimeMillis()-p.created>10*60*1000)
+            throw new IOException("Review expired. Compare again.");
+        if(op.equals("strip")&&p.action.equals("import")){
+            p.incoming=WorkspaceFiles.strip(p.incoming,p.wrapper);p.wrapper="";return p.describe();
+        }
+        plan=null; // A confirmation is always single-use, even after timeout or an API error.
+        RepoFolder root=root(a);
+        String name=p.project;
+        if(op.equals("link")&&p.remote!=null&&!name.isEmpty()){
+            remember(name,p.remote,p.remote.head);return true;
+        }
+        if(!op.equals("apply"))throw new IOException("Unsupported action.");
+        if(p.checkout){
+            PhoneGit g=git(a,name);
+            if(!p.head.equals(g.head())||!p.branch.equals(g.branch())) throw new IOException("Branch changed.");
+            String author=a.optString("author",""),email=a.optString("email","");
+            if(p.action.equals("stash"))g.stash(p.ref,safe(p.local),author,email,p.head);
+            if(p.action.equals("switch")||p.action.equals("merge")){
+                if(!p.target.equals(g.resolve(p.ref)))throw new IOException("Target branch changed.");
+            }
+            root.checkout(name,p.local,p.incoming);
+            try {
+                if(p.action.equals("switch"))g.switchBranch(p.ref,p.head);
+                if(p.action.equals("merge"))g.merge(p.ref,"Merge "+p.ref,author,email,p.head);
+            } catch(Exception e){
+                root.checkout(name,p.incoming,p.local);throw e;
+            }
+            return true;
+        }
+        Map<String,byte[]> selected=new TreeMap<>();
+        JSONArray paths=a.getJSONArray("paths");
+        for(int i=0;i<paths.length();i++){
+            String path=paths.getString(i);
+            if(!p.incoming.containsKey(path)||Arrays.equals(p.incoming.get(path),p.from.get(path)))
+                throw new IOException("This file was not in the review.");
+            selected.put(path,p.incoming.get(path));
+        }
+        if(selected.isEmpty()&&!(name.isEmpty()&&p.incoming.isEmpty())) throw new IOException("Select files to transfer.");
+        if(!p.service.isEmpty()){
+            if(!p.service.equals(serviceKey(a))) throw new IOException("Server selection changed.");
+            if(p.action.equals("toServer")){
+                if(!WorkspaceFiles.equal(p.local,root.read(name))) throw new IOException("Phone files changed.");
+                JSONObject files=new JSONObject();
+                for(String path:selected.keySet()) files.put(path,Base64.getEncoder().encodeToString(selected.get(path)));
+                new ServiceLink(a).copy(a.getString("active"),new JSONObject().put("repo",a.getString("active"))
+                    .put("files",files).put("revision",p.remoteRevision));
+                return true;
+            }
+            if(!new ServiceLink(a).copy(a.getString("active"),null).getString("revision").equals(p.remoteRevision))
+                throw new IOException("Server files changed. Compare again.");
+        }
+        if(p.action.equals("push")){
+            if(!WorkspaceFiles.equal(p.local,root.read(name))) throw new IOException("Phone files changed.");
+            String sha=p.hub.push(p.remote,selected,a.getString("message"));remember(name,p.remote,sha);return sha;
+        }
+        if(p.remote!=null){
+            Hub.Snapshot fresh=p.hub.inspect();
+            if(!fresh.repoId.equals(p.remote.repoId)||!fresh.head.equals(p.remote.head)||!fresh.branch.equals(p.remote.branch)||!fresh.user.equals(p.remote.user))
+                throw new IOException("GitHub changed. Compare again.");
+        }
+        if(name.isEmpty()){
+            name=WorkspaceFiles.projectName(a.getString("name"));
+            newProject(a,root,name,selected);
+        }else root.apply(name,p.local,selected);
+        if(p.remote!=null) remember(name,p.remote,p.remote.head);
+        return name;
+    }
+}
