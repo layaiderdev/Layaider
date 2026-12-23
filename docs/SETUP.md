@@ -270,3 +270,8 @@ missing.
 Use [GitHub setup and sync](GIT_SYNC.md) to connect a local repository, clone,
 create a GitHub repo, or review updates between devices. The guide also covers
 publishing changes from a downloaded ZIP while preserving Git history.
+
+## Install a Layaider update
+
+See [Update Layaider on Android](UPDATES.md) for local ZIP, extracted folder,
+GitHub update and recovery steps.

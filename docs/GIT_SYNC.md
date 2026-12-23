@@ -12,11 +12,15 @@ The selected GitHub connection controls access. The commit name and email contro
 
 ## Start a repository
 
+You can clone before adding any local repository. Enter a new folder name in an existing parent directory. Git creates the folder and its hidden Git metadata. An empty remote has no files to pull. Add files in the clone and make the first commit under **Git changes**. If you cloned with public access, choose a writable account in **GitHub setup** and validate it before publishing.
+
+**Repositories → Local folder** also lets you add an existing checkout or initialise a local folder. New local repositories use the Git setting `init.defaultBranch` when configured and otherwise start on `main`.
+
 | Starting point | In Layaider | What to do next |
 | --- | --- | --- |
 | A local Git repo and an existing GitHub repo | Select the local folder. Open **Sync → GitHub setup → Connect this local repo**. Choose the account and paste the repo URL. | Fetch and inspect the comparison. Preview Pull if you’re behind, or Preview Push if you’re ahead. |
-| GitHub is the starting point | Open **GitHub setup → Clone into a new folder**. Pick the account and a new folder. | Layaider checks out the chosen branch, sets tracking, and selects the clone. |
-| An initialised local repo with zero commits | Connect it to GitHub, then select **Pull remote into this repo** and confirm the preview. | Use a folder with no local work in it. Git also protects ignored files that would be overwritten. |
+| GitHub is the starting point | Choose **Clone from GitHub** on Overview or in Repositories. Pick the account and a new folder. | Layaider checks out the chosen branch, sets tracking, and selects the clone. |
+| An initialised local repo with zero commits | Connect it to GitHub, then select **Preview first pull** and confirm the preview. | Use a folder with no local work in it. Git also protects ignored files that would be overwritten. |
 | Local work needs a new GitHub repo | Open **GitHub setup → Create an empty repository on GitHub**. Pick a token account, owner, name, and visibility. Review the account and destination, then confirm creation. | Connect the local repo to the created URL. Review and commit local files, then Preview Push to publish the first branch. |
 
 The remote name defaults to `origin`. Leave **Remote branch** blank to use GitHub’s advertised default, whether it is `main`, `master`, or another branch. An empty remote starts with `main` unless you enter a branch explicitly. Git can track `origin/main` from a local branch named `master`. If `origin` is already a different repository, choose another remote name or update the existing remote in Git intentionally.
@@ -25,12 +29,12 @@ The remote name defaults to `origin`. Leave **Remote branch** blank to use GitHu
 
 Before starting work, select the intended local repo and **Preview Pull**. The preview fetches and shows where the change would come from. An ordinary pull fast-forwards a clean branch. If each device has committed independently, choose **rebase** and review the incoming and outgoing counts. Resolve any conflicts before proceeding or use **Abort** on the Sync page.
 
-Before leaving a device, review and commit your changes in **Git → Changes**, then use **Preview Push**. Verify the GitHub URL, branch, account, and outgoing count. GitHub can still reject the final push because of a branch rule or a server-side check. Use your normal project checks before publishing. For Layaider, run `bash scripts/validate.sh` and `bash scripts/public_check.sh`. The Sync screen revalidates your preview when you confirm it. If another device advances the branch in the meantime, fetch again and review a new preview.
+Before leaving a device, review and commit your changes in **Git changes**, then use **Preview Push**. Verify the GitHub URL, branch, account, and outgoing count. GitHub can still reject the final push because of a branch rule or a server-side check. Use your normal project checks before publishing. For Layaider, run `bash scripts/validate.sh` and `bash scripts/public_check.sh`. The Sync screen revalidates your preview when you confirm it. If another device advances the branch in the meantime, fetch again and review a new preview.
 
 ## Publish changes from a downloaded ZIP
 
 1. Keep the ZIP and its extracted folder as a source copy. Clone the current GitHub repository to a new folder with the intended account.
-2. Use a new branch in that clone if the ZIP might predate some GitHub changes or if you want to review a pull request. Use **Git → Changes** to inspect differences after copying over the intended source files. Confirm deletions individually and preserve remote-side changes where both copies changed.
+2. Use a new branch in that clone if the ZIP might predate some GitHub changes or if you want to review a pull request. Use **Git changes** to inspect differences after copying over the intended source files. Confirm deletions individually and preserve remote-side changes where both copies changed.
 3. Keep the clone's `.git` directory and your device’s own runtime configuration. For the public Layaider repository, use the public file set in `scripts/release.manifest`. Local config, the DEV sentinel, private development files, test logs and caches belong outside the public upload.
 4. Run the project checks, commit the reviewed changes on top of the cloned history, and preview the push. If you used a new branch, select it locally and connect it to the same GitHub URL. Enter the new branch name and check **Allow publishing a new remote branch** before previewing the push.
 

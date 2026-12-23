@@ -24,6 +24,14 @@ LICENSE
 .gitignore
 .gitattributes
 config.example.json
+.github/workflows/mobile.yml
+android/README.md
+android/AndroidManifest.xml
+android/res/*.xml
+android/src/*.java
+android/tests/*.java
+android/tools/*.py
+android/tools/*.sh
 docs/**
 src/**
 public/**
@@ -36,6 +44,14 @@ scripts/release.manifest
 
 [no-ship]
 internal/**
+# Matching a ship glob and one of these exclusions fails the release gate.
+android/*/.*
+android/tools/*/*
+android/*/build/*
+android/*/bin/*
+android/*/out/*
+android/*/generated/*
+android/*/dist/*
 .claude/**
 scripts/public_check.local
 scripts/public_check.allow

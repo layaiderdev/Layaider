@@ -1,0 +1,188 @@
+/* Shared notification list, recent activity, popups and preferences. */
+.n-sr{position:absolute;width:1px;height:1px;white-space:nowrap;overflow:hidden;clip-path:inset(50%)}
+:is(#homeNotices,#notifPanel,#notifToasts,#nSnack) button{
+  display:inline-flex;justify-content:center;align-items:center;gap:6px;border:0;border-radius:9px;
+  min-height:44px;min-width:44px;font:inherit;font-size:.89rem;font-weight:700;
+  padding:0 9px;color:var(--notice-action);background:none;cursor:pointer;letter-spacing:normal;
+  text-decoration:none;touch-action:manipulation;box-shadow:none;text-transform:none
+}
+:is(#homeNotices,#notifPanel,#notifToasts) button:hover:not(:disabled){background:var(--surface-2)}
+:is(#homeNotices,#notifPanel,#notifToasts,#nSnack) button:focus-visible{outline-offset:-2px}
+:is(#homeNotices,#notifPanel,#notifToasts) :is(button,input,select):disabled{opacity:.52;cursor:default}
+:is(#homeNotices,#notifPanel,#notifToasts,#nSnack) svg{flex:none;display:block}
+#homeNotices{display:flex;flex-direction:column;min-width:0;padding:0;overflow:hidden}
+#homeNotices .n-home-title,#homeNotices .n-home-footer{
+  display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap;
+  padding:10px 14px 10px 21px;border-bottom:1px solid var(--line)
+}
+.n-home-title h2{display:flex;align-items:center;gap:9px;margin:0;font-size:1.16rem;letter-spacing:-.035em;color:var(--text)}
+#homeNoticeCount{min-width:24px;line-height:23px;padding:0 6px;text-align:center;font-size:.8rem;color:var(--accent);background:var(--tint);border-radius:7px}
+#homeNoticeTest svg{width:17px;height:17px}
+#homeNotices .n-home-footer{
+  margin-top:auto;border:0;border-top:1px solid var(--line);padding:6px 20px 6px 12px;
+  color:var(--muted);font-size:.82rem
+}
+#homeNoticeHint{min-width:90px;flex:1;text-align:right;overflow-wrap:anywhere}
+#homeNoticeList,#notifPanelList{container-type:inline-size}
+#homeNoticeList{flex:1;display:flex;flex-direction:column;justify-content:flex-start}
+#homeNoticeList .notif-empty{flex:1;min-height:180px}
+:is(#homeNotices,#notifPanel) .notif-empty{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  text-align:center;color:var(--muted);font-size:.9rem;line-height:1.45;padding:24px 18px
+}
+#homeNoticeList .notif-empty svg{color:var(--ok);width:30px;height:30px}
+#homeNoticeList .notif-empty strong{color:var(--text);font-size:1.06rem}
+.n-slot{isolation:isolate;overflow:hidden;position:relative;min-width:0}
+.n-slot[data-outcome]{background:var(--tint);color:var(--accent)}
+.n-slot[data-outcome]::before{
+  content:attr(data-outcome);position:absolute;inset:0 auto 0 0;display:flex;
+  justify-content:center;align-items:center;width:64px;font-size:.82rem;font-weight:700
+}
+.n-slot[data-outcome].n-left::before{left:auto;right:0}
+.n-slot[data-outcome].n-ready{background:var(--accent);color:var(--on-accent)}
+.n-slot[data-outcome].n-ready.n-delete{background:var(--bad);color:var(--on-bad)}
+:is(#homeNotices,#notifPanel) .n-slot+.n-slot{border-top:1px solid var(--line)}
+.n-slot .notif-item{
+  display:grid;align-items:center;gap:5px 11px;grid-template-columns:auto minmax(0,1fr) auto;
+  padding:9px 10px 9px 19px;border:0;min-height:79px;margin:0;
+  color:var(--notice-message);background:var(--notice-bg);cursor:pointer
+}
+.n-slot .notif-item.unread{background:var(--notice-bg)}
+#notifPanel .n-slot .notif-item.unread{background:var(--notice-unread)}
+.n-slot .notif-item.pinned{border:0;box-shadow:inset 3px 0 var(--accent)}
+.n-slot .notif-item,.n-slot .ntoast{user-select:none;touch-action:pan-y pinch-zoom}
+.n-slot .notif-icon,.n-slot .ntoast-icon{
+  width:36px;height:36px;display:grid;place-items:center;
+  color:var(--info);background:var(--info-bg);border-radius:50%
+}
+.n-slot .n-warn :is(.notif-icon,.ntoast-icon){color:var(--warn);background:var(--warn-bg)}
+.n-slot .n-ok :is(.notif-icon,.ntoast-icon){color:var(--ok);background:var(--ok-bg)}
+.n-slot .n-error :is(.notif-icon,.ntoast-icon){color:var(--bad);background:var(--bad-bg)}
+:is(#homeNotices,#notifPanel) .notif-main,:is(#homeNotices,#notifPanel) .notif-main:hover:not(:disabled){
+  min-width:0;flex-direction:column;align-items:stretch;gap:4px;text-align:left;line-height:1.4;
+  font-weight:400;padding:6px 0;background:none;overflow-wrap:anywhere;touch-action:pan-y pinch-zoom
+}
+.notice-no-swipe .n-slot :is(.notif-main,.notif-item,.ntoast){touch-action:auto!important}
+.n-slot .notif-head{margin:0;line-height:1.3;gap:7px;min-width:0}
+.n-slot .notif-src,.n-slot .ntoast-src{color:var(--notice-title);font-size:.97rem;font-weight:700;letter-spacing:-.015em;line-height:1.35}
+.n-slot .notif-item:not(.unread) .notif-src{font-weight:400}
+.n-slot .notif-main:hover .notif-src{text-decoration:underline;text-underline-offset:3px}
+.n-slot :is(.notif-age,.ntoast-age,.notif-cnt,.notif-meta){font:inherit;font-size:.8rem;font-weight:400;color:var(--notice-time);line-height:1.35}
+.n-slot :is(.notif-age,.ntoast-age){white-space:nowrap}
+.n-slot .notif-item .notif-msg,.n-slot .notif-item:not(.unread) .notif-msg{font-size:.9rem;color:var(--notice-message);line-height:1.4}
+.n-slot .notif-item.expanded .notif-msg{white-space:pre-wrap}
+.n-slot .notif-item.expanded :is(.notif-meta,.notif-msg){overflow-wrap:anywhere}
+:is(#homeNotices,#notifPanel) .n-primary{font-size:.875rem;color:var(--notice-action)}
+.n-slot .notif-row-controls{grid-column:1/-1;display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap}
+:is(#homeNotices,#notifPanel) .notif-del{color:var(--bad)}
+@container(max-width:390px){
+  .n-slot .notif-item{padding:9px 4px 9px 10px;column-gap:8px}
+  .n-slot .notif-head{flex-wrap:wrap;gap:1px 5px}
+  .n-slot .notif-src{flex:auto}
+  .n-slot .notif-icon{width:29px;height:29px}
+  .n-slot .notif-icon svg{width:18px;height:18px}
+  .n-slot .notif-item .notif-msg,.n-slot .notif-item:not(.unread) .notif-msg{font-size:.875rem}
+  :is(#homeNotices,#notifPanel) .n-primary{padding:0 7px}
+}
+@container(max-width:314px){
+  .n-slot .notif-age{width:100%}
+  .n-slot .notif-src{max-width:100%}
+  .n-slot .notif-icon{width:24px;height:24px}
+}
+/* Overlay and preferences. The header stays accessible on short, keyboard-open screens. */
+#notifScrim{background:var(--scrim)}
+#notifPanel{width:min(100vw,480px);max-width:100%;max-height:100dvh;background:var(--surface);color:var(--text);
+  padding-bottom:env(safe-area-inset-bottom,0px);box-shadow:-8px 0 32px var(--shadow-color);overscroll-behavior:contain}
+#notifPanel .notif-bar{gap:6px;padding:calc(10px + env(safe-area-inset-top,0px)) 10px 10px 18px}
+#notifPanel .notif-title{font-size:1.16rem;letter-spacing:-.025em;line-height:1.25;font-weight:700}
+#notifPanel .notif-bar .cmodal-x{color:var(--muted);font-size:1rem;width:44px}
+#notifPanel .notif-search{padding:13px 16px 0;border:none}
+#notifPanel .n-filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 16px 5px}
+#notifPanel :is(select,input:not([type=checkbox])){
+  min-height:44px;margin:0;min-width:0;max-width:100%;padding:8px 10px;
+  font:inherit;color:var(--text);font-size:1rem;border:1px solid var(--line);background:var(--surface-2);border-radius:9px
+}
+#notifPanel input[type=checkbox]{width:21px;height:21px;flex:none;accent-color:var(--accent);margin:0}
+#notifPanel .notif-actions-bar{padding:2px 11px;gap:4px;flex-wrap:wrap;justify-content:space-between}
+#notifPanel .notif-actions-bar button{padding:0 6px;font-size:.86rem}
+#notifPanelList{padding:0;min-height:0;overflow-x:hidden;overscroll-behavior:contain}
+#notifPanel .notif-storage{font-size:.9rem;line-height:1.3}
+#notifPanel.settings-open>:not(.notif-prefs){display:none!important}
+#notifPrefs{position:static;min-height:0;flex:auto;padding-bottom:0}
+#notifPrefsBody{padding:15px 18px;font-size:1rem;overscroll-behavior:contain;min-height:0}
+#notifPrefsBody .np-global{gap:7px}
+#notifPrefsBody p{font-size:.9rem;margin:0 0 8px;color:var(--muted);line-height:1.5}
+#notifPrefsBody h3{margin:15px 0 4px;font-size:1rem}
+#notifPrefsBody :is(.np-row,.np-type label,.np-src){display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+#notifPrefsBody .np-row :is(select,input[type=number]){margin-left:auto}
+#notifPrefsBody [type=number]{width:78px}
+#np-directions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 9px;padding:0;border:0;min-width:0;margin:0 0 5px}
+#np-directions label{font-weight:700;color:var(--muted);font-size:.89rem;display:grid;min-width:0;gap:4px}
+#np-directions label select{width:100%}
+#notifPrefsBody .np-type{display:grid;gap:5px;align-items:center;grid-template-columns:1fr 1.2fr 44px 70px;font-size:.9rem}
+#notifPrefsBody .np-type label{justify-content:center}
+#notifPrefsBody .np-type strong{text-transform:capitalize;font-size:.875rem}
+#notifPrefsBody .np-type span{font-size:.8rem;font-weight:700;color:var(--muted)}
+#notifPrefsBody .np-type :is(input[type=number],select){width:100%;font-size:.94rem;padding:6px 4px}
+#notifPrefsBody .np-srcs{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+#notifPrefsBody .np-src{color:var(--text);font-size:.92rem}
+#notifPrefsBody .np-actions{border-top:1px solid var(--line);padding-top:8px}
+/* Popup body and durable Undo path. */
+#notifToasts{top:calc(var(--bar-height,64px) + 8px + env(safe-area-inset-top,0px));
+  max-height:calc(100dvh - var(--bar-height,64px) - var(--dock-height,0px) - 16px - env(safe-area-inset-top,0px));
+  width:min(410px,100vw - 24px);overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;border-radius:14px;box-shadow:0 10px 30px var(--shadow-color)}
+#notifToasts .n-slot{width:100%;flex:none;border-radius:14px;pointer-events:auto}
+#notifToasts .ntoast{position:relative;gap:0;padding:4px 5px 9px 13px;
+  background:var(--toast-bg);color:var(--toast-text);font-size:.94rem;line-height:1.4;
+  box-shadow:none;border:1px solid var(--line);border-radius:14px}
+#notifToasts .ntoast.pinned,#notifToasts .ntoast.expanded{border-color:var(--accent)}
+#notifToasts .ntoast-head{gap:3px}
+#notifToasts .ntoast-src{margin:0 6px;color:var(--toast-text)}
+#notifToasts .ntoast-icon{width:30px;height:30px}
+#notifToasts .ntoast-msg{max-height:46dvh;white-space:pre-wrap;overflow-wrap:anywhere;padding:0 8px 0 0}
+#notifToasts button{color:var(--muted);padding:0}
+#notifToasts .pinned .ntoast-pin{background:var(--tint);color:var(--accent)}
+#nSnack{
+  position:fixed;right:24px;bottom:calc(24px + env(safe-area-inset-bottom,0px));z-index:201;
+  border-radius:12px;background:var(--undo-bg);color:var(--undo-text);
+  display:flex;align-items:center;gap:6px;padding:5px 5px 5px 17px;max-width:min(435px,100vw - 24px);
+  box-shadow:0 4px 18px var(--shadow-color);font-size:.9rem;line-height:1.45
+}
+#nSnack span{overflow-wrap:anywhere}
+#nSnack button{color:var(--undo-action);white-space:nowrap;flex:none}
+#nSnackUndo{text-decoration:underline!important;text-underline-offset:3px}
+#nSnack button:focus-visible{outline-color:var(--undo-action)}
+body.notice-editing :is(#notifToasts,#nSnack),
+body:has(.lk-confirm-ov, #gitBackdrop:not([hidden]), #qsOverlay:not([hidden]), #notifPanel:not([hidden])) :is(#notifToasts,#nSnack){visibility:hidden}
+@media(max-width:900px){
+  #nSnack{right:12px;bottom:calc(14px + var(--dock-height,64px))}
+  #homeNotices .n-home-title{padding:6px 10px 6px 15px}
+  #homeNotices .n-home-footer{padding:3px 14px 3px 8px}
+}
+@media(max-width:410px){
+  #notifPanel{border-left:0}
+  #notifPrefsBody{padding:12px}
+  #notifPrefsBody .np-type{gap:3px;grid-template-columns:minmax(58px,1fr) minmax(65px,1.2fr) 44px 57px}
+  #notifPanel .notif-actions-bar{padding-inline:4px;gap:0}
+  #notifPanel .notif-actions-bar button{padding-inline:5px;font-size:.82rem}
+  #homeNotices .n-home-title h2{font-size:1.07rem}
+}
+@media(max-height:490px){
+  #notifPanel{overflow:auto;display:block}
+  #notifPanel .notif-bar{position:sticky;top:0;z-index:3;background:var(--surface);padding-block:4px}
+  #notifPanelList,#notifPrefsBody{overflow:visible}
+  #notifPanel.settings-open{display:flex}
+  #notifPrefsBody{overflow:auto}
+}
+@media(prefers-reduced-motion:reduce){
+  #notifPanel,.n-slot .ntoast,.n-slot .notif-item{animation:none!important;transition:none!important}
+}
+
+/* Leave the repository picker and Sync actions accessible during a burst.
+   The stack stays intact, including pins, held gestures and pending timers. */
+@media(max-width:900px),(max-height:540px){
+  #notifToasts{top:auto;bottom:calc(var(--dock-height,0px) + 12px + env(safe-area-inset-bottom,0px))}
+  #notifToasts>.n-slot:not(:first-child){display:none}
+  body:has(#nSnack:not([hidden])) #notifToasts{bottom:calc(var(--dock-height,0px) + 104px);max-height:calc(100dvh - var(--bar-height) - var(--dock-height,0px) - 114px)}
+}
+

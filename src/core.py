@@ -14,6 +14,7 @@ import json
 import time
 import socket
 import shutil
+import zipfile
 import mimetypes
 import subprocess
 import concurrent.futures
@@ -220,6 +221,7 @@ import servers
 import bashrc
 import scan
 import themes
+import update
 
 
 # --- request origin guard (DNS-rebinding + cross-site defense) ---------------
@@ -363,8 +365,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "text/plain", b"forbidden")
         parsed = urlparse(self.path)
         path, q = parsed.path, parse_qs(parsed.query)
+        if path.startswith(("/api/files/", "/api/git/", "/api/sync/")) or path == "/api/status":
+            with config.repository_snapshot() as repo:
+                if parse_qs(parsed.query, keep_blank_values=True).get("expectedRepo", [repo])[0] != repo:
+                    return self._json({"error": "Repository changed. Refresh and review the selection."}, 409)
+                return self._get_response(path, q)
+        return self._get_response(path, q)
+
+    def _get_response(self, path, q):
         if path == "/api/ping":
-            return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS})
+            return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
+                               "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
+        if path == "/api/update/status":
+            return self._json({"version": update.VERSION, "pid": os.getpid(), **update.status(config.state_dir())})
         if path == "/api/aider/store":
             try:
                 return self._json(storage.aider_store())
@@ -393,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(themes.read_theme(q.get("name", [""])[0]))
         if path == "/api/status":
             try:
-                self._json(api.build_status())
+                self._json({**api.build_status(), "activeRepo": config.active_repo()})
             except Exception as e:
                 self._json({"error": str(e)}, 500)
             return
@@ -522,6 +535,18 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except Exception:
             body = {}
+        if path in ("/api/update/preview", "/api/update/apply"):
+            try:
+                return self._json(update.dispatch(path.rsplit("/", 1)[-1], body))
+            except (ValueError, OSError, SyntaxError, RuntimeError, zipfile.BadZipFile,
+                    subprocess.SubprocessError) as error:
+                return self._json({"ok": False, "error": str(error)}, 400)
+        if update.status(config.state_dir()).get("phase") in update.IN_PROGRESS:
+            return self._json({"ok": False, "error": "Layaider is installing an update."}, 409)
+        if path.startswith(("/api/files/", "/api/git/")) or path in (
+                "/api/sync/identity", "/api/sync/target-delete", "/api/sync/target-save"):
+            if not isinstance(body, dict) or not body.get("expectedRepo"):
+                return self._json({"ok": False, "error": "Reload Layaider and select a repository before writing."}, 409)
         if path == "/api/themes":
             code, payload = themes.do_themes(body)
             return self._json(payload, code)
@@ -548,7 +573,10 @@ class Handler(BaseHTTPRequestHandler):
                     os.makedirs(rp, exist_ok=True)
                 except Exception as e:
                     return self._json({"ok": False, "error": str(e)}, 400)
-                sh(["git", "init"], cwd=rp)
+                # Honour a configured default (including master). Otherwise use
+                # main for this new repository without changing global settings.
+                branch = sh(["git", "config", "--get", "init.defaultBranch"], cwd=rp) or "main"
+                sh(["git", "-c", "init.defaultBranch=" + branch, "init"], cwd=rp)
             if config.is_git_repo(rp):
                 config.set_active(rp)
                 config.add_to_catalog(rp)

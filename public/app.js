@@ -18,7 +18,7 @@
 })();
 
 const PAGES = ['status', 'git', 'repos', 'connections', 'sync', 'aider', 'live', 'chathistory', 'files', 'servers', 'bashrc', 'security', 'system', 'dev', 'settings'];
-const TITLES = { status:'Status', git:'Git', repos:'Repositories', connections:'Connections', sync:'Sync', aider:'aider', live:'Live', chathistory:'Chat history', files:'Files', servers:'Servers', bashrc:'Bashrc', security:'Security', system:'System', dev:'Dev', settings:'Settings' };
+const TITLES = { status:'Overview', git:'Git changes', repos:'Repositories', connections:'Connections', sync:'Sync', aider:'Aider', live:'Live', chathistory:'Chat history', files:'Files', servers:'Servers', bashrc:'Bashrc', security:'Security', system:'System', dev:'Dev', settings:'Settings' };
 
 // Servers-tab state — declared up here so route()/serversStop() (called during
 // the initial top-level route()) never dereference it before it's initialized.
@@ -30,11 +30,15 @@ const menuBtn = document.getElementById('menuBtn');
 
 var _drawerRelease = null;
 function openDrawer(open){
+  const persistent = matchMedia('(min-width: 761px)').matches;
+  if (persistent) open = false;
+  document.body.classList.toggle('drawer-visible',open);
+  document.getElementById('dockMore').setAttribute('aria-expanded',String(open));
   drawer.classList.toggle('open', open);
   scrim.hidden = !open;
-  drawer.setAttribute('aria-hidden', String(!open));
+  drawer.setAttribute('aria-hidden', String(!open && !persistent));
   // Keep closed-drawer links out of the tab order (they're off-screen).
-  if ('inert' in drawer) drawer.inert = !open; else drawer.toggleAttribute('inert', !open);
+  if ('inert' in drawer) drawer.inert = !open && !persistent; else drawer.toggleAttribute('inert', !open && !persistent);
   menuBtn.setAttribute('aria-expanded', String(open));
   // Focus-trap while open; release + restore focus on close.
   if (open) { if (!_drawerRelease && typeof trapFocus === 'function') _drawerRelease = trapFocus(drawer); }
@@ -50,7 +54,8 @@ openDrawer(false);
 // defer to them when one is present.
 function visible(id) { var e = document.getElementById(id); return e && !e.hidden ? e : null; }
 document.addEventListener('keydown', function (e) {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (visible('repoList') && !visible('notifPanel') && !document.querySelector('.lk-confirm-ov')) { visible('repoList').hidden = true; document.getElementById('repoBtn').focus(); return; }
   if (document.querySelector('.lk-confirm-ov')) return;            // confirm/prompt handle their own
   if (visible('qsOverlay')) { qsClose(); return; }                // quick switcher is topmost
   if (document.body.classList.contains('live-zen')) { document.body.classList.remove('live-zen'); if (typeof liveZenViewport === 'function') liveZenViewport(); if (typeof liveZenTrap === 'function') liveZenTrap(false); return; }
@@ -71,6 +76,7 @@ function route(){
   document.querySelectorAll('.page').forEach((s) => { s.hidden = s.dataset.page !== page; });
   document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('current', a.getAttribute('href') === '#' + page));
   document.getElementById('pageTitle').textContent = TITLES[page];
+  Harbour.onPage(page);
   if (page === 'git') gitEnter();
   if (page === 'repos') reposEnter();
   if (page === 'connections') connectionsEnter();
@@ -130,17 +136,156 @@ function fmtBytes(b){
   return `${b.toFixed(b < 10 && i > 0 ? 1 : 0)} ${u[i]}`;
 }
 
+var updatePreview = null;
+var updateOriginalPID = null;
+var plannedRestart = false;
+var outageWarned = false;
+async function updateRequest(action, body) {
+  try {
+    var response = await fetch('/api/update/' + action, {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    return await response.json();
+  } catch (_) { return {ok: false, error: 'The update service did not respond.'}; }
+}
+async function readUpdateStatus() {
+  try {
+    return await fetch('/api/update/status', {cache: 'no-store'}).then(function (r) {
+      return r.ok ? r.json() : null;
+    });
+  } catch (_) { return null; }
+}
+function displayUpdateStatus(status) {
+  if (!status) return;
+  document.getElementById('updateVersion').textContent = status.version || 'Unknown';
+  if (status.message) document.getElementById('updateResult').textContent = status.message;
+}
+function waitForUpdate(job) {
+  plannedRestart = true;
+  var deadline = Date.now() + 95000;
+  var check = async function () {
+    var status = await readUpdateStatus();
+    if (status && status.job === job && ['installed', 'rolled-back', 'failed'].includes(status.phase)) {
+      plannedRestart = false;
+      if (status.phase === 'failed') {
+        displayUpdateStatus(status);
+        document.getElementById('updateLocal').disabled = false;
+        document.getElementById('updateGithub').disabled = false;
+      } else location.reload();
+      return;
+    }
+    if (!status && updateOriginalPID) {
+      try {
+        var ping = await fetch('/api/ping', {cache: 'no-store'}).then(function (r) { return r.json(); });
+        if (ping.ok && ping.pid !== updateOriginalPID && !ping.version) { location.reload(); return; }
+      } catch (_) {}
+    }
+    if (Date.now() < deadline) setTimeout(check, 1300);
+    else {
+      plannedRestart = false;
+      document.getElementById('updateResult').textContent =
+        'The update has not reported a result. Check its worker log in the Layaider state folder.';
+    }
+  };
+  setTimeout(check, 1000);
+}
+function wireUpdates() {
+  var path = document.getElementById('updatePath');
+  var local = document.getElementById('updateLocal');
+  var github = document.getElementById('updateGithub');
+  var apply = document.getElementById('updateApply');
+  var files = document.getElementById('updateFiles');
+  var result = document.getElementById('updateResult');
+  function busy(on) { local.disabled = github.disabled = apply.disabled = on; }
+  async function preview(source) {
+    updatePreview = null;
+    apply.hidden = files.hidden = true;
+    busy(true);
+    result.textContent = 'Validating the source and preparing a preview…';
+    try {
+      var data = await updateRequest('preview', {source: source, path: path.value.trim()});
+      if (!data.ok) { result.textContent = data.error; return; }
+      updatePreview = data;
+      var list = document.getElementById('updateFileList');
+      list.replaceChildren();
+      data.files.forEach(function (file) {
+        var row = document.createElement('li'); row.textContent = file; list.appendChild(row);
+      });
+      result.textContent = data.files.length + ' file(s) from ' + data.source
+        + (data.commit ? ' · ' + data.commit.slice(0, 12) : '');
+      files.hidden = apply.hidden = false;
+    } finally { busy(false); }
+  }
+  local.onclick = function () { preview('local'); };
+  github.onclick = function () { preview('github'); };
+  path.oninput = function () { updatePreview = null; apply.hidden = files.hidden = true; };
+  apply.onclick = function () {
+    var reviewed = updatePreview;
+    if (!reviewed) return;
+    lkConfirm({heading: 'Install and restart Layaider?', confirmLabel: 'Install and restart',
+      detail: reviewed.source + ' · ' + reviewed.files.length + ' file(s). The dashboard will reconnect when the update finishes.',
+      onConfirm: async function () {
+        busy(true);
+        plannedRestart = true;
+        var started = await updateRequest('apply', {job: reviewed.job});
+        if (started.ok) waitForUpdate(reviewed.job);
+        else {
+          plannedRestart = false;
+          result.textContent = started.error;
+          busy(false);
+        }
+      }});
+  };
+  readUpdateStatus().then(function (status) {
+    displayUpdateStatus(status);
+    if (!status) return;
+    updateOriginalPID = status.pid;
+    if (['queued', 'installing', 'recovering'].includes(status.phase)) {
+      busy(true); waitForUpdate(status.job);
+    }
+  });
+}
+function announceLastUpdate() {
+  readUpdateStatus().then(function (status) {
+    if (!status || !status.job || !['installed', 'rolled-back', 'failed'].includes(status.phase)) return;
+    try {
+      var key = status.job + ':' + status.phase;
+      if (sessionStorage.getItem('layaiderUpdateSeen') === key) return;
+      sessionStorage.setItem('layaiderUpdateSeen', key);
+    } catch (_) {}
+    notify({source: 'updates', level: status.phase === 'installed' ? 'ok' : 'warn', msg: status.message});
+  });
+}
+
+var repoEpoch = 0, repoRequest = 0, pollRequest = 0, pollCompleted = 0;
 async function poll(){
+  var epoch = repoEpoch, request = ++pollRequest;
   let d;
-  try { d = await (await fetch('/api/status', { cache:'no-store' })).json(); }
+  try {
+    var statusResponse = await fetch('/api/status', { cache:'no-store' });
+    if (!statusResponse.ok) throw new Error('Status request failed');
+    d = await statusResponse.json();
+    if (!d || typeof d !== 'object') throw new Error('Missing server status');
+  }
   catch (e) {
-    document.getElementById('updated').textContent = 'server unreachable';
+    if (epoch !== repoEpoch || request < pollCompleted) return;
+    document.getElementById('updated').textContent = 'Server unreachable';
+    document.getElementById('hostLabel').textContent = 'Reconnecting…';
     document.body.classList.add('offline');
-    // notify() coalesces the repeats from the 2s poll into one entry with a count.
-    notify({ msg: 'server unreachable — retrying', level: 'warn', source: 'app' });
+    if (!plannedRestart && !outageWarned) {
+      outageWarned = true;
+      notify({ msg: 'Server unreachable. Reconnecting…', level: 'warn', source: 'app' });
+    }
     return;
   }
+  if (epoch !== repoEpoch || request < pollCompleted) return;
+  pollCompleted = request;
+  // The active selection is shared with other windows connected to this server.
+  if (typeof d.activeRepo === 'string' && d.activeRepo !== REPO_CACHE.active) {
+    repoChanged(d.activeRepo);
+    loadRepos();
+  }
   document.body.classList.remove('offline');
+  outageWarned = false;
 
   const aiderOn = !!(d.aider && d.aider.active);
   window._lastAider = d.aider || { active: false, pids: [] };
@@ -152,6 +297,7 @@ async function poll(){
   // suppressed, so it can always be switched back on from the UI. Availability
   // (the DEV sentinel) is file-only; this control only flips suppression.
   window._lastStatus = d;
+  Harbour.status(d);
   window._devState = { available: !!d.devAvailable, suppressed: !!d.devSuppressed, mode: d.mode };
   var devT = document.getElementById('devToggle');
   if (devT) {
@@ -198,7 +344,8 @@ async function poll(){
     document.getElementById('gitChanges').textContent = `${g.staged} staged \u00b7 ${g.modified} mod \u00b7 ${g.untracked} new`;
     document.getElementById('gitLast').textContent = (g.last && g.last.hash) ? `${g.last.hash} ${g.last.subject}` : '—';
   } else {
-    document.getElementById('gitBranch').textContent = 'no repo';
+    document.getElementById('gitBranch').textContent = 'No repository';
+    ['gitAB','gitChanges','gitLast'].forEach(id => document.getElementById(id).textContent = '—');
   }
 
   // Handle dynamic listing under Processes card
@@ -311,6 +458,7 @@ if (location.hash && location.hash !== '#status') {
 var DEV = { open: false, errors: [], errCap: 100, infoLoaded: false };
 route();
 poll();
+announceLastUpdate();
 var POLL_TIMER = setInterval(poll, 2000);
 if (document.addEventListener) document.addEventListener('click', infoPopupClick);
 // Reflect the notification-log setting on the filter (hide history/archived when off).
@@ -331,100 +479,7 @@ async function settingsEnter() {
   el.dataset.loaded = '1';
   el.innerHTML = settingsHTML(d);
   wireSettings();
-}
-// Theme card: grouped colour pickers (native <input type=color>) over the :root tokens.
-// Editing a picker applies live + saves (ui-kit theme*), so there is no save button here.
-function themeCardHTML() {
-  var groups = window.themeGroups || [];
-  var over = window.themeGet ? window.themeGet() : {};
-  function rowsFor(tokens) {
-    return '<div class="theme-grid">' + tokens.map(function (t) {
-      var key = t[0], label = t[1], cur = window.themeValue(key), ov = over[key] != null;
-      return '<div class="theme-row"><span class="theme-label">' + esc(label) + '</span>'
-        + '<span class="theme-ctl"><input type="color" class="theme-pick" data-token="' + escAttr(key) + '" value="' + escAttr(cur) + '" aria-label="' + escAttr(label) + '">'
-        + '<button class="clink theme-reset' + (ov ? '' : ' hidden') + '" data-reset="' + escAttr(key) + '" title="reset to default">reset</button></span></div>';
-    }).join('') + '</div>';
-  }
-  var body = groups.map(function (g) {
-    return g.advanced
-      ? '<details class="theme-adv"><summary>' + esc(g.label) + '</summary>' + rowsFor(g.tokens) + '</details>'
-      : '<div class="theme-group"><div class="theme-grouphead">' + esc(g.label) + '</div>' + rowsFor(g.tokens) + '</div>';
-  }).join('');
-  return '<div class="card"><div class="card-h">Theme <span class="gmuted">colours · live</span></div>'
-    + '<p class="gmuted set-note">Pick colours — they apply instantly and are saved on this device (no save button). Reset a single colour or all of them back to the built-in defaults. Save/load named themes below.</p>'
-    + body
-    + '<div class="theme-actions"><button class="clink" id="themeResetAll">reset all to defaults</button></div>'
-    + '<div id="themeFiles" class="theme-files"></div>'
-    + '</div>';
-}
-function wireTheme() {
-  document.querySelectorAll('.theme-pick').forEach(function (p) {
-    p.addEventListener('input', function () {
-      window.themeSet(this.getAttribute('data-token'), this.value);
-      var r = this.parentNode.querySelector('.theme-reset'); if (r) r.classList.remove('hidden');
-    });
-  });
-  document.querySelectorAll('.theme-reset').forEach(function (b) {
-    b.addEventListener('click', function () {
-      var k = this.getAttribute('data-reset');
-      window.themeResetToken(k);
-      var pick = document.querySelector('.theme-pick[data-token="' + k + '"]');
-      if (pick) pick.value = window.themeDefaults[k];
-      this.classList.add('hidden');
-    });
-  });
-  var all = document.getElementById('themeResetAll');
-  if (all) all.addEventListener('click', function () { window.themeResetAll(); if (typeof settingsEnter === 'function') settingsEnter(); });
-  renderThemeFiles();
-}
-// Full current palette (override merged over defaults) — a saved theme is self-contained.
-function themeFullPalette() {
-  var t = {}; (window.themeKeys || []).forEach(function (k) { t[k] = window.themeValue(k); }); return t;
-}
-async function renderThemeFiles() {
-  var box = document.getElementById('themeFiles'); if (!box) return;
-  var d = await fetch('/api/themes', { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return null; });
-  var list = (d && d.themes) || [];
-  var rows = list.map(function (t) {
-    return '<div class="theme-file"><span class="theme-file-name">' + esc(t.name) + '</span>'
-      + '<span class="theme-file-act"><button class="clink" data-loadtheme="' + escAttr(t.name) + '">load</button>'
-      + '<button class="clink danger" data-deltheme="' + escAttr(t.name) + '">del</button></span></div>';
-  }).join('') || '<div class="gmuted">no saved themes yet</div>';
-  box.innerHTML = '<div class="theme-grouphead">Saved themes</div>'
-    + '<div class="theme-savebar"><input id="themeSaveName" class="hinput" placeholder="theme name…" maxlength="60" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="clink" id="themeSaveBtn">save current</button></div>'
-    + '<div class="theme-filelist">' + rows + '</div>';
-  var sb = document.getElementById('themeSaveBtn');
-  if (sb) sb.addEventListener('click', async function () {
-    var nm = (document.getElementById('themeSaveName').value || '').trim();
-    if (!nm) { notify({ msg: 'theme name required', level: 'warn', source: 'settings' }); return; }
-    var r = await lkApi('themes', { op: 'save', name: nm, tokens: themeFullPalette() }, { source: 'settings' });
-    if (r && r.ok) { notify({ msg: 'saved theme “' + (r.name || nm) + '”', level: 'ok', source: 'settings' }); renderThemeFiles(); }
-  });
-  box.querySelectorAll('[data-loadtheme]').forEach(function (b) { b.addEventListener('click', function () { themeLoadFile(b.getAttribute('data-loadtheme')); }); });
-  box.querySelectorAll('[data-deltheme]').forEach(function (b) { b.addEventListener('click', function () {
-    var nm = b.getAttribute('data-deltheme');
-    lkConfirm({ heading: 'Delete theme “' + nm + '”?', danger: true, confirmLabel: 'Delete',
-      detail: 'Removes the saved theme file. Your current colours are unchanged.',
-      onConfirm: async function () { var r = await lkApi('themes', { op: 'delete', name: nm }, { source: 'settings' }); if (r && r.ok) { notify({ msg: 'deleted “' + nm + '”', level: 'ok', source: 'settings' }); renderThemeFiles(); } } });
-  }); });
-}
-// Load a saved theme into the live override — validating it against the current token set
-// first (which fields are ignored / unset). Loading never rewrites the file; the user
-// can re-save (which drops ignored fields and fills unset with defaults) if they want.
-async function themeLoadFile(name) {
-  var d = await fetch('/api/themes/read?name=' + encodeURIComponent(name), { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return null; });
-  if (!d || !d.ok || !d.theme) { notify({ msg: 'could not read theme', level: 'error', source: 'settings' }); return; }
-  var tokens = d.theme.tokens || {};
-  var v = window.themeValidate(tokens);
-  function apply() { window.themeApplyTokens(tokens); notify({ msg: 'loaded theme “' + name + '”', level: 'ok', source: 'settings' }); if (typeof settingsEnter === 'function') settingsEnter(); }
-  if (v.ignored.length || v.unset.length) {
-    var parts = [];
-    if (v.ignored.length) parts.push(v.ignored.length + ' field(s) not recognised — ignored');
-    if (v.unset.length) parts.push(v.unset.length + ' token(s) not set — will use defaults');
-    lkConfirm({ heading: 'Load theme “' + name + '”?', confirmLabel: 'Load anyway',
-      detail: 'Theme version ' + (d.theme.version != null ? d.theme.version : '?') + '. ' + parts.join('; ') + '. The file is not changed until you save.',
-      onConfirm: apply });
-  } else { apply(); }
+  wireUpdates();
 }
 function settingsHTML(d) {
   var iface = '<div class="card"><div class="card-h">Interface</div>'
@@ -458,7 +513,7 @@ function settingsHTML(d) {
     + '<dl class="kv set-meta">' + kvRow('config version', d && d.configVersion != null ? String(d.configVersion) : '—')
     + kvRow('developer mode', (d && d.dev) ? 'available' : 'off') + '</dl>'
     + '</div>';
-  return iface + themeCardHTML() + dev + storage;
+  return HarbourColours.cardHTML() + iface + dev + storage;
 }
 function wireSettings() {
   var p = document.getElementById('setPersist');
@@ -474,7 +529,7 @@ function wireSettings() {
   if (nl) nl.addEventListener('change', function () { SETTINGS.showNotifLog = this.checked; saveSettings(); if (window.notifSetLogEnabled) window.notifSetLogEnabled(this.checked); });
   var ei = document.getElementById('setEnvInd');
   if (ei) ei.addEventListener('change', function () { SETTINGS.envIndicator = this.checked; saveSettings(); updateEnvChip(); if (typeof loadRepos === 'function') loadRepos(); });
-  wireTheme();
+  HarbourColours.wire();
   var ea = document.getElementById('setExpandAll');
   if (ea) ea.addEventListener('click', function () {
     COLLAPSED.clear(); saveCollapsed();
@@ -509,7 +564,7 @@ function wireSettings() {
 var COLL_PANELS = [
   { sel: '.card', head: '.card-h' },
   { sel: '.srv-section', head: '.card-h' },
-  { sel: '.sync-group', head: '.synch' },
+  { sel: '.sync-group:not(details)', head: '.synch' },
 ];
 var COLLAPSED = (function () { try { return new Set(SETTINGS.persistCollapse ? JSON.parse(localStorage.getItem('layaider_collapsed') || '[]') : []); } catch (e) { return new Set(); } })();
 function saveCollapsed() { if (!SETTINGS.persistCollapse) return; try { localStorage.setItem('layaider_collapsed', JSON.stringify(Array.from(COLLAPSED))); } catch (e) { } }
@@ -648,19 +703,40 @@ function gitToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', sour
 
 // Delegates to the shared lkApi (423-lock + error notify centralised). Returns
 // the parsed json on success, null on lock/error — same contract as before.
-function gitPost(action, body) { return lkApi('git/' + action, body, { source: 'git' }); }
+async function gitPost(action, body, epoch, source) {
+  if (epoch !== repoEpoch) return null;
+  var result = await lkApi('git/' + action, Object.assign({}, body, {expectedRepo: REPO_CACHE.active}), {source: source || 'git'});
+  return epoch === repoEpoch ? result : null;
+}
 
 function attachSlide(track, onConfirm) {
   var knob = track.querySelector('.knob'), hint = track.querySelector('.hint');
-  var drag = false, sx = 0, x = 0;
+  var pointer = null, sx = 0, x = 0;
   function mx() { return Math.max(1, track.clientWidth - knob.offsetWidth - 8); }
   function setX(v) { x = Math.max(0, Math.min(mx(), v)); knob.style.transform = 'translateX(' + x + 'px)'; var p = x / mx(); hint.style.opacity = String(1 - p); track.style.setProperty('--p', p.toFixed(3)); }
   function reset() { knob.style.transition = 'transform .2s'; setX(0); }
-  knob.addEventListener('pointerdown', function (e) { drag = true; try { knob.setPointerCapture(e.pointerId); } catch (_) {} sx = e.clientX - x; knob.style.transition = 'none'; e.preventDefault(); });
-  knob.addEventListener('pointermove', function (e) { if (drag) setX(e.clientX - sx); });
-  function end() { if (!drag) return; drag = false; knob.style.transition = 'transform .2s'; if (x >= mx() * 0.92) { setX(mx()); onConfirm(); setTimeout(reset, 500); } else reset(); }
-  knob.addEventListener('pointerup', end);
-  knob.addEventListener('pointercancel', end);
+  knob.addEventListener('pointerdown', function (e) {
+    if (pointer !== null || e.button !== 0) return;
+    pointer = e.pointerId;
+    try { knob.setPointerCapture(pointer); } catch (_) {}
+    sx = e.clientX - x;
+    knob.style.transition = 'none';
+    e.preventDefault();
+  });
+  knob.addEventListener('pointermove', function (e) { if (pointer === e.pointerId) setX(e.clientX - sx); });
+  function cancel(e) {
+    if (pointer !== e.pointerId) return;
+    pointer = null;
+    reset();
+  }
+  knob.addEventListener('pointercancel', cancel);
+  knob.addEventListener('lostpointercapture', cancel);
+  knob.addEventListener('pointerup', function (e) {
+    if (pointer !== e.pointerId) return;
+    pointer = null;
+    knob.style.transition = 'transform .2s';
+    if (x >= mx() * 0.92) { setX(mx()); onConfirm(); setTimeout(reset, 500); } else reset();
+  });
   // Keyboard path so the slide isn't pointer-only (desktop a11y).
   knob.tabIndex = 0;
   knob.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); knob.style.transition = 'transform .2s'; setX(mx()); onConfirm(); setTimeout(reset, 500); } });
@@ -695,6 +771,7 @@ function renderDiff(text) {
 }
 
 function wireRow(unit) {
+  var epoch = repoEpoch;
   var kind = unit.dataset.kind, file = decodeURIComponent(unit.dataset.file);
   var stageBtn = unit.querySelector('.stage');
   var fmain = unit.querySelector('.fmain');
@@ -703,7 +780,7 @@ function wireRow(unit) {
   var slot = unit.querySelector('.slotline');
 
   if (stageBtn) stageBtn.addEventListener('click', async function () {
-    var r = await gitPost(kind === 'staged' ? 'unstage' : 'stage', { file: file });
+    var r = await gitPost(kind === 'staged' ? 'unstage' : 'stage', { file: file }, epoch);
     if (r) gitLoadChanges();
   });
 
@@ -727,7 +804,7 @@ function wireRow(unit) {
       diffbox.hidden = false;
       if (!diffbox.dataset.loaded) {
         diffbox.textContent = 'loading diff…';
-        var res = await fetch('/api/git/diff?file=' + encodeURIComponent(file) + '&staged=' + (kind === 'staged' ? 1 : 0)).then(function (r) { return r.json(); }).catch(function () { return null; });
+        var res = await repoFetch('/api/git/diff?file=' + encodeURIComponent(file) + '&staged=' + (kind === 'staged' ? 1 : 0)).then(function (r) { return r.json(); }).catch(function () { return null; });
         diffbox.innerHTML = (res && res.diff) ? renderDiff(res.diff) : '<div class="gmuted">no diff</div>';
         diffbox.dataset.loaded = '1';
       }
@@ -740,7 +817,7 @@ function wireRow(unit) {
       slot.hidden = false;
       slot.innerHTML = '<div class="track"><div class="fill"></div><span class="hint">slide to discard \u2192</span><div class="knob" role="button" aria-label="Slide to discard">\u2192</div></div>';
       attachSlide(slot.querySelector('.track'), async function () {
-        var r = await gitPost('discard', { file: file });
+        var r = await gitPost('discard', { file: file }, epoch);
         if (r) { gitToast('discarded ' + file, true); gitLoadChanges(); }
       });
     });
@@ -749,9 +826,12 @@ function wireRow(unit) {
 
 var GITSEL = {};      // untracked file -> 'leave' | 'commit' | 'ignore' (local until Commit)
 
+var changeRequest = 0, fileViewRequest = 0, commitRequest = 0;
 async function gitLoadChanges() {
+  var epoch = repoEpoch, request = ++changeRequest;
   var el = document.getElementById('gitFiles');
-  var d = await fetch('/api/git/changes').then(function (r) { return r.json(); }).catch(function () { return null; });
+  var d = await repoFetch('/api/git/changes').then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch || request !== changeRequest) return;
   window._gitChanges = d;
   if (!d || !d.repo) {
     var canInit = !!(d && d.can_init && d.path);
@@ -765,7 +845,7 @@ async function gitLoadChanges() {
     if (ibtn) ibtn.addEventListener('click', async function () {
       ibtn.disabled = true;
       var r = await lkApi('repo/init', { path: d.path }, { source: 'git' });
-      if (r && r.ok) { gitToast('initialized git repository', true); gitEnter(); }
+      if (r && r.ok) { gitToast('initialized git repository', true); repoSelected(r.active); }
       else ibtn.disabled = false;   // lkApi already surfaced the error
     });
     var cb0 = document.getElementById('commitBtn'); cb0.disabled = true; cb0.textContent = 'Commit';
@@ -805,7 +885,7 @@ async function gitLoadChanges() {
       var staged = kind === 'staged';
       h += '<div class="funit" data-kind="' + kind + '" data-file="' + encodeURIComponent(file) + '">'
         + '<div class="frow">'
-        + '<button class="stage" data-write aria-checked="' + staged + '" aria-label="' + (staged ? 'Unstage' : 'Stage') + '">' + (staged ? '\u2713' : '') + '</button>'
+        + '<button class="stage" role="checkbox" data-write aria-checked="' + staged + '" aria-label="' + (staged ? 'Unstage ' : 'Stage ') + escAttr(file) + '">' + (staged ? '\u2713' : '') + '</button>'
         + '<button class="fmain"><span class="fname">' + esc(file) + '</span>' + stat + '<span class="chev">\u25be</span></button>'
         + '<button class="trash" data-write aria-label="Discard changes">\u2715</button>'
         + '</div>'
@@ -835,7 +915,7 @@ async function gitLoadChanges() {
       var files = (mode === 'unstage' ? (d.staged || []) : (d.modified || [])).map(function (x) { return x.file || x; });
       if (!files.length) return;
       b.disabled = true;
-      for (var i = 0; i < files.length; i++) { await gitPost(mode === 'unstage' ? 'unstage' : 'stage', { file: files[i] }); }
+      for (var i = 0; i < files.length; i++) { await gitPost(mode === 'unstage' ? 'unstage' : 'stage', { file: files[i] }, epoch); }
       gitLoadChanges();
     });
   });
@@ -902,11 +982,13 @@ function renderCommitDetail(d) {
 }
 
 async function openCommit(hash) {
+  var epoch = repoEpoch, request = ++commitRequest;
   var body = document.getElementById('commitBody');
   document.getElementById('commitTitle').textContent = hash;
   body.innerHTML = '<div class="gmuted">loading…</div>';
   document.getElementById('commitLayer').hidden = false;
-  var d = await fetch('/api/git/commit?hash=' + encodeURIComponent(hash)).then(function (r) { return r.json(); }).catch(function () { return null; });
+  var d = await repoFetch('/api/git/commit?hash=' + encodeURIComponent(hash)).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch || request !== commitRequest || !visible('commitLayer')) return;
   if (!d || d.error) { body.innerHTML = '<div class="gmuted">could not load commit</div>'; return; }
   body.innerHTML = renderCommitDetail(d);
   body.querySelectorAll('.dfile').forEach(function (b) {
@@ -915,10 +997,10 @@ async function openCommit(hash) {
   body.querySelector('[data-reset]').addEventListener('click', function () {
     openSheet('git reset --hard ' + hash,
       'Resets your files and branch to ' + hash + ', dropping any commits after it. A stash checkpoint is taken first; dropped commits stay in the reflog.',
-      async function () { var r = await gitPost('reset-hard', { hash: hash }); if (r) { gitToast('reset to ' + hash, true); closeSheet(); document.getElementById('commitLayer').hidden = true; gitLoadChanges(); gitLoadLog(); } });
+      async function () { var r = await gitPost('reset-hard', { hash: hash }, epoch); if (r) { gitToast('reset to ' + hash, true); closeSheet(); document.getElementById('commitLayer').hidden = true; gitLoadChanges(); gitLoadLog(); } });
   });
   body.querySelector('[data-tag]').addEventListener('click', function () {
-    lkPrompt({
+    repoDialogClose = lkPrompt({
       heading: 'Tag this commit',
       detail: 'Creating a tag at ' + hash + '.',
       label: 'Tag name',
@@ -927,7 +1009,7 @@ async function openCommit(hash) {
       required: true,
       onSubmit: async function (name) {
         name = (name || '').trim(); if (!name) return;
-        var r = await gitPost('tag', { hash: hash, name: name });
+        var r = await gitPost('tag', { hash: hash, name: name }, epoch);
         if (r) gitToast('tagged ' + hash, true);
       },
     });
@@ -1005,7 +1087,7 @@ function isImage(f) { return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(f || ''); }
 function fvRenderContent() {
   if (FV.content == null) return '<div class="gmuted">loading…</div>';
   if (FV.binary) {
-    if (FV.work && isImage(FV.file)) return '<div class="imgwrap"><img class="imgview" src="/api/files/raw?path=' + encodeURIComponent(FV.file) + '" alt=""></div>';
+    if (FV.work && isImage(FV.file)) return '<div class="imgwrap"><img class="imgview" src="' + escAttr(repoUrl('/api/files/raw?path=' + encodeURIComponent(FV.file))) + '" alt=""></div>';
     return '<div class="gmuted">binary file — no text to show</div>';
   }
   var lines = FV.content.split('\n');
@@ -1075,13 +1157,14 @@ function fvRenderOutline() {
 }
 
 async function fvLoadContent() {
-  var d;
+  var d, viewer = FV;
   if (FV.work) {
-    d = await fetch('/api/files/read?path=' + encodeURIComponent(FV.file)).then(function (r) { return r.json(); }).catch(function () { return null; });
+    d = await repoFetch('/api/files/read?path=' + encodeURIComponent(FV.file)).then(function (r) { return r.json(); }).catch(function () { return null; });
   } else {
     var q = 'hash=' + encodeURIComponent(FV.hash) + '&file=' + encodeURIComponent(FV.file);
-    d = await fetch('/api/git/show?' + q).then(function (r) { return r.json(); }).catch(function () { return null; });
+    d = await repoFetch('/api/git/show?' + q).then(function (r) { return r.json(); }).catch(function () { return null; });
   }
+  if (!FV || FV !== viewer || !visible('fileLayer')) return;
   if (!d || d.error) { FV.content = ''; FV.binary = false; document.getElementById('fvMain').innerHTML = '<div class="gmuted">' + esc((d && d.error) || 'could not load file') + '</div>'; return; }
   FV.content = d.content || '';
   FV.binary = !!d.binary;
@@ -1117,7 +1200,7 @@ function wireViewerCommon() {
     var ft = e.target.closest && e.target.closest('[data-fold]');
     if (ft) { var n = parseInt(ft.dataset.fold, 10); FV.collapsed[n] = !FV.collapsed[n]; fvRenderMain(); }
   });
-  document.getElementById('fvSearch').addEventListener('input', debounce(function () { fvSearch(this.value); }, 250));
+  document.getElementById('fvSearch').addEventListener('input', debounce(function () { if (this.isConnected && FV) fvSearch(this.value); }, 250));
   document.getElementById('fvPrev').addEventListener('click', function () { fvNav(-1); });
   document.getElementById('fvNext').addEventListener('click', function () { fvNav(1); });
   document.getElementById('fvFoldAll').addEventListener('click', function () { FV.folds.forEach(function (f) { FV.collapsed[f.open] = true; }); fvRenderMain(); });
@@ -1126,14 +1209,19 @@ function wireViewerCommon() {
 }
 
 async function openFile(hash, file) {
+  var epoch = repoEpoch, request = ++fileViewRequest;
+  FV = null;
   var body = document.getElementById('fileBody');
   document.getElementById('fileBack').textContent = '← commit';
-  document.getElementById('fileTitle').textContent = file.split('/').pop();
+  var title = document.getElementById('fileTitle');
+  title.title = title.textContent = file;
   body.innerHTML = '<div class="gmuted">loading…</div>';
   document.getElementById('fileLayer').hidden = false;
   var q = 'hash=' + encodeURIComponent(hash) + '&file=' + encodeURIComponent(file);
-  var diff = await fetch('/api/git/filediff?' + q).then(function (r) { return r.json(); }).catch(function () { return null; });
-  var meta = await fetch('/api/git/filemeta?' + q).then(function (r) { return r.json(); }).catch(function () { return null; });
+  var diff = await repoFetch('/api/git/filediff?' + q).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch || request !== fileViewRequest) return;
+  var meta = await repoFetch('/api/git/filemeta?' + q).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch || request !== fileViewRequest || !visible('fileLayer')) return;
   var diffText = (diff && diff.diff) || '';
   FV = {
     work: false, hash: hash, file: file, diff: diffText, meta: meta || {}, content: null, binary: false,
@@ -1151,7 +1239,7 @@ async function openFile(hash, file) {
   body.querySelector('[data-restore]').addEventListener('click', function () {
     openSheet('git checkout ' + hash + ' -- ' + file,
       'Restores ' + file + ' from ' + hash + ', overwriting the current copy. A stash checkpoint is taken first.',
-      async function () { var r = await gitPost('restore', { file: file, hash: hash }); if (r) { gitToast('restored ' + file, true); closeSheet(); gitLoadChanges(); } });
+      async function () { var r = await gitPost('restore', { file: file, hash: hash }, epoch); if (r) { gitToast('restored ' + file, true); closeSheet(); gitLoadChanges(); } });
   });
   fvRenderMain();
 }
@@ -1176,8 +1264,10 @@ function hParams() {
 
 async function loadHistory() {          // appends a page at the current skip
   if (H.busy || H.done) return;
+  var epoch = repoEpoch, batch = H.commits;
   H.busy = true;
-  var d = await fetch('/api/git/log?' + hParams()).then(function (r) { return r.json(); }).catch(function () { return null; });
+  var d = await repoFetch('/api/git/log?' + hParams()).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch || H.commits !== batch) return;
   H.busy = false;
   var got = (d && d.commits) || [];
   H.commits = H.commits.concat(got);
@@ -1187,7 +1277,7 @@ async function loadHistory() {          // appends a page at the current skip
 }
 
 function gitLoadLog() {                  // reset + load (called on enter and after writes)
-  H.commits = []; H.skip = 0; H.done = false;
+  H.commits = []; H.skip = 0; H.done = false; H.busy = false;
   document.getElementById('gitLog').innerHTML = '<div class="gmuted">loading…</div>';
   loadHistory();
 }
@@ -1263,6 +1353,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     });
   });
   document.getElementById('commitBtn').addEventListener('click', function () {
+    var epoch = repoEpoch;
     var d = window._gitChanges;
     // Defensive: if the changes state isn't loaded for any reason, fall back to a
     // plain commit of whatever git already has staged (the pre-gate behaviour) so
@@ -1270,7 +1361,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     if (!d || !d.repo) {
       var m0 = document.getElementById('commitMsg').value.trim();
       if (!m0) { gitToast('enter a commit message', false); return; }
-      applyDecisions([], [], m0);
+      applyDecisions([], [], m0, epoch);
       return;
     }
     var commits = [], ignores = [];
@@ -1282,7 +1373,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
 
     // ignore-only: no commit to make, just write the .gitignore lines
     if (willCommit === 0 && ignores.length) {
-      applyDecisions(commits, ignores, null);
+      applyDecisions(commits, ignores, null, epoch);
       return;
     }
     var msg = document.getElementById('commitMsg').value.trim();
@@ -1292,37 +1383,41 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     // review step — the place accidental commits (build output, secrets,
     // local-only files) are caught.
     if (commits.length) {
-      lkConfirm({
+      repoDialogClose = lkConfirm({
         heading: 'Add ' + commits.length + ' new file' + (commits.length === 1 ? '' : 's') + ' to the commit?',
         detail: 'First time in version control: ' + commits.join(', ') + '. Confirm these belong in git — not build output, secrets, or local-only files.',
         confirmLabel: 'Add & commit',
-        onConfirm: function () { applyDecisions(commits, ignores, msg); },
+        onConfirm: function () { applyDecisions(commits, ignores, msg, epoch); },
       });
     } else {
-      applyDecisions(commits, ignores, msg);
+      applyDecisions(commits, ignores, msg, epoch);
     }
   });
 
   // Apply the untracked decisions (ignore-adds + stage), then optionally commit.
-  async function applyDecisions(commits, ignores, msg) {
+  async function applyDecisions(commits, ignores, msg, epoch) {
     for (var i = 0; i < ignores.length; i++) {
-      var ri = await filesPost('ignore-add', { path: ignores[i] });
-      if (ri && ri.ok) notify({ msg: 'ignored ' + ignores[i], level: 'ok', source: 'git' });
+      var ri = await filesPost('ignore-add', { path: ignores[i] }, epoch);
+      if (!ri || !ri.ok) return;
+      notify({ msg: 'ignored ' + ignores[i], level: 'ok', source: 'git' });
     }
     for (var j = 0; j < commits.length; j++) {
-      var rs = await gitPost('stage', { file: commits[j] });
+      var rs = await gitPost('stage', { file: commits[j] }, epoch);
       if (!rs) { gitLoadChanges(); return; } // stage failed (e.g. protected) — stop, surfaced by gitPost
     }
+    if (epoch !== repoEpoch) return;
     GITSEL = {};
     if (msg === null) { gitLoadChanges(); return; } // ignore-only path
-    var r = await gitPost('commit', { message: msg });
+    var r = await gitPost('commit', { message: msg }, epoch);
     if (r) { document.getElementById('commitMsg').value = ''; notify({ msg: 'committed', level: 'ok', source: 'git' }); gitLoadChanges(); gitLoadLog(); }
     else { gitLoadChanges(); }
   }
   var undoTrack = document.getElementById('undoTrack');
   document.getElementById('undoBtn').addEventListener('click', function () { undoTrack.hidden = !undoTrack.hidden; });
   attachSlide(undoTrack, async function () {
-    var r = await gitPost('undo', {});
+    if (undoTrack.hidden) return;
+    var epoch = repoEpoch;
+    var r = await gitPost('undo', {}, epoch);
     if (r) { gitToast('un-committed last (changes kept)', true); undoTrack.hidden = true; gitLoadChanges(); gitLoadLog(); }
   });
   // --- history controls ---
@@ -1361,8 +1456,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
   document.getElementById('sortSel').addEventListener('change', function () { H.sort = this.value; renderHistory(); });
   document.getElementById('loadMore').addEventListener('click', function () { loadHistory(); });
 
-  document.getElementById('commitBack').addEventListener('click', function () { document.getElementById('commitLayer').hidden = true; });
-  document.getElementById('fileBack').addEventListener('click', function () { document.getElementById('fileLayer').hidden = true; });
+  document.getElementById('commitBack').addEventListener('click', function () { commitRequest++; document.getElementById('commitLayer').hidden = true; });
 
   var backdrop = document.getElementById('gitBackdrop');
   backdrop.addEventListener('pointerdown', function (e) { if (e.target === backdrop) closeSheet(); });
@@ -1373,6 +1467,67 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
 // ---- Repo switcher -----------------------------------------------------
 
 var REPO_CACHE = { repos: [], active: '' };
+var repoDialogClose = null, repoChangeBusy = false;
+
+function repoUrl(url) {
+  return url + (url.indexOf('?') === -1 ? '?' : '&') + 'expectedRepo=' + encodeURIComponent(REPO_CACHE.active);
+}
+
+function repoFetch(url) {
+  var epoch = repoEpoch;
+  return fetch(repoUrl(url), { cache: 'no-store' }).then(function (response) {
+    if (response.status === 409 && epoch === repoEpoch) loadRepos();
+    return response;
+  });
+}
+
+function repoChanged(active) {
+  // Never reuse a file list, open action or staging decision across repositories,
+  // even if both checkouts have the same filenames. Drop late responses by epoch.
+  repoEpoch++;
+  REPO_CACHE.active = active;
+  document.getElementById('repoName').textContent = active.split(/[\\/]/).filter(Boolean).pop() || 'Choose repo';
+  document.getElementById('repoList').hidden = true;
+  document.getElementById('repoBtn').setAttribute('aria-expanded', 'false');
+  if (repoDialogClose) { repoDialogClose(); repoDialogClose = null; }
+  if (document.getElementById('ctSaveBtn')) toggleConnAddPanel(false);
+  ['gitBranch', 'gitAB', 'gitChanges', 'gitLast'].forEach(function (id) { document.getElementById(id).textContent = '—'; });
+  var stubs = document.getElementById('stubBanner');
+  if (stubs) { stubs.textContent = ''; stubs.className = 'stub-banner'; }
+  closeSheet();
+  FV = null;
+  fileViewRequest++;
+  commitRequest++;
+  ['fileLayer', 'commitLayer', 'commitSummary', 'undoTrack', 'loadMore', 'treeSticky'].forEach(function (id) {
+    document.getElementById(id).hidden = true;
+  });
+  ['fileBody', 'commitBody', 'treeSticky', 'fileList', 'fileCrumb', 'gitFiles', 'gitLog', 'syncStatus', 'connIdentity', 'connsBody', 'reposBody'].forEach(function (id) {
+    document.getElementById(id).textContent = '';
+  });
+  document.getElementById('commitBtn').disabled = true;
+  document.getElementById('commitMsg').value = '';
+  window._gitChanges = null; GITSEL = {};
+  H.commits = []; H.busy = false; H.skip = 0; H.done = false;
+  SYNC.last = null; SYNC.lastInc = []; SYNC.lastOut = []; SYNC.lastBr = {local: [], remote: []};
+  SYNC.pullMsg = SYNC.pushMsg = null;
+  CONNS.status = null;
+  resetFileBrowser();
+  LIVEPICK.path = '';
+  if (document.getElementById('livePickList')) renderLivePick();
+  if (location.hash === '#files') loadFiles();
+  if (location.hash === '#repos') loadReposTab();
+  if (location.hash === '#connections') loadConns();
+  if (location.hash === '#sync') loadSync();
+  if (location.hash === '#git') gitEnter();
+  if (location.hash === '#security') loadSecurity(true);
+  document.dispatchEvent(new CustomEvent('layaider:repochange', { detail: { active: active } }));
+}
+
+function repoSelected(active) {
+  repoChanged(active || '');
+  loadRepos();
+  poll();
+}
 var ENV_STATE = { env: '', label: '', environments: [] };
 
 // The environment indicator is OFF by default (most people run one environment).
@@ -1423,16 +1578,18 @@ function renameEnv() {
 }
 
 async function loadRepos(openIfEmpty) {
+  var epoch = repoEpoch, request = ++repoRequest;
   var d = await fetch('/api/repos').then(function (r) { return r.json(); }).catch(function () { return null; });
-  if (!d) return;
+  if (!d || epoch !== repoEpoch || request !== repoRequest) return;
   var active = d.active || '';
-  REPO_CACHE = { repos: d.repos || [], active: active };  // cached for the quick switcher
+  if (REPO_CACHE.active !== active) { repoChanged(active); poll(); }
+  REPO_CACHE = { repos: d.repos || [], active: active, loaded: true };  // cached for the quick switcher
   ENV_STATE = { env: d.env || '', label: d.envLabel || '', environments: d.environments || [] };
   maybeEnvHint();
   updateEnvChip();
   var showEnv = envIndicatorOn();
   var found = !!d.active_valid && (d.repos || []).some(function (r) { return r.path === active && r.available; });
-  document.getElementById('repoName').textContent = found ? (active.split(/[\\/]/).filter(Boolean).pop() || active) : 'select a repo';
+  document.getElementById('repoName').textContent = found ? (active.split(/[\\/]/).filter(Boolean).pop() || active) : 'Choose repo';
   var list = document.getElementById('repoList');
   var items = (d.repos || []).map(function (r) {
     var pe = encodeURIComponent(r.path || '');
@@ -1527,16 +1684,14 @@ function linkRepo(id, name) {
 }
 
 async function switchRepo(p) {
+  if (repoChangeBusy) return;
+  repoChangeBusy = true;
   var res = await fetch('/api/repo', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }),
   }).then(function (r) { return r.json(); }).catch(function () { return null; });
+  repoChangeBusy = false;
   if (res && res.ok) {
-    document.getElementById('repoList').hidden = true;
-    loadRepos(); poll();
-    if (location.hash === '#repos') loadReposTab();
-    if (location.hash === '#connections') loadConns();
-    if (location.hash === '#sync') loadSync();
-    if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
+    repoSelected(res.active);
     return;
   }
   // Couldn't switch: if the target is a real folder without git — or a new path —
@@ -1559,15 +1714,15 @@ async function switchRepo(p) {
 }
 
 async function createRepo(p) {
+  if (repoChangeBusy) return;
+  repoChangeBusy = true;
   var res = await fetch('/api/repo/init', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }),
   }).then(function (r) { return r.json(); }).catch(function () { return null; });
+  repoChangeBusy = false;
   if (res && res.ok) {
-    document.getElementById('repoList').hidden = true;
     gitToast('created repo at ' + p, true);
-    loadRepos(); poll();
-    if (location.hash === '#repos') loadReposTab();
-    if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
+    repoSelected(res.active);
   } else { gitToast('could not create: ' + ((res && res.error) || p), false); }
 }
 
@@ -1582,10 +1737,8 @@ function deleteRepo(p, name) {
         .then(function (x) { return x.json(); }).catch(function () { return null; });
       if (r && r.ok) {
         gitToast('git removed from ' + (name || p), true);
-        loadRepos(); poll();
-        if (location.hash === '#repos') loadReposTab();
-        if (location.hash === '#sync') loadSync();
-        if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
+        if (r.active !== REPO_CACHE.active) repoSelected(r.active);
+        else { loadRepos(); if (location.hash === '#repos') loadReposTab(); }
       } else { gitToast((r && r.error) || 'delete failed', false); }
     },
   });
@@ -1605,10 +1758,8 @@ function forgetRepo(p, name) {
         .then(function (x) { return x.json(); }).catch(function () { return null; });
       if (r && r.ok) {
         gitToast('forgot ' + (name || p), true);
-        loadRepos(); poll();
-        if (location.hash === '#repos') loadReposTab();
-        if (location.hash === '#sync') loadSync();
-        if (location.hash === '#git') { gitLoadChanges(); gitLoadLog(); }
+        if (r.active !== REPO_CACHE.active) repoSelected(r.active);
+        else { loadRepos(); if (location.hash === '#repos') loadReposTab(); }
       } else { gitToast((r && r.error) || 'forget failed', false); }
     },
   });
@@ -1631,7 +1782,7 @@ document.addEventListener('click', function (e) {
     if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); renameEnv(); }
   });
 })();
-loadRepos(true);   // initial load: surface the picker if no repo is selected yet
+loadRepos().then(Harbour.requestSummary);   // The overview offers Clone before any local repository exists.
 
 // ===== Quick switcher (Ctrl/Cmd-K) ======================================
 // A lightweight overlay that fuzzy-filters page names (friendly TITLES) and repo
@@ -1768,11 +1919,13 @@ var REPOS = { data: null, status: null, addOpen: false, targetsAll: {} };
 function reposEnter() { loadReposTab(); }
 
 async function loadReposTab() {
+  var epoch = repoEpoch;
   var got = await Promise.all([
     getJSON('/api/repos', null),
     getJSON('/api/sync/status', null),
     syncPost('targets-all')
   ]);
+  if (epoch !== repoEpoch) return;
   REPOS.data = got[0];
   REPOS.status = got[1];
   REPOS.targetsAll = (got[2] && got[2].repos) || {};
@@ -1782,14 +1935,14 @@ async function loadReposTab() {
 function repoTargetLineHTML(s) {
   if (!s || !s.repo) return '';
   if (!s.connected) {
-    return '<div class="repo-target muted">no remote target — set one up on the <a href="#connections" class="xlink">Connections</a> tab</div>';
+    return '<div class="repo-target muted"><a href="#sync" class="xlink">Connect to GitHub</a></div>';
   }
   var t = s.target || {};
   return '<div class="repo-target">'
     + '<span class="rt-k">target</span> '
     + '<span class="mono">' + esc((t.owner || '?') + '/' + (t.repo || '?')) + '</span>'
     + '<span class="gmuted"> · ' + esc(t.branch || s.branch || '') + ' · ' + esc(t.remoteName || s.remote || 'origin') + '</span>'
-    + '<div class="rt-conn"><span class="rt-k">connection</span> ' + esc(s.connectionLabel || '— unlinked remote —') + '</div>'
+    + '<div class="rt-conn"><span class="rt-k">connection</span> ' + esc(s.connectionLabel || (s.target && s.target.anonymous ? 'Public access · read only' : 'No saved account')) + '</div>'
     + '</div>';
 }
 
@@ -1799,14 +1952,14 @@ function repoTargetLineHTML(s) {
 function repoTargetAllHTML(path) {
   var entry = (REPOS.targetsAll || {})[path];
   if (!entry || !entry.default) {
-    return '<div class="repo-target muted">no default target — set one up on the <a href="#connections" class="xlink">Connections</a> tab</div>';
+    return '<div class="repo-target muted">Switch to this repository to set up Sync.</div>';
   }
   var t = entry.default;
   return '<div class="repo-target">'
     + '<span class="rt-k">target</span> '
     + '<span class="mono">' + esc((t.owner || '?') + '/' + (t.repo || '?')) + '</span>'
     + '<span class="gmuted"> · ' + esc(t.branch || '') + ' · ' + esc(t.remoteName || 'origin') + '</span>'
-    + '<div class="rt-conn"><span class="rt-k">connection</span> ' + esc(entry.connectionLabel || '— unlinked remote —') + '</div>'
+    + '<div class="rt-conn"><span class="rt-k">connection</span> ' + esc(entry.connectionLabel || (t.anonymous ? 'Public access · read only' : 'No saved account')) + '</div>'
     + '</div>';
 }
 
@@ -1924,11 +2077,13 @@ var CONNS = { list: [], status: null, edit: null, show: {}, method: 'https', add
 function connectionsEnter() { loadConns(); }
 
 async function loadConns() {
+  var epoch = repoEpoch;
   var got = await Promise.all([
     syncPost('connection-list'),
     getJSON('/api/sync/status', null),
     syncPost('targets-all')
   ]);
+  if (epoch !== repoEpoch) return;
   CONNS.list = (got[0] && got[0].connections) || [];
   CONNS.status = got[1];
   CONNS.targetsAll = (got[2] && got[2].repos) || {};
@@ -1963,7 +2118,7 @@ function wireConnIdentity() {
     var name = s.connName || '', email = s.connEmail || '';
     // Scope choice first: this repo only, or device-wide (--global). The chosen
     // scope is handed to the existing before→after confirm (confirmIdentityApply).
-    chooseIdentityScope(function (scope) { confirmIdentityApply(name, email, scope, s); });
+    repoDialogClose = chooseIdentityScope(function (scope) { confirmIdentityApply(name, email, scope, s); });
   });
 }
 
@@ -1996,13 +2151,14 @@ function chooseIdentityScope(onChoose) {
     if (onChoose) onChoose(scope);
   });
   release = (typeof trapFocus === 'function') ? trapFocus(ov) : function () {};
+  return close;
 }
 
 // Two-step apply: confirm scope (repo/global) with an explicit before→after.
 function confirmIdentityApply(name, email, scope, s) {
   var before = (s.name || '—') + ' <' + (s.email || '—') + '>';
   var after = (name || '—') + ' <' + (email || '—') + '>';
-  lkConfirm({
+  repoDialogClose = lkConfirm({
     danger: false, level: 'tap',
     heading: scope === 'global' ? 'Update global git identity?' : 'Update this repo’s git identity?',
     detail: (scope === 'global'
@@ -2011,7 +2167,7 @@ function confirmIdentityApply(name, email, scope, s) {
       + 'before: ' + before + '  →  after: ' + after,
     confirmLabel: 'Apply',
     onConfirm: async function () {
-      var j = await lkApi('sync/identity', { name: name, email: email, scope: scope }, { source: 'sync', returnError: true });
+      var j = await lkApi('sync/identity', { name: name, email: email, scope: scope, expectedRepo: s.repoPath }, { source: 'sync', returnError: true });
       if (j && j.ok) {
         notify({ msg: 'git identity updated (' + (j.scope || scope) + ')', level: 'ok', source: 'sync' });
         loadConns();
@@ -2117,6 +2273,7 @@ function ctResult(msg, ok) {
 }
 
 function openConnTarget(id, target) {
+  var epoch = repoEpoch;
   if (!REPOS_ACTIVE()) { notify({ msg: 'select an active repo first (Repositories tab)', level: 'warn', source: 'sync' }); return; }
   var c = (CONNS.list || []).filter(function (x) { return x.id === id; })[0] || {};
   var panel = document.getElementById('connAddPanel');
@@ -2129,6 +2286,7 @@ function openConnTarget(id, target) {
     var b = _ctBody(); if (!b) { ctResult('fill owner and repository first', false); return; }
     tb.disabled = true; var old = tb.textContent; tb.textContent = 'testing…';
     var j = await syncPost('target-test', { connectionId: b.connectionId, owner: b.owner, repo: b.repo, method: b.method });
+    if (epoch !== repoEpoch || !tb.isConnected) return;
     tb.disabled = false; tb.textContent = old;
     if (j && j.ok) ctResult('connected' + (j.heads != null ? ' — ' + j.heads + ' branch(es) visible' : ''), true);
     else ctResult((j && (j.message || j.error)) || 'failed', false);
@@ -2140,6 +2298,7 @@ function openConnTarget(id, target) {
     var tid = _v('ct_tid'); if (tid) b.id = parseInt(tid, 10);
     sb.disabled = true; var old = sb.textContent; sb.textContent = 'saving…';
     var j = await syncPost('target-save', b);
+    if (epoch !== repoEpoch || !sb.isConnected) return;
     sb.disabled = false; sb.textContent = old;
     if (j && j.ok) {
       notify({ msg: j.stage === 'linked' ? 'connected' : (j.stage === 'nobranch' ? 'connected — push to publish' : 'target saved'), level: 'ok', source: 'sync' });
@@ -2154,11 +2313,11 @@ function openConnTarget(id, target) {
 
 function detachConnTarget() {
   var s = CONNS.status; if (!s || !s.target) return;
-  lkConfirm({
+  repoDialogClose = lkConfirm({
     danger: true, heading: 'Detach from active repo?', confirmLabel: 'Detach',
     detail: 'Removes this repo’s use of the connection and its git remote (' + (s.target.remoteName || 'origin') + '). The connection itself is kept. Local history is untouched.',
     onConfirm: async function () {
-      var j = await syncPost('target-delete', { id: s.target.id, removeRemote: true });
+      var j = await syncPost('target-delete', { id: s.target.id, removeRemote: true, expectedRepo: s.repoPath });
       if (j && j.ok) { notify({ msg: 'detached', level: 'ok', source: 'sync' }); loadConns(); if (location.hash === '#sync') loadSync(); }
       else if (j) notify({ msg: j.error || 'failed', level: 'error', source: 'sync' });
     },
@@ -2396,23 +2555,24 @@ function deleteConn(id) {
 function githubSetupHTML(s, connections) {
   var t = s && s.target;
   var options = (connections || []).filter(function (c) {
-    return c.host.toLowerCase() === 'github.com' && (c.method === 'https' || c.method === 'ssh');
+    return (c.host || '').toLowerCase() === 'github.com' && (c.method === 'https' || c.method === 'ssh');
   }).map(function (c) {
     return '<option value="' + c.id + '"' + (t && t.connectionId === c.id ? ' selected' : '') + '>'
       + esc(c.label + (c.username ? ' · ' + c.username : '') + ' · ' + c.method.toUpperCase()) + '</option>';
   }).join('');
-  return '<details class="sync-group" id="githubSetup" data-repo="' + escAttr((s && s.repoPath) || '') + '">'
+  return '<details class="sync-group" id="githubSetup" data-repo="' + escAttr((s && s.repoPath) || '') + '"'
+    + ((!s || !s.repo || !s.remote) ? ' open' : '') + '>'
     + '<summary class="synch">GitHub setup</summary><div class="conn-form">'
     + '<label class="conn-field"><span class="conn-l">Task</span><select class="hinput" id="ghTask">'
     + (s && s.repo ? '<option value="github-setup">Connect this local repo</option>' : '')
     + '<option value="github-clone">Clone into a new folder</option>'
     + '<option value="github-create">Create an empty repository on GitHub</option></select></label>'
     + '<label class="conn-field"><span class="conn-l">GitHub connection</span><select class="hinput" id="ghConnection">'
-    + '<option value="">Public access</option>' + options + '</select></label>'
-    + '<p class="gmuted">Add or edit accounts in <a href="#connections" class="xlink">Connections</a>. Select the account you want to use for this repository.</p>'
+    + '<option value="">Public access · read only</option>' + options + '</select></label>'
+    + '<p class="gmuted">Manage accounts in <a href="#connections" class="xlink">Connections</a>. Public access allows cloning and pulling. Choose a writable account to publish.</p>'
     + '<div id="ghExisting">' + authF('ghUrl', 'GitHub repository URL', 'https://github.com/owner/repo',
       t && t.host === 'github.com' ? 'https://github.com/' + t.owner + '/' + t.repo : '')
-    + authF('ghBranch', 'Remote branch', 'Auto-detect (main, master or custom branch)', t && t.branch)
+    + authF('ghBranch', 'Remote branch', 'Auto-detect branch', t && t.branch)
     + authF('ghRemote', 'Remote name', 'origin', (t && t.remoteName) || 'origin')
     + '<label class="conn-field" id="ghNewBranchField"><span><input type="checkbox" id="ghNewBranch"> Allow publishing a new remote branch</span></label></div>'
     + '<div id="ghCloneFields">' + authF('ghFolder', 'New local folder', 'e.g. Layaider-work')
@@ -2451,9 +2611,11 @@ function wireGithubSetup() {
   fields();
   document.getElementById('ghGuide').onclick = function () { openDocs('docs/GIT_SYNC.md'); };
   submit.onclick = async function () {
-    var action = task.value;
+    var action = task.value, epoch = repoEpoch;
     var body = { connectionId: _v('ghConnection') ? Number(_v('ghConnection')) : null };
     if (action === 'github-create') {
+      var selected = SYNC.auths.find(function (item) { return item.id === body.connectionId; });
+      if (!selected || selected.method !== 'https') { show('Choose an HTTPS connection with permission to create repositories.', false); return; }
       Object.assign(body, { owner: _v('ghOwner'), repo: _v('ghRepo'), private: _v('ghVisibility') === 'private' });
     } else {
       if (!_v('ghUrl')) { show('Enter a GitHub repository URL.', false); return; }
@@ -2465,17 +2627,30 @@ function wireGithubSetup() {
     show('Checking GitHub…', true);
     try {
       var j = await syncPost(action, body);
+      if (epoch !== repoEpoch && !(j && j.active)) return;
       if (!j || !j.ok) { show((j && j.output) || 'GitHub setup failed.', false); return; }
       if (j.confirmation) {
         var c = j.confirmation;
-        lkConfirm({ heading: 'Create ' + c.repository + ' on GitHub?', confirmLabel: 'Create repository',
+        repoDialogClose = lkConfirm({ heading: 'Create ' + c.repository + ' on GitHub?', confirmLabel: 'Create repository',
           detail: 'Signed in as ' + c.login + '. This will create an empty ' + (c.private ? 'private' : 'public') + ' repository.',
           onConfirm: async function () {
             submit.disabled = true;
             try {
               var created = await syncPost(action, Object.assign({}, body, { confirmation: c }));
               show((created && created.output) || 'Could not confirm creation. Check GitHub before retrying.', !!(created && created.ok));
-              if (created && created.ok) document.getElementById('ghUrl').value = 'https://github.com/' + created.repository;
+              if (created && created.ok && epoch === repoEpoch && submit.isConnected) {
+                task.value = panel.dataset.repo ? 'github-setup' : 'github-clone';
+                fields();
+                document.getElementById('ghUrl').value = 'https://github.com/' + created.repository;
+                document.getElementById('ghBranch').value = '';
+                document.getElementById('ghRemote').value = 'origin';
+                document.getElementById('ghNewBranch').checked = false;
+                document.getElementById('ghConnection').value = String(body.connectionId);
+                show('Created ' + created.repository + '. Review the next task before continuing.', true);
+                panel.scrollIntoView({block: 'start'});
+                task.focus({preventScroll: true});
+              }
+              else if (created && created.ok) syncToast(created.output, true);
             } finally { submit.disabled = false; }
           }
         });
@@ -2483,10 +2658,7 @@ function wireGithubSetup() {
         return;
       }
       syncToast(j.output + (j.warning ? ' ' + j.warning : ''), !j.warning);
-      if (j.active) {
-        await loadRepos();
-        if (location.hash === '#repos') loadReposTab();
-      }
+      if (j.active) { repoSelected(j.active); return; }
       if (location.hash === '#sync') loadSync();
       else show(j.output, true);
     } finally { submit.disabled = false; }
@@ -2495,14 +2667,15 @@ function wireGithubSetup() {
 
 function syncToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', source: 'sync' }); }
 
-async function syncPost(action, body) {
+async function syncPost(action, body, quiet) {
   try {
     var res = await fetch('/api/sync/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
     var j = await res.json().catch(function () { return {}; });
+    if (!res.ok && quiet) return {ok: false, output: j.output || j.reason || j.error || ('HTTP ' + res.status)};
     if (res.status === 423) { syncToast('locked — aider is running', false); return null; }
     if (!res.ok) { syncToast('failed: ' + (j.error || j.output || res.status), false); return null; }
     return j; // may carry ok:false (e.g. ff refused) with real output — caller decides
-  } catch (e) { syncToast('server error', false); return null; }
+  } catch (e) { if (quiet) return {ok: false, output: 'The server did not respond.'}; syncToast('server error', false); return null; }
 }
 
 function ageStr(epoch) {
@@ -2549,13 +2722,19 @@ function syncStateInfo(s) {
   if (s.conflict) return { label: 'conflict — needs resolving', cls: 'bad',
     text: 'A pull or rebase stopped on conflicts, so the repo is mid-operation.',
     steps: ['Resolve the conflicted files (Git tab) and finish the merge/rebase — or press Abort under Pull to return to before the pull.'] };
-  if (!s.remote) return { label: 'not connected', cls: 'muted',
+  if (!s.remote) return { label: 'Connect to GitHub', cls: 'muted',
     text: 'Choose the GitHub repository and account for this local folder.',
-    steps: ['Choose Connect this local repo under GitHub setup.'] };
-  if (!s.hasCommits) return { label: 'empty repo', cls: 'muted',
-    text: 'This repo has no commits yet, but a remote is connected.',
-    steps: ['Pull the remote in to fill this repo (Publish, below) — or make your first commit, then push.'] };
-  if (!s.tracking) return { label: 'connected · waiting for a remote branch', cls: 'warn',
+    steps: [] };
+  if (!s.hasCommits) return { label: 'No local commits yet', cls: 'muted',
+    text: s.tracking ? 'Preview the incoming files before filling this folder.'
+      : 'Fetch to check for incoming commits. If GitHub is empty too, add a file and make your first commit here.',
+    steps: [s.tracking ? 'Pull the remote branch into this repo to begin work.'
+      : 'If GitHub is empty too, add a file, commit it under Git changes, and preview a push to publish the branch.',
+      ...(s.tracking ? [] : ['If you expect commits on GitHub, use Fetch to refresh the branch status.'])] };
+  if (needsPublishAccount(s) && !s.behind && !s.unrelated && (!s.tracking || s.ahead)) return {
+    label: 'Choose an account to publish', cls: 'warn',
+    text: 'Select a connection with write access in GitHub setup, then validate it before you preview a push.', steps: [] };
+  if (!s.tracking) return { label: 'Waiting for a remote branch', cls: 'warn',
     text: 'Fetch to refresh the comparison. If the remote is empty, preview a push to publish the branch.',
     steps: [] };
   if (s.unrelated) return { label: 'unrelated histories', cls: 'bad',
@@ -2570,22 +2749,32 @@ function syncStateInfo(s) {
     steps: ['Pull to bring them in (fast-forward is safe — it won\u2019t rewrite anything).'] };
   if (s.ahead) return { label: s.ahead + ' ahead', cls: 'warn',
     text: 'You have local commits not yet on the remote.', steps: ['Push to upload them.'] };
-  return { label: 'up to date', cls: 'ok', text: 'Your branch and the remote match.', steps: [] };
+  return { label: 'Up to date at last fetch', cls: 'ok', text: 'Fetch to check for newer commits from another device.', steps: [] };
 }
-var NEXT_LABEL = { fetch: 'Fetch', pull: 'Preview pull', push: 'Preview push' };
+function needsPublishAccount(s) {
+  return !!(s && s.target && s.target.host === 'github.com' &&
+    (s.target.anonymous || (s.connectionId != null && !s.connectionLabel)));
+}
+var NEXT_LABEL = { account: 'Choose account', populate: 'Preview first pull', changes: 'First commit', fetch: 'Fetch', pull: 'Preview pull', push: 'Preview push' };
 function syncNext(s) {
-  if (!s.remote) return ['connect'];
-  if (!s.tracking && s.hasCommits) return [];
+  if (s.conflict || !s.remote) return [];
+  if (!s.hasCommits) return s.tracking ? ['populate'] : ['changes','fetch'];
+  if (!s.tracking) return [needsPublishAccount(s) ? 'account' : 'push', 'fetch'];
   if (s.unrelated) return [];
   if (s.ahead && s.behind) return [];
   if (s.behind) return ['pull'];
-  if (s.ahead) return ['push'];
-  return [];
+  if (s.ahead) return [needsPublishAccount(s) ? 'account' : 'push'];
+  return ['fetch'];
 }
 
 function renderSyncStatus(s, br, inc, out) {
   var el = document.getElementById('syncStatus');
-  if (!s || !s.repo) {
+  if (!s || s.error) {
+    el.innerHTML = '<p role="alert">Could not load Sync. Check the connection to Layaider.</p><button class="clink" id="retrySync">Try again</button>';
+    document.getElementById('retrySync').onclick = loadSync;
+    return;
+  }
+  if (!s.repo) {
     el.innerHTML = githubSetupHTML(s, SYNC.auths)
       + '<p class="gmuted">Choose or initialise a local folder in <a href="#repos">Repositories</a> to connect an existing project.</p>';
     return;
@@ -2611,7 +2800,7 @@ function renderSyncStatus(s, br, inc, out) {
 
   // Each section is its own top-level panel now (Connection / Branch / Pull /
   // Push) so each gets its own sticky/collapsible header.
-  el.innerHTML = syncPinHTML(s)
+  el.innerHTML = (s.remote ? syncPinHTML(s) : '')
     + '<div class="sync-status-block">' + stateBlock + '</div>'
     + githubSetupHTML(s, SYNC.auths)
     + connectionCardHTML(s)
@@ -2625,11 +2814,11 @@ function renderSyncStatus(s, br, inc, out) {
 // Compact connection/target line that stays pinned under the repo selector.
 function syncPinHTML(s) {
   if (!s.connected) {
-    return '<div class="sync-pin muted"><span class="pin-k">connection</span><span class="pin-v">not connected</span></div>';
+    return '<div class="sync-pin muted"><span class="pin-k">Git remote</span><span class="pin-v">' + esc(s.remote) + ' · ' + esc(s.targetBranch || s.branch || '') + '</span></div>';
   }
   var t = s.target || {};
   return '<div class="sync-pin"><span class="pin-k">connection</span>'
-    + '<span class="pin-v">' + esc(s.connectionLabel || (t.owner + '/' + t.repo)) + '</span>'
+    + '<span class="pin-v">' + esc(s.connectionLabel || (t.anonymous ? 'Public access · read only' : 'No saved account')) + '</span>'
     + '<span class="pin-sub mono">' + esc((t.owner || '?') + '/' + (t.repo || '?') + ' · ' + (t.branch || s.branch || '')) + '</span></div>';
 }
 
@@ -2639,9 +2828,9 @@ function setStickyOffsets() {
   var w = document.querySelector('.repobar-wrap');
   var de = document.documentElement;
   if (!w || !de || !de.style || !de.style.setProperty) return;
-  // Scroll-independent: fixed header height (54, matches body padding-top) + the
-  // repobar's own height, so the pin offset doesn't shift as the bar sticks.
-  de.style.setProperty('--pin-top', (54 + w.offsetHeight) + 'px');
+  const height = document.querySelector('.bar').offsetHeight;
+  de.style.setProperty('--bar-height', height + 'px');
+  de.style.setProperty('--pin-top', (height + (w.closest('#heroRepo') ? 0 : w.offsetHeight)) + 'px');
 }
 
 // Sync is pure sync-control now. The Connection group is a READ-ONLY summary of
@@ -2658,12 +2847,12 @@ function targetSummaryHTML(s) {
   var t = s.target || {};
   var shown = SYNC.showUrl ? esc(s.url || '') : esc(maskUrl(s.url) || '—');
   var rows = '<dl class="kv">'
-    + kvRow('connection', s.connectionLabel || '— unlinked remote —')
+    + kvRow('connection', s.connectionLabel || (s.target && s.target.anonymous ? 'Public access · read only' : 'No saved account'))
     + '<dt>repository</dt><dd class="mono">' + esc((t.owner || '?') + '/' + (t.repo || '?')) + '</dd>'
     + kvRow('branch', (t.branch || s.branch || '—') + ' · ' + (t.remoteName || s.remote || 'origin'))
     + '<dt>remote url</dt><dd class="urlcell"><span class="mono">' + shown + '</span> '
     +   (s.url ? '<button class="clink xlink" id="urlMaskBtn">' + (SYNC.showUrl ? 'hide' : 'show') + '</button>' : '') + '</dd>'
-    + kvRow('identity', (s.name || s.email) ? (s.name + ' <' + s.email + '>') : '— not set —')
+    + kvRow('commit author', (s.name || s.email) ? (s.name + ' <' + s.email + '>') : '— not set —')
     + kvRow('fetched', ageStr(s.lastFetch))
     + '</dl>';
   var actions = '<div class="conn-acts">'
@@ -2672,7 +2861,7 @@ function targetSummaryHTML(s) {
     +   '<div class="conn-actx gmuted">Talk to the remote — no file changes.</div>'
     +   '<div class="conn-btnrow">'
     +     '<button class="conn-btn' + recCls('fetch') + '" id="fetchBtn">Fetch</button>'
-    +     '<button class="conn-btn" id="testWriteBtn">Check access</button>'
+    +     (s.hasCommits && !needsPublishAccount(s) ? '<button class="conn-btn" id="testWriteBtn">Check push readiness</button>' : '')
     +   '</div>'
     + '</div>'
     + '<div class="conn-actgrp">'
@@ -2688,6 +2877,12 @@ function targetSummaryHTML(s) {
 }
 
 function chooserHTML(s) {
+  if (s.remote) {
+    return '<p class="sync-sub gmuted">Git already has a remote. Use GitHub setup to link a saved account.</p>'
+      + '<dl class="kv">' + kvRow('remote', maskUrl(s.url || '') || s.remote)
+      + kvRow('commit author', s.name || s.email ? (s.name + ' <' + s.email + '>') : 'Unset') + '</dl>'
+      + '<button id="fetchBtn" class="conn-btn">Fetch</button>';
+  }
   return '<p class="sync-sub gmuted">This repo isn’t linked to a remote yet.</p>'
     + '<p class="sync-sub gmuted">Create or pick a login on the <a href="#connections" class="xlink">Connections</a> tab, then apply it to a repo from there. To switch which repo is active, use the <a href="#repos" class="xlink">Repositories</a> tab.</p>';
 }
@@ -2721,7 +2916,9 @@ function pullHTML(s, incoming) {
   if (s.conflict) {
     return '<div class="sync-group"><div class="synch">Pull <span class="syncn syncbad">conflict</span></div>'
       + '<p class="sync-sub gmuted">A pull or rebase stopped on conflicts. Resolve the files on the <strong>Git</strong> tab and finish the merge/rebase, or abort to return to before the pull.</p>'
-      + '<button class="sbtn danger" id="abortBtn" data-write>Abort the pull<small>runs merge/rebase --abort; returns to the state before the pull</small></button>'
+      + '<button class="sbtn" id="continueBtn" data-write>Continue Git operation</button>'
+      + '<button class="sbtn danger" id="abortBtn" data-write>Abort Git operation</button>'
+      + syncResultHTML(SYNC.pullMsg)
       + '</div>';
   }
   incoming = incoming || [];
@@ -2743,13 +2940,20 @@ function pushHTML(s, outgoing) {
   outgoing = outgoing || [];
   if (!s.hasCommits) {
     return '<div class="sync-group"><div class="synch">Publish</div>'
-      + '<p class="sync-sub gmuted">This repo has no commits yet. Pull the remote’s content in to fill it, then work from here.</p>'
-      + '<button class="sbtn rec" id="populateBtn" data-write>Pull remote into this repo<small>fetch + check out the remote branch here (fills an empty repo)</small></button>'
+      + '<p class="sync-sub gmuted">' + (s.tracking
+        ? 'Pull the existing GitHub commits into this empty local repository.'
+        : 'If GitHub is empty, add files and make your first commit under Git changes. Then return here to preview a push.') + '</p>'
+      + syncResultHTML(SYNC.pushMsg)
+      + (s.tracking ? '<button class="sbtn rec" id="populateBtn" data-write>Preview first pull</button>' : '')
       + '</div>';
   }
   var n = s.ahead || 0;
   var noUp = !s.upstream;
   var list = outgoing.length ? '<div class="cgroup">' + outgoing.map(commitRowHTML).join('') + '</div>' : '';
+  if (needsPublishAccount(s)) {
+    return '<div class="sync-group"><div class="synch">Publish</div><p class="gmuted">Connect a writable account to preview a push.</p>'
+      + '<button class="clink" data-next="account">Choose GitHub account</button></div>';
+  }
   var btn = '<button class="sbtn' + recCls('push') + '" id="pushBtn" data-write>Preview push<small>check the remote and committed changes</small></button>';
   return '<div class="sync-group"><div class="synch">Push <span class="syncn">' + (s.tracking ? n + ' outgoing at last fetch' : 'preview to compare') + (noUp ? ' · sets upstream' : '') + '</span>' + '</div>'
     + '<p class="sync-sub gmuted">Review the destination and outgoing commits before sending them.</p>'
@@ -2763,9 +2967,16 @@ function pushHTML(s, outgoing) {
 }
 
 function wireSync(s) {
+  var epoch = repoEpoch;
   wireGithubSetup();
   var fb = document.getElementById('fetchBtn');
-  if (fb) fb.addEventListener('click', async function () { fb.textContent = 'fetching…'; var j = await syncPost('fetch', { expectedRepo: s.repoPath }); if (j) syncToast(j.ok ? 'fetched' : (j.output || 'fetch failed'), j.ok); loadSync(); });
+  if (fb) fb.addEventListener('click', async function () {
+    fb.disabled = true; fb.textContent = 'Fetching…';
+    var j = await syncPost('fetch', { expectedRepo: s.repoPath });
+    if (epoch !== repoEpoch) return;
+    if (j) syncToast(j.ok ? 'Fetch complete' : (j.output || 'Fetch failed'), j.ok);
+    loadSync();
+  });
   var bs = document.getElementById('branchSel');
   if (bs) bs.addEventListener('change', async function () { bs.disabled = true; var b = this.value; var j = await syncPost('switch', { branch: b, remoteRef: !!this.selectedOptions[0].dataset.remoteRef, expectedRepo: s.repoPath }); if (j && j.ok) syncToast('on ' + b, true); else if (j) syncToast(j.output || 'switch failed', false); loadSync(); });
   var nb = document.getElementById('newBranchBtn');
@@ -2775,12 +2986,22 @@ function wireSync(s) {
   if (pullBtn) pullBtn.onclick = function () {
     reviewSync('pull', document.getElementById('rebaseChk').checked ? 'rebase' : 'ff', pullBtn);
   };
-  var abortBtn = document.getElementById('abortBtn');
-  if (abortBtn) abortBtn.onclick = async function () {
-    var j = await syncPost('abort', { expectedRepo: s.repoPath });
-    if (j) syncToast(j.ok ? 'Aborted' : j.output, j.ok);
-    loadSync();
-  };
+  ['continue', 'abort'].forEach(function (action) {
+    var control = document.getElementById(action + 'Btn');
+    if (!control) return;
+    control.onclick = function () {
+      var run = async function () {
+        control.disabled = true;
+        var j = await syncPost(action, {expectedRepo: s.repoPath}, true);
+        if (epoch !== repoEpoch) return;
+        SYNC.pullMsg = {ok: j.ok, text: j.output};
+        loadSync();
+      };
+      if (action === 'abort') repoDialogClose = lkConfirm({heading: 'Abort the current Git operation?',
+        confirmLabel: 'Abort', detail: 'Git will restore the pre-operation state.', onConfirm: run});
+      else run();
+    };
+  });
   var pushBtn = document.getElementById('pushBtn');
   if (pushBtn) pushBtn.onclick = function () { reviewSync('push', 'ff', pushBtn); };
   var pop = document.getElementById('populateBtn');
@@ -2790,14 +3011,27 @@ function wireSync(s) {
   var tw = document.getElementById('testWriteBtn');
   if (tw) tw.addEventListener('click', async function () {
     tw.disabled = true; var old = tw.textContent; tw.textContent = 'checking…';
-    var j = await syncPost('test-write', { expectedRepo: s.repoPath });
+    var j = await syncPost('test-write', { expectedRepo: s.repoPath }, true);
+    if (epoch !== repoEpoch) return;
     tw.disabled = false; tw.textContent = old;
-    syncToast(j ? (j.ok ? 'push access OK (dry run)' : (j.message || 'no push access')) : 'failed', j && j.ok);
+    SYNC.pushMsg = {ok: !!(j && j.ok), text: j && j.ok ? 'Push dry run completed. GitHub rules are checked on publish.' : j.output};
+    loadSync();
   });
   document.querySelectorAll('[data-next]').forEach(function (button) {
     button.onclick = function () {
       var action = button.dataset.next;
-      if (action === 'fetch' && fb) fb.click();
+      if (action === 'account') {
+        var panel = document.getElementById('githubSetup');
+        panel.open = true;
+        var task = document.getElementById('ghTask');
+        task.value = 'github-setup';
+        task.dispatchEvent(new Event('change'));
+        panel.scrollIntoView({block:'start'});
+        document.getElementById('ghConnection').focus({preventScroll:true});
+      }
+      if (action === 'changes') { document.querySelector('.gtab[data-gtab="changes"]').click(); location.hash = 'git'; }
+      if (action === 'populate' && pop && !pop.disabled) pop.click();
+      if (action === 'fetch' && fb && !fb.disabled) fb.click();
       if (action === 'pull' && pullBtn) pullBtn.click();
       if (action === 'push' && pushBtn) pushBtn.click();
     };
@@ -2808,33 +3042,38 @@ function wireSync(s) {
 function _v(id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; }
 
 async function reviewSync(operation, mode, button) {
-  var s = SYNC.last;
+  var s = SYNC.last, epoch = repoEpoch;
+  if (!s || !s.repoPath) return;
   var field = operation === 'pull' ? 'pullMsg' : 'pushMsg';
   var body = { operation: operation, mode: mode, expectedRepo: s.repoPath, tag: _v('pushTag') };
   button.disabled = true;
   try {
-    var j = await syncPost('preview', body);
+    var j = await syncPost('preview', body, true);
+    if (epoch !== repoEpoch) return;
     if (!j || !j.ok) {
       SYNC[field] = { ok: false, text: (j && j.output) || 'Could not validate the update.' };
-      if (operation === 'populate') syncToast(SYNC[field].text, false);
       loadSync();
       return;
     }
     var p = j.preview;
     var title = { pull: 'Apply pull', push: 'Push commits', populate: 'Fill empty repository' }[operation];
-    var destination = ['Local ' + s.repoName + ' (' + p.local + ')', p.url + ' (' + p.remote + '/' + p.branch + ')',
-      p.connection || 'Git credentials or public access'].join(' → ');
+    var local = 'Local ' + s.repoPath + ' (' + p.local + ')';
+    var remote = p.url + ' (' + p.remote + '/' + p.branch + ')';
+    var destination = (operation === 'push' ? [local, remote] : [remote, local]).join(' → ')
+      + '. Access via ' + (p.connection || (s.target && s.target.anonymous ? 'public access' : 'Git credentials'));
     var detail = destination + '. ' + p.ahead + ' outgoing, ' + p.behind + ' incoming.'
       + (p.head ? ' Local ' + p.head.slice(0, 12) + '.' : ' Local has no commits.')
       + (p.tip ? ' Remote ' + p.tip.slice(0, 12) + '.' : ' The remote branch is empty.')
       + (p.tag ? ' Create tag ' + p.tag + '.' : '')
+      + (operation === 'push' && (s.name || s.email) ? ' Local commit author setting is ' + (s.name || '') + ' <' + (s.email || '') + '>.' : '')
       + (p.dirty ? ' Only committed changes will be sent.' : '')
       + (mode === 'rebase' ? ' Rebase replays local commits when the two branches have diverged.' : '');
-    lkConfirm({ heading: title + '?', detail: detail, confirmLabel: title,
+    repoDialogClose = lkConfirm({ heading: title + '?', detail: detail, confirmLabel: title,
       onConfirm: async function () {
-        var applied = await syncPost('apply', Object.assign({}, body, { preview: p }));
+        if (epoch !== repoEpoch) return;
+        var applied = await syncPost('apply', Object.assign({}, body, { preview: p }), true);
+        if (epoch !== repoEpoch) return;
         SYNC[field] = { ok: !!(applied && applied.ok), text: (applied && applied.output) || 'Update failed.' };
-        syncToast(SYNC[field].text, SYNC[field].ok);
         loadSync();
       }
     });
@@ -2842,9 +3081,11 @@ async function reviewSync(operation, mode, button) {
 }
 
 function getJSON(url, fallback) {
-  return fetch(url).then(function (r) { return r.json(); }).catch(function () { return fallback; });
+  var read = url.indexOf('/api/sync/') === 0 ? repoFetch(url) : fetch(url);
+  return read.then(function (r) { return r.ok ? r.json() : fallback; }).catch(function () { return fallback; });
 }
 async function loadSync() {
+  var epoch = repoEpoch, request = SYNC.request = (SYNC.request || 0) + 1;
   // Independent reads run together (localhost, but still cuts a connected repo
   // briefly flashing as unconnected on a slow call).
   var base = await Promise.all([
@@ -2852,6 +3093,7 @@ async function loadSync() {
     getJSON('/api/sync/branches', { local: [], remote: [] }),
     syncPost('connection-list')
   ]);
+  if (epoch !== repoEpoch || request !== SYNC.request) return;
   var s = base[0], br = base[1], al = base[2];
   SYNC.auths = (al && al.connections) || [];
   var inc = { commits: [] }, out = { commits: [] };
@@ -2862,8 +3104,10 @@ async function loadSync() {
     ]);
     inc = io[0]; out = io[1];
   }
+  if (epoch !== repoEpoch || request !== SYNC.request) return;
   renderSyncStatus(s, br || { local: [], remote: [] }, inc.commits || [], out.commits || []);
   wireSync(s);
+  Harbour.syncReady(s);
 }
 
 // ===== Docs overlay (read-only, in-app) =====
@@ -3020,7 +3264,7 @@ function syncEnter() { SYNC.pullMsg = null; SYNC.pushMsg = null; loadSync(); }
 // ===== Files tool =====
 var FB = {
   path: '', show: false, sort: 'name', sortDir: 1, view: 'tree', mode: 'name', filter: '',
-  entries: [], loaded: false, timer: null,
+  entries: [], loaded: false, timer: null, generation: 0,
   flt: { status: 'all', ignored: 'all', stub: false },
   tree: {}, // dirpath -> { loaded, open, entries }
   allExpanded: false,
@@ -3086,17 +3330,21 @@ function sortEntries(items) {
 
 function filesToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', source: 'files' }); }
 
-async function filesPost(action, body) {
+async function filesPost(action, body, epoch) {
+  if (epoch !== repoEpoch) return null;
+  body = Object.assign({}, body, {expectedRepo: REPO_CACHE.active});
   try {
     var res = await fetch('/api/files/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
     var j = await res.json().catch(function () { return {}; });
+    if (epoch !== repoEpoch) return null;
+    if (res.status === 409) loadRepos();
     if (res.status === 423) { filesToast('locked — aider is running', false); return null; }
     if (!res.ok) { filesToast('failed: ' + (j.error || j.output || res.status), false); return null; }
     return j;
   } catch (e) { filesToast('server error', false); return null; }
 }
 
-function filesGitPost(action, body) { return lkApi('git/' + action, body, { source: 'files' }); }
+function filesGitPost(action, body, epoch) { return gitPost(action, body, epoch, 'files'); }
 
 function sizeStr(n) { if (n == null) return ''; if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' K'; return (n / 1048576).toFixed(1) + ' M'; }
 function statusShort(s) { return s === 'untracked' ? 'U' : s === 'modified' ? 'M' : s === 'staged' ? 'S' : s === 'staged+modified' ? 'S+M' : s; }
@@ -3104,7 +3352,7 @@ function statusCls(s) { return s === 'untracked' ? 'warn' : (s && s.indexOf('sta
 
 async function fetchLevel(path) {
   var url = '/api/files/list?path=' + encodeURIComponent(path) + '&show=' + (FB.show ? '1' : '0');
-  var d = await fetch(url).then(function (r) { return r.json(); }).catch(function () { return null; });
+  var d = await repoFetch(url).then(function (r) { return r.json(); }).catch(function () { return null; });
   if (!d || d.error) return { error: (d && d.error) || 'no repo yet' };
   return { entries: d.entries || [] };
 }
@@ -3113,17 +3361,32 @@ function fileRetry() {
   if (location.hash === '#files' && FB.mode === 'name') FB.timer = setTimeout(loadFiles, 2000);
 }
 
-async function loadFiles() {
+// Each navigation invalidates previous lists, search results and recursive loads.
+function nextFileRequest() {
   clearTimeout(FB.timer);
+  var btn = document.getElementById('treeExpandBtn');
+  if (btn) btn.disabled = false;
+  updateTreeBtn();
+  return ++FB.generation;
+}
+
+async function loadFiles() {
+  if (FB.mode === 'content') return doGrep(FB.filter);
+  var generation = nextFileRequest();
   renderCrumb();
+  if (!REPO_CACHE.active) {
+    document.getElementById('fileList').innerHTML = '<div class="gmuted"><a href="#repos">Choose a repository</a> to browse files.</div>';
+    return;
+  }
   if (FB.view === 'tree') {
     FB.tree = {}; FB.allExpanded = false;
     await loadTreeLevel(FB.path);   // tree is rooted at the current folder, like the list
-    updateTreeBtn();
+    if (generation === FB.generation) updateTreeBtn();
     return;
   }
   var el = document.getElementById('fileList');
   var r = await fetchLevel(FB.path);
+  if (generation !== FB.generation) return;
   if (r.error) {
     FB.loaded = false;
     el.className = '';
@@ -3137,12 +3400,14 @@ async function loadFiles() {
 }
 
 async function loadTreeLevel(path) {
+  var generation = FB.generation;
   var node = FB.tree[path];
   if (node && node.loaded) { node.open = true; renderTree(); return; }
   if (!node) node = FB.tree[path] = { loaded: false, open: true, entries: [] };
   var r = await fetchLevel(path);
+  if (generation !== FB.generation) return;
   if (r.error) {
-    if (path === '') {
+    if (path === FB.path) {
       FB.loaded = false;
       var el = document.getElementById('fileList');
       el.className = '';
@@ -3164,20 +3429,22 @@ function toggleTreeDir(path) {
 
 // Open every folder in the tree, lazy-loading levels as we go.
 async function expandAllTree() {
+  var generation = FB.generation;
   var btn = document.getElementById('treeExpandBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'expanding…'; }
   async function load(path) {
     var node = FB.tree[path];
     if (!node || !node.loaded) {
       var r = await fetchLevel(path);
-      if (r.error) return;
+      if (generation !== FB.generation || r.error) return;
       node = FB.tree[path] = { loaded: true, open: true, entries: r.entries };
     }
     node.open = true;
     var dirs = node.entries.filter(function (e) { return e.dir; });
-    for (var i = 0; i < dirs.length; i++) await load(dirs[i].path);
+    for (var i = 0; generation === FB.generation && i < dirs.length; i++) await load(dirs[i].path);
   }
-  await load('');
+  await load(FB.path);
+  if (generation !== FB.generation) return;
   FB.allExpanded = true;
   if (btn) btn.disabled = false;
   renderTree();
@@ -3185,20 +3452,21 @@ async function expandAllTree() {
 
 // Collapse everything back to the top level (root stays open).
 function collapseAllTree() {
-  Object.keys(FB.tree).forEach(function (p) { if (p !== '') FB.tree[p].open = false; });
-  if (FB.tree['']) FB.tree[''].open = true;
+  Object.keys(FB.tree).forEach(function (p) { FB.tree[p].open = p === FB.path; });
   FB.allExpanded = false;
   renderTree();
 }
 
 // Open the tree down to `path` (used when switching to tree from a subfolder).
 async function expandToPath(path) {
+  var generation = FB.generation;
   var parts = path.split('/'), cur = '';
   for (var i = 0; i < parts.length; i++) {
     cur = cur ? (cur + '/' + parts[i]) : parts[i];
     var node = FB.tree[cur];
     if (!node || !node.loaded) {
       var r = await fetchLevel(cur);
+      if (generation !== FB.generation) return;
       if (r.error) break;
       FB.tree[cur] = { loaded: true, open: true, entries: r.entries };
     } else { node.open = true; }
@@ -3307,12 +3575,14 @@ document.addEventListener('click', function (e) {
 });
 
 async function doGrep(qstr) {
+  var generation = nextFileRequest();
   var el = document.getElementById('fileList');
   el.className = '';
   if (!qstr) { el.innerHTML = '<div class="gmuted">type to search file contents…</div>'; return; }
   el.innerHTML = '<div class="gmuted">searching…</div>';
-  var d = await fetch('/api/files/grep?q=' + encodeURIComponent(qstr)).then(function (r) { return r.json(); }).catch(function () { return null; });
-  if (!d) { el.innerHTML = '<div class="gmuted">search failed</div>'; return; }
+  var d = await repoFetch('/api/files/grep?q=' + encodeURIComponent(qstr)).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (generation !== FB.generation) return;
+  if (!d || d.error) { el.innerHTML = '<div class="gmuted">search failed</div>'; return; }
   var matches = d.matches || [];
   if (!matches.length) { el.innerHTML = '<div class="gmuted">no matches</div>'; return; }
   el.innerHTML = matches.map(function (m) {
@@ -3410,13 +3680,22 @@ function fvQuickActionsHTML(meta) {
 }
 
 async function openWorkingFile(file, gotoLine) {
+  var epoch = repoEpoch, request = ++fileViewRequest;
+  FV = null;
   var body = document.getElementById('fileBody');
   document.getElementById('fileBack').textContent = '← files';
-  document.getElementById('fileTitle').textContent = file.split('/').pop();
+  var title = document.getElementById('fileTitle');
+  title.title = title.textContent = file;
   body.innerHTML = '<div class="gmuted">loading…</div>';
   document.getElementById('fileLayer').hidden = false;
-  var diff = await fetch('/api/files/diff?path=' + encodeURIComponent(file)).then(function (r) { return r.json(); }).catch(function () { return null; });
-  var meta = await fetch('/api/files/meta?path=' + encodeURIComponent(file)).then(function (r) { return r.json(); }).catch(function () { return null; });
+  var diff = await repoFetch('/api/files/diff?path=' + encodeURIComponent(file)).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch || request !== fileViewRequest) return;
+  var meta = await repoFetch('/api/files/meta?path=' + encodeURIComponent(file)).then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch || request !== fileViewRequest || !visible('fileLayer')) return;
+  if (!meta || meta.error) {
+    body.innerHTML = '<div class="gmuted">' + esc((meta && meta.error) || 'File unavailable. Refresh the list and try again.') + '</div>';
+    return;
+  }
   var diffText = (diff && diff.diff) || '';
   FV = {
     work: true, hash: null, file: file, diff: diffText, meta: meta || {}, content: null, binary: false,
@@ -3434,25 +3713,25 @@ async function openWorkingFile(file, gotoLine) {
   document.getElementById('fvActions').innerHTML = fvQuickActionsHTML(FV.meta);
   document.getElementById('fvActions').querySelectorAll('[data-qa]').forEach(function (b) {
     b.addEventListener('click', async function () {
-      var r = await filesGitPost(b.dataset.qa, { file: file });
+      var r = await filesGitPost(b.dataset.qa, { file: file }, epoch);
       if (r) { filesToast(b.dataset.qa + 'd', true); openWorkingFile(file); if (location.hash === '#files') loadFiles(); }
     });
   });
   document.getElementById('fvRenameBtn').addEventListener('click', async function () {
     var to = document.getElementById('fvRename').value.trim();
     if (!to || to === file) return;
-    var r = await filesPost('rename', { path: file, to: to });
+    var r = await filesPost('rename', { path: file, to: to }, epoch);
     if (r && r.ok) { filesToast('renamed → ' + to, true); openWorkingFile(r.to || to); if (location.hash === '#files') loadFiles(); }
     else if (r) filesToast(r.output || 'rename failed', false);
   });
   document.getElementById('fvExec').addEventListener('change', async function () {
-    var r = await filesPost('chmod', { path: file, exec: this.checked });
+    var r = await filesPost('chmod', { path: file, exec: this.checked }, epoch);
     if (r && r.ok) filesToast('mode updated', true); else if (r) { filesToast(r.output || 'chmod failed', false); this.checked = !this.checked; }
   });
   var igAdd = document.getElementById('fvIgnoreAdd');
   if (igAdd) igAdd.addEventListener('click', function () {
     function addRule() {
-      return filesPost('ignore-add', { path: file }).then(function (r) {
+      return filesPost('ignore-add', { path: file }, epoch).then(function (r) {
         if (r && r.ok) { filesToast('added to .gitignore', true); openWorkingFile(file); if (location.hash === '#files') loadFiles(); }
         else if (r) filesToast(r.output || 'failed', false);
       });
@@ -3461,12 +3740,12 @@ async function openWorkingFile(file, gotoLine) {
     if (!tracked) { addRule(); return; }
     // A .gitignore rule alone does NOT stop git tracking an already-tracked file,
     // and history/remote still hold it. The correct action is untrack + ignore.
-    lkConfirm({
+    repoDialogClose = lkConfirm({
       heading: file + ' is already tracked',
       detail: 'Adding it to .gitignore won\u2019t stop git from tracking it, and if it\u2019s been pushed the remote and past commits still contain it. "Untrack & ignore" runs git rm --cached \u2014 it stops tracking the file and adds the ignore rule, while keeping the file on disk. History and any remote are not rewritten.',
       confirmLabel: 'Untrack & ignore',
       onConfirm: async function () {
-        var u = await filesPost('untrack', { path: file });
+        var u = await filesPost('untrack', { path: file }, epoch);
         if (!u || !u.ok) { if (u) filesToast(u.output || 'untrack failed', false); return; }
         filesToast('untracked ' + file, true);
         await addRule();
@@ -3474,11 +3753,11 @@ async function openWorkingFile(file, gotoLine) {
     });
   });
   var igRem = document.getElementById('fvIgnoreRemove');
-  if (igRem) igRem.addEventListener('click', async function () { var r = await filesPost('ignore-remove', { path: file }); if (r && r.ok) { filesToast('removed from .gitignore', true); openWorkingFile(file); if (location.hash === '#files') loadFiles(); } else if (r) filesToast(r.output || 'failed', false); });
+  if (igRem) igRem.addEventListener('click', async function () { var r = await filesPost('ignore-remove', { path: file }, epoch); if (r && r.ok) { filesToast('removed from .gitignore', true); openWorkingFile(file); if (location.hash === '#files') loadFiles(); } else if (r) filesToast(r.output || 'failed', false); });
   var fAdd = document.getElementById('fvForceAdd');
   if (fAdd) fAdd.addEventListener('click', function () {
     openSheet('git add -f -- ' + file, 'Force-adds ' + file + ', overriding the ignore rule. Ignored files are usually ignored on purpose (build output, deps, secrets) — only do this for a file you mean to commit.',
-      async function () { var r = await filesPost('force-add', { path: file }); if (r && r.ok) { filesToast('force-added ' + file, true); closeSheet(); openWorkingFile(file); if (location.hash === '#files') loadFiles(); } else if (r) filesToast(r.output || 'failed', false); });
+      async function () { var r = await filesPost('force-add', { path: file }, epoch); if (r && r.ok) { filesToast('force-added ' + file, true); closeSheet(); openWorkingFile(file); if (location.hash === '#files') loadFiles(); } else if (r) filesToast(r.output || 'failed', false); });
   });
   var danger = '';
   if ((FV.meta.status || '').indexOf('modified') >= 0) danger += '<button class="clink danger" id="fvDiscard" data-write>discard changes…</button>';
@@ -3487,11 +3766,11 @@ async function openWorkingFile(file, gotoLine) {
   var disc = document.getElementById('fvDiscard');
   if (disc) disc.addEventListener('click', function () {
     openSheet('git stash push -- ' + file, 'Stashes your working changes to ' + file + '. Recoverable from the stash.',
-      async function () { var r = await filesGitPost('discard', { file: file }); if (r) { filesToast('discarded changes', true); closeSheet(); openWorkingFile(file); if (location.hash === '#files') loadFiles(); } });
+      async function () { var r = await filesGitPost('discard', { file: file }, epoch); if (r) { filesToast('discarded changes', true); closeSheet(); openWorkingFile(file); if (location.hash === '#files') loadFiles(); } });
   });
   document.getElementById('fvDelete').addEventListener('click', function () {
     openSheet('delete ' + file, 'Removes ' + file + '. Tracked files are git-rm\u2019d (recoverable from history); untracked files are gone for good.',
-      async function () { var r = await filesPost('delete', { path: file }); if (r && r.ok) { filesToast('deleted ' + file, true); closeSheet(); document.getElementById('fileLayer').hidden = true; if (location.hash === '#files') loadFiles(); } else if (r) filesToast(r.output || 'delete failed', false); });
+      async function () { var r = await filesPost('delete', { path: file }, epoch); if (r && r.ok) { filesToast('deleted ' + file, true); closeSheet(); document.getElementById('fileLayer').hidden = true; if (location.hash === '#files') loadFiles(); } else if (r) filesToast(r.output || 'delete failed', false); });
   });
   fvSetMode('content');
 }
@@ -3510,12 +3789,17 @@ function updateFltUI() {
   updateTreeBtn();
 }
 
-function filesEnter() {
-  clearTimeout(FB.timer);
+function resetFileBrowser() {
+  FB.tree = {}; FB.entries = []; FB.loaded = false; FB.allExpanded = false;
+  nextFileRequest();
   FB.path = ''; FB.filter = ''; FB.mode = 'name';
   var ff = document.getElementById('fileFilter'); if (ff) { ff.value = ''; ff.placeholder = 'filter by name…'; }
   var fm = document.getElementById('fileMode'); if (fm) fm.value = 'name';
   updateFltUI();
+}
+
+function filesEnter() {
+  resetFileBrowser();
   loadFiles();
 }
 
@@ -3566,7 +3850,9 @@ function filesEnter() {
     if (reload) loadFiles(); else filesSearch();
   });
   document.getElementById('newBtn').addEventListener('click', function () {
-    lkPrompt({
+    var epoch = repoEpoch, directory = FB.path;
+    if (!REPO_CACHE.active) { filesToast('Select a repository first.', false); return; }
+    repoDialogClose = lkPrompt({
       heading: 'New file or folder',
       detail: 'Created in: ' + (FB.path || 'repo root') + '. End the name with / for a folder.',
       label: 'Name',
@@ -3577,14 +3863,14 @@ function filesEnter() {
         var isDir = /\/$/.test(name);
         name = (name || '').replace(/\/+$/, '').trim();
         if (!name) return;
-        var full = FB.path ? FB.path + '/' + name : name;
-        var j = await filesPost(isDir ? 'mkdir' : 'new', { path: full });
+        var full = directory ? directory + '/' + name : name;
+        var j = await filesPost(isDir ? 'mkdir' : 'new', { path: full }, epoch);
         if (j && j.ok) { filesToast('created ' + full, true); loadFiles(); } else if (j) filesToast(j.output || 'create failed', false);
       },
     });
   });
   document.getElementById('refreshBtn').addEventListener('click', function () { if (FB.mode === 'content') doGrep(FB.filter); else loadFiles(); });
-  document.getElementById('fileBack').addEventListener('click', function () { document.getElementById('fileLayer').hidden = true; });
+  document.getElementById('fileBack').addEventListener('click', function () { fileViewRequest++; FV = null; document.getElementById('fileLayer').hidden = true; });
 })();
 
 // ===== Servers tool =====
@@ -4091,16 +4377,21 @@ function secPost(action, body, opts) { return lkApi('scan/' + action, body, Obje
 
 function securityEnter() { loadSecurity(); }
 
-async function loadSecurity() {
+async function loadSecurity(preserveEdits) {
+  var epoch = repoEpoch;
   var snap = await fetch('/api/scan').then(function (r) { return r.json(); }).catch(function () { return null; });
+  if (epoch !== repoEpoch) return;
   SEC.snap = snap;
   if (!snap) {
     document.getElementById('scRepos').innerHTML = '<div class="gmuted">could not load — is the dashboard reachable?</div>';
     return;
   }
   var ta = document.getElementById('scNeedles');
-  ta.value = (snap.needles || []).join('\n');
-  document.getElementById('scNeedlesSave').disabled = true;
+  var save = document.getElementById('scNeedlesSave');
+  if (!preserveEdits || save.disabled) {
+    ta.value = (snap.needles || []).join('\n');
+    save.disabled = true;
+  }
   document.getElementById('scNeedleCount').textContent = snap.needleCount ? (snap.needleCount + ' saved') : 'none yet';
   document.getElementById('scPatterns').textContent = 'Also scans for: ' + (snap.patterns || []).join(', ') + ', and non-local IPs.';
   document.getElementById('scScanAll').checked = !!snap.scanAll;
@@ -5390,6 +5681,7 @@ function restartDashboard() {
       }
 
       readBaseline(3, function (oldKey) {
+        plannedRestart = true;
         sub.textContent = 'queuing restart…';
         fetch('/api/system/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(function () {});
 
@@ -5399,6 +5691,11 @@ function restartDashboard() {
 
         function check() {
           var secs = Math.round((Date.now() - started) / 1000);
+          if (secs > 30) {
+            plannedRestart = false;
+            sub.textContent = 'Restart has not been confirmed. Reload when Layaider is running.';
+            return;
+          }
           sub.textContent = (sawDown ? 'fresh instance answering… (' : 'waiting for it to go down… (') + secs + 's)';
           fetch('/api/ping', { cache: 'no-store' })
             .then(function (r) { if (!r.ok) throw 0; return r.json(); })
@@ -5408,7 +5705,7 @@ function restartDashboard() {
               // Only trust an answer once the port has actually gone down AND the
               // responder reports a different pid:boot than the one we started on.
               // Two in a row confirms it's serving steadily, not a half-warmed bind.
-              if (sawDown && isNew) {
+              if (isNew && (oldKey !== null || sawDown)) {
                 if (++good >= 2) {
                   sub.textContent = 'back up — reloading';
                   setTimeout(function () { location.reload(); }, 400);
@@ -6729,7 +7026,7 @@ function liveStateClick(e) {
 var LIVEPICK = { path: '' };
 
 function livePickFetch(path) {
-  return fetch('/api/files/list?path=' + encodeURIComponent(path) + '&show=0')
+  return repoFetch('/api/files/list?path=' + encodeURIComponent(path) + '&show=0')
     .then(function (r) { return r.json(); })
     .catch(function () { return { error: 'server error' }; });
 }
@@ -6747,8 +7044,9 @@ function renderLivePick() {
   if (!crumb || !list) return;
   crumb.innerHTML = livePickCrumbHtml(LIVEPICK.path);
   list.innerHTML = '<div class="lp-msg gmuted">loading…</div>';
-  livePickFetch(LIVEPICK.path).then(function (d) {
-    if (!list.isConnected) return;
+  var epoch = repoEpoch, path = LIVEPICK.path;
+  livePickFetch(path).then(function (d) {
+    if (!list.isConnected || epoch !== repoEpoch || path !== LIVEPICK.path) return;
     if (!d || d.error) { list.innerHTML = '<div class="lp-msg gmuted">could not list files' + (d && d.error ? ' — ' + esc(d.error) : '') + '</div>'; return; }
     var entries = (d.entries || []).slice().sort(function (a, b) {
       if (a.dir !== b.dir) return a.dir ? -1 : 1;               // folders first

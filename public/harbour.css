@@ -1,0 +1,360 @@
+/* Harbour. The colour registry controls every surface, including the illustration. */
+:root{--nav-size:224px;--bar-height:72px;--dock-height:0px;--gutter:clamp(24px,3vw,48px);--space:22px;--corner:17px;--frame-width:1376px}
+html{scroll-padding-top:calc(var(--pin-top,123px) + 10px);scroll-padding-bottom:calc(var(--dock-height) + 16px);scrollbar-color:var(--muted) var(--bg)}
+body{font-size:16px;line-height:1.45;padding:var(--bar-height) 0 var(--dock-height) var(--nav-size);min-height:100dvh}
+::selection{background:var(--selection);color:var(--selected-text)}
+button,select,input,textarea{font-family:inherit;max-width:100%;min-width:0}
+button,a,summary{touch-action:manipulation}
+:focus-visible{outline:3px solid var(--focus);outline-offset:-2px}
+button:disabled:not(.stage){cursor:default;color:var(--disabled)}
+button:active:not(:disabled),a:active{outline-color:var(--pressed)}
+input,select,textarea{accent-color:var(--check)}
+input::placeholder,textarea::placeholder{color:var(--placeholder);opacity:1}
+a{color:var(--link)}
+button.skip{position:fixed;top:-200px;left:8px;z-index:400;padding:12px;background:var(--primary);color:var(--primary-text)}
+button.skip:focus{top:4px}
+.bar{min-height:calc(72px + env(safe-area-inset-top,0px));left:var(--nav-size);padding:env(safe-area-inset-top,0px) var(--gutter) 0;gap:8px;background:var(--header);color:var(--header-text);z-index:32}
+.bar .title{font-size:1.48rem;letter-spacing:-.04em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;outline:none}
+.icon-btn,.accountBadge{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0;color:var(--header-text);border-radius:10px;gap:8px;text-decoration:none}
+.icon-btn:hover,.accountBadge:hover{background:var(--hover)}
+.accountBadge span{display:grid;place-items:center;background:var(--avatar);color:var(--initials);font-size:.9rem;font-weight:700;width:38px;height:38px;border-radius:50%}
+#qsBtn{padding:0 10px;color:var(--muted)}
+#qsBtn kbd{font: .8rem var(--mono);background:var(--surface-2);padding:4px 7px;border-radius:6px}
+#notifCount{font:700 .75rem/17px var(--sans);min-width:21px;height:21px;top:1px;right:0;color:var(--badge-text);background:var(--badge);border:2px solid var(--header)}
+#menuBtn,#dock,#drawerClose{display:none}
+.drawer{display:flex;flex-direction:column;width:var(--nav-size);background:var(--nav-bg);border-right:1px solid var(--line);padding:0 15px;transform:none;z-index:31;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.hla-brand,.hla-brand a,.hla-foot{display:flex;align-items:center}
+.hla-brand{min-height:calc(72px + env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px);justify-content:space-between}
+.hla-brand a{color:var(--brand);font-size:1.45rem;gap:10px;letter-spacing:-.05em;font-weight:700;text-decoration:none;padding:4px 10px}
+.hla-nav{flex:auto}
+.drawer .drawer-head{padding:16px 13px 7px;letter-spacing:.11em;font-size:.75rem;font-weight:700}
+.drawer .nav-item{display:flex;align-items:center;gap:12px;padding:9px 12px;min-height:44px;font-size:.94rem;letter-spacing:-.01em;font-weight:700;text-decoration:none;color:var(--nav-text);border:0;border-radius:10px;margin:1px 0}
+.drawer .nav-item:hover{background:var(--hover)}
+.drawer .nav-item.current,#dock .nav-item.current{background:var(--nav-selection);color:var(--nav-active)}
+.hla-foot{gap:9px;padding:16px 12px;margin-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:.86rem}
+.hla-foot i{height:8px;width:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px var(--ok-bg)}
+.offline .hla-foot i{background:var(--bad);box-shadow:0 0 0 4px var(--bad-bg)}
+.offline .hla-foot span{font-size:0}.offline .hla-foot span:after{content:"Offline";font-size:.875rem}
+#navChanges,#homeCount{display:inline-grid;place-items:center;font-size:.8rem;font-weight:700;min-width:24px;min-height:23px;line-height:1.2;padding:1px 6px;border-radius:7px;background:var(--surface-2);color:var(--muted)}
+#navChanges{margin-left:auto}
+.content{padding:0 var(--gutter) 48px;max-width:var(--frame-width);margin-inline:auto;min-width:0}
+.page{min-width:0;overflow-wrap:anywhere}
+.page[data-page=status]{padding-top:clamp(20px,2.2vw,34px)}
+.hla-grid{display:grid;gap:var(--space);grid-template-columns:minmax(0,1.07fr) minmax(0,1fr);grid-template-areas:'hero hero' 'changes notices' 'health health';margin-bottom:var(--space)}
+.hla-grid>*{min-width:0}
+.hla-hero{grid-area:hero;background:var(--banner);color:var(--repo-details);padding:24px 30px;border:1px solid var(--banner-edge);position:relative;border-radius:var(--corner);isolation:isolate}
+.hla-art{position:absolute;inset:0;overflow:hidden;border-radius:inherit;z-index:-1}
+.hla-art svg{width:min(82%,850px);height:100%;position:absolute;bottom:0;right:0}
+.hla-label,.hla-state,.hla-actions{display:flex;align-items:center;gap:8px}
+.hla-label{font-size:.76rem;letter-spacing:.12em;text-transform:uppercase;font-weight:700}
+.hla-state{font-size:.94rem;flex-wrap:wrap;row-gap:1px;max-width:58%}
+.hla-state strong,.hla-state span{min-width:0;overflow-wrap:anywhere}
+.hla-state span:not(:empty)::before{content:'·';font-weight:bold;padding-right:8px}
+.hla-actions{margin-top:22px;gap:12px;flex-wrap:wrap}
+.hla-actions button,.hla-empty button{background:var(--secondary);color:var(--secondary-text);display:inline-flex;gap:8px;align-items:center;justify-content:center;min-height:44px;padding:8px 17px;font-weight:700;font-size:.94rem;border:1px solid var(--button-edge);border-radius:10px;cursor:pointer}
+.hla-actions button.hla-primary{background:var(--primary);color:var(--primary-text);border-color:var(--primary)}
+.hla-actions button:hover:not(:disabled),.hla-empty button:hover{outline:2px solid currentColor;outline-offset:-3px}
+.hla-actions svg{flex:none}
+#repoSlot{position:sticky;top:var(--bar-height);z-index:30}
+#repoSlot:empty{display:none}
+.repobar-wrap{position:relative;display:flex;align-items:center;top:auto;gap:6px;margin:0;padding:12px 0;background:var(--bg);min-width:0}
+.repobar{width:auto;min-width:0;max-width:100%;gap:8px;min-height:44px;color:var(--repo-bar-text);background:var(--repo-bar);font-size:.94rem;padding:7px 14px}
+.repobar svg{flex:none}
+#repoName,.repoitem :is(.rbranch,.rname,.renv),#envChip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#envChip{border:1px solid var(--line);background:var(--surface-2);padding:5px 9px;border-radius:9px;font-size:.83rem;cursor:pointer;max-width:35%;flex:none}
+#heroRepo .repobar-wrap{background:transparent;padding:2px 0;max-width:62%;flex-wrap:wrap}
+#heroRepo .repobar{font-size:clamp(2rem,3.1vw,2.85rem);line-height:1.2;letter-spacing:-.05em;color:var(--repo-title);border:0;background:transparent;min-height:50px;padding:0;gap:10px}
+#heroRepo .repobar svg:first-child{display:none}
+#heroRepo .repobar svg:last-child{width:23px;height:23px}
+#heroRepo .repobar:hover #repoName{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}
+#heroRepo #repoName{font-weight:700}
+.repolist{position:absolute;top:calc(100% - 6px);left:0;right:auto;width:min(490px,100%);max-height:min(58dvh,520px);box-shadow:var(--shadow-2);overscroll-behavior:contain;overflow:auto;border-radius:12px;z-index:36}
+#heroRepo .repolist{width:min(490px,100vw - var(--nav-size) - 2 * var(--gutter) - 58px);top:100%}
+.repoitem-row :is(.repodel,.repolink),.repoaddbtn{min-width:44px;min-height:44px;font-size:.92rem}
+.repoitem{font-size:.94rem;min-height:48px}
+.repoitem-row .rname{flex:1}.rbranch{max-width:42%}
+.repoadd{position:sticky;bottom:0}
+.repoinput{font-size:1rem}
+.harbour-card,.hla-details-card{background:var(--card);border:1px solid var(--card-edge);border-radius:var(--corner);min-width:0;box-shadow:0 3px 10px var(--shadow-color);display:flex;flex-direction:column}
+#homeChanges{grid-area:changes}
+#homeNotices{grid-area:notices}
+#homeSystem{grid-area:health}
+:is(#homeChanges,#homeSystem)>:is(header,footer){display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+:is(#homeChanges,#homeSystem)>header{padding:10px 16px 10px 22px;border-bottom:1px solid var(--line)}
+:is(#homeChanges,#homeSystem)>footer{padding:6px 22px 6px 16px;margin-top:auto;border-top:1px solid var(--line);font-size:.84rem;color:var(--muted)}
+.harbour-card h2{font-family:var(--sans);font-size:1.16rem;display:flex;align-items:center;gap:10px;color:var(--heading);letter-spacing:-.035em;margin:0}
+:is(#homeChanges,#homeSystem)>:is(header,footer) :is(button,a){display:inline-flex;color:var(--link);background:none;border:0;text-decoration:none;font-size:.9rem;font-weight:700;padding:0 7px;min-height:44px;align-items:center;gap:6px;cursor:pointer;border-radius:9px}
+:is(#homeChanges,#homeSystem)>:is(header,footer) :is(button,a):hover,.hla-file:hover{background:var(--hover)}
+#homeFiles{flex:1;display:flex;flex-direction:column;justify-content:center;color:var(--muted);text-align:center;font-size:.9rem}
+.hla-file{display:flex;align-items:center;gap:13px;min-width:0;min-height:79px;flex:1;cursor:pointer;background:none;text-align:left;font-size:.96rem;padding:12px 20px;border:0;color:var(--muted)}
+.hla-file+.hla-file{border-top:1px solid var(--line)}
+.hla-file>svg{flex:none}
+.hla-type{display:grid;place-items:center;font:700 .8rem var(--mono);border:1.5px solid currentColor;border-radius:6px;width:28px;height:31px;color:var(--file-doc)}
+.hla-type:has(svg){border:0}
+.hla-type[data-ext=js],.hla-type[data-ext=mjs]{color:var(--file-js)}
+.hla-type[data-ext=css],.hla-type[data-ext=py]{color:var(--file-css)}
+.hla-path{flex:1;min-width:0;line-height:1.55}
+.hla-path strong,.hla-path small{color:var(--file-name);display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.hla-path small{font-size:.845rem;color:var(--file-path)}
+.hla-add,.hla-del{font: .89rem var(--mono);color:var(--diff-add)}
+.hla-del{color:var(--diff-del)}
+.hla-add:empty,.hla-del:empty{display:none}
+.hla-empty{display:flex;flex-direction:column;gap:10px;align-items:center;padding:20px 22px}
+.hla-empty>svg{color:var(--accent)}
+.hla-empty strong{font-size:1rem;color:var(--text)}
+#homeMeters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:18px 0}
+#homeMeters>div{padding:0 9%;color:var(--muted);font-size:.92rem}
+#homeMeters>div+div{border-left:1px solid var(--line)}
+#homeMeters strong{display:block;color:var(--text);font-size:1.14rem;letter-spacing:-.035em;margin:2px 0 10px}
+.hla-level{background:var(--chart-fill);height:6px;border-radius:9px;overflow:hidden}
+.hla-level i{display:block;height:100%;border-radius:9px}
+.hla-details{gap:var(--space);margin-top:var(--space);align-items:start}
+.hla-details-card{padding:0 19px;display:block}
+.hla-details-card summary{font-weight:700;cursor:pointer;padding:16px 0}
+.hla-details-card .pills{flex-wrap:wrap}
+.hla-details-card dl{margin-bottom:15px}
+.hla-details-card dd{overflow-wrap:anywhere}
+#stubBanner.clean{display:none}
+#stubBanner.alert{margin-top:16px}
+/* One measured sticky row per view. No competing sticky headings on Sync. */
+#syncStatus .sticky-h,.sync-pin{position:static}
+.page[data-page=sync] :is(.sticky-h,.sync-pin){position:static}
+.page[data-page=sync] :is(.sync-pin,.sync-group,.conn-field,.conn-form,.conn-status,.conn-meta,.conn-row,.syncbranch,.sync-status){min-width:0;max-width:100%;overflow-wrap:anywhere}
+#branchSel{min-width:0;max-width:100%;text-overflow:ellipsis}
+.page .card,.page .asec,.page .conn-card,.page .srv-card,.page .repo-card,.page .fgroup,.page .vgroup,.page .ch-group,.page .ch-sess{background:var(--card);border-color:var(--card-edge);border-radius:var(--corner)}
+.page .card,.page .conn-card,.page .srv-card,.page .repo-card{padding:18px 20px}
+.page .card-h,.page .synch,.page .asec-title,.page .fgroup-h{color:var(--heading);text-transform:none;font-size:1.05rem;letter-spacing:-.02em;font-weight:700}
+.page .card-h,.page .synch,.page .fgroup-h,.page .asec-head{min-height:44px}
+.page .card-h.sticky-h,.page .sticky-h{background:var(--card)}
+.page .card-h .cardchev,.page .cardchev{display:inline-grid;place-items:center;min-width:36px;min-height:36px}
+.page .card-h-toggle.sticky-h.stuck{padding-block:3px}
+.page .card-h .gmuted{font-weight:400;color:var(--muted)}
+.page .page-intro{font-size:.94rem;line-height:1.5;background:transparent;border:none;padding:0 2px 5px;color:var(--muted)}
+.page .page-intro :is(code,b){color:var(--text)}
+.page .gmuted,.page .kv,.page .set-note,.page .conn-l,.page .sync-sub,.page .conn-meta,.page .sync-pin .pin-v,.page .set-row,.page .srv-label{font-size:.91rem}
+.page .card+.card,#settingsBody>.card{margin-top:16px}
+#settingsBody .set-row{min-height:56px}
+.page .conn-actions,.page .connsbar,.page .reposbar,.page .srvbar,.page .brcbar,.page .syncbranch,.page .filesbar,.page .htoolbar,.page .factions{flex-wrap:wrap;gap:8px}
+.page .clink,.page .conn-btn,.page .gtab,.page .segbtn,.page .commit,.page .undo,.page .xlink,.page .chip,.page .backbtn,.page .seg3btn,.page .repoaddbtn,.page .fvtab,.page .ch-new,.page .hicon,.page .lc-btn{min-height:44px;font-size:.9rem;cursor:pointer}
+.page .clink,.page .conn-btn,.layer .clink,.backbtn,.page .undo,.page .commit,.sheet .cancel{padding:8px 13px;background:var(--secondary);color:var(--secondary-text);border:1px solid var(--button-edge);border-radius:10px;font-weight:700;white-space:normal;line-height:1.35;font-size:.9rem;min-height:44px;text-align:center}
+.page :is(.clink.primary,.conn-btn.rec,.commit:not(:disabled),.repoaddbtn.new),.lk-confirm-ok{background:var(--primary);color:var(--primary-text);border-color:var(--primary)}
+.page :is(.clink.danger,.conn-btn.danger,.undo),.layer .clink.danger{color:var(--bad)}
+.page :is(.clink:hover,.conn-btn:hover,.undo:hover,.xlink:hover,.backbtn:hover,.chip:not(.current):hover){background:var(--hover);color:var(--link)}
+.page .xlink{color:var(--link)}
+.page .i-btn,.page button.hicon,.page .trash,.layer .i-btn{min-width:36px;min-height:36px;line-height:1}
+.page .i-btn,.layer .i-btn{border-radius:8px;border-color:var(--line);font-size:.95rem}
+.page .gtab{font-size:1rem;min-width:100px}
+.page .gtab.current{color:var(--accent);font-weight:700}
+.page :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select),.layer :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select),.lk-confirm-box input,.repoinput,.qs-input,#branchSel{background:var(--input);color:var(--input-text);border-color:var(--input-line);min-height:44px;font-size:1rem;border-radius:10px}
+.page input:is([type=radio],[type=checkbox]){width:21px;height:21px;cursor:pointer;flex:none}
+.page .conn-field,.page .conn-form,.page .hinput,.page .repo-row,.page .set-row>*{min-width:0}
+.page .conn-field,.page .conn-field input{font-size:.95rem}
+.page .hinput,.page .msg,.page .hsort{padding:9px 12px}
+.page .set-num{flex:none}
+.page button:disabled,.layer button:disabled{color:var(--disabled);background-color:var(--surface-2)}
+.page .frow{grid-template-columns:44px minmax(0,1fr) 44px;min-height:56px}
+.page .stage,.page .trash{width:44px;height:44px;border-radius:10px}
+.page .fmain,.page .fname,.page .frow .stat,.page .frow.file,.page .sbadge,.page .seg3btn{font-size:.89rem}
+.page .files{border-radius:var(--corner)}
+.page .frow .fmain{min-height:44px}
+.track{height:54px}
+.track .knob{width:44px;height:44px;background:var(--slider-knob);color:var(--slider-label);border:0}
+.page .ch-assistant,.page .ch-user,.page .ch-line,.page .code,.code,.diff,.page .live-log{font-size:.9rem}
+.page .brc-ta,.page .srv-logs,.page .brc-pre,.page .brc-view pre,#liveLog,.page .live-log{color:var(--terminal-text);background:var(--terminal)}
+.layer .code,.diff,.page .yaml{color:var(--code-text);background:var(--code-bg)}
+.layer .layerbar,.layer .layerbody,.sheet,.lk-confirm-box{overflow-wrap:anywhere}
+.sheet,.lk-confirm-box{max-height:92dvh;overflow:auto}
+.layer .layerbar{z-index:2}
+.sheet{max-width:680px;margin-inline:auto}
+.page :is(.mono,.conn-row,.ch-line,.live-state,.set-path,.conn-id-card,.sync-result,.repo-entry,.htoolbar,.set-pval){min-width:0;max-width:100%;overflow-wrap:anywhere}
+.page .kv{grid-template-columns:minmax(78px,auto) minmax(0,1fr)}
+.page .kv dd{min-width:0}
+#githubSetup{border:1px solid var(--line);border-radius:13px;padding:4px 14px;margin-top:12px;background:var(--card)}
+#githubSetup[open]{padding-bottom:16px}
+#githubSetup>summary{line-height:44px;cursor:pointer;color:var(--link)}
+#githubSetup :is(.conn-field,.conn-form,.hinput){width:100%}
+#githubSetup input[type=checkbox]{width:19px}
+#githubSetup .conn-actions,.conn-actions{align-items:center}
+#syncStatus .sync-group:not(details){margin-block:12px}
+#syncStatus .syncstate{font-size:1.25rem}
+#syncStatus .sync-pin{background:var(--surface-2);padding:14px}
+.page .repo-add,.page .connsbar,.page .repocards,.page .repo-actions{flex-wrap:wrap}
+.page[data-page=chathistory] .chtop{top:var(--pin-top)}
+body.live-zen #dock,body.live-zen #drawer{display:none}
+
+
+/* Tablet rail */
+@media(max-width:1150px) and (min-width:761px){
+ :root{--nav-size:78px;--gutter:20px;--space:16px}
+ .drawer{padding-inline:10px}
+ .drawer .nav-item,.hla-foot,.hla-brand,.hla-brand a{justify-content:center}
+ .drawer .nav-item{padding:11px;margin:2px 0}
+ .drawer :is(.nav-item span,.hla-brand span,.hla-foot span,#navChanges){display:none}
+ .drawer .drawer-head{padding:0;margin:8px 0;border-bottom:1px solid var(--line);font-size:0}
+ .drawer .drawer-head:first-child{display:none}
+ .hla-file{padding-inline:14px;gap:8px}
+ .hla-hero{padding-inline:24px}
+ .hla-art svg{width:77%}
+}
+@media(max-width:1020px){
+ #qsBtn kbd{display:none}
+ #qsBtn{padding:0}
+ .bar{min-height:calc(64px + env(safe-area-inset-top,0px))}
+ .hla-actions{gap:9px}
+ .hla-actions button{padding-inline:14px}
+ .hla-file{gap:8px}
+ .hla-path small,.hla-del,.hla-add{font-size:.835rem}
+ #homeMeters strong{font-size:1rem}
+ #homeMeters>div{padding-inline:7%}
+ :is(#homeChanges,#homeSystem)>header{padding:7px 12px 7px 16px}
+ :is(#homeChanges,#homeSystem)>footer{padding:5px 16px 5px 10px}
+ .harbour-card h2{font-size:1.075rem}
+}
+@media(max-width:865px) and (min-width:761px){
+ .hla-grid{grid-template-columns:minmax(0,.97fr) minmax(0,1.03fr)}
+ .hla-file{padding-inline:10px}
+ .hla-state{max-width:54%}
+ .hla-state,.hla-file{font-size:.92rem}
+}
+@media(max-width:760px){
+ :root{--nav-size:0px;--gutter:14px;--bar-height:60px;--dock-height:calc(64px + env(safe-area-inset-bottom,0px));--space:15px}
+ .bar{min-height:calc(60px + env(safe-area-inset-top,0px));padding-inline:8px;gap:2px}
+ .bar .title{font-size:1.16rem;margin-left:4px}
+ .bar .devtoggle{display:none}
+ #menuBtn,#drawerClose{display:inline-flex}
+ .burger,.burger:before,.burger:after{height:2px;background:var(--header-text)}
+ .drawer{height:100dvh;width:min(340px,92vw);transform:translateX(-105%);z-index:41;visibility:hidden;padding:0 15px env(safe-area-inset-bottom,0px)}
+ .drawer.open{transform:none;visibility:visible}
+ .drawer-visible{overflow:hidden}
+ .drawer .nav-item{min-height:48px;font-size:1rem}
+ .hla-brand{position:sticky;top:0;z-index:2;background:var(--nav-bg)}
+ #drawerClose{color:var(--nav-text)}
+ .drawer .hla-nav{padding-bottom:16px}
+ #dock{position:fixed;bottom:0;inset-inline:0;z-index:31;display:flex;justify-content:space-around;align-items:stretch;background:var(--nav-bg);border-top:1px solid var(--line);min-height:var(--dock-height);padding:4px 6px calc(4px + env(safe-area-inset-bottom,0px))}
+ #dock a,#dock button{flex:1;min-width:0;color:var(--nav-text);background:transparent;font:700 .8rem/1.3 var(--sans);letter-spacing:-.01em;display:flex;flex-direction:column;gap:4px;justify-content:center;align-items:center;border-radius:10px;padding:0;border:0;cursor:pointer}
+ #dock :is(a,button):hover{background:var(--hover)}
+ body:has(input:not([type=checkbox],[type=range],[type=color],[type=radio]):focus,textarea:focus) #dock{display:none}
+ .page[data-page=status]{padding-top:15px}
+ .content{padding-bottom:34px}
+ .hla-grid{grid-template-columns:minmax(0,1fr);grid-template-areas:'hero' 'notices' 'changes' 'health'}
+ .hla-hero{padding:18px 20px}
+ .hla-state{font-size:.89rem}
+ .hla-actions{margin-top:18px}
+ .hla-file{min-height:70px;padding:11px 15px}
+ .hla-art svg{width:75%}
+ .hla-details{grid-template-columns:1fr}
+ #homeMeters{padding:16px 0}
+ #homeMeters>div{font-size:.875rem;display:flex;flex-direction:column}
+ #homeMeters strong{font-size:.94rem;margin-bottom:8px;flex:1}
+ .page .card,.page .conn-card,.page .srv-card,.page .repo-card{padding:13px}
+ .page .page-intro,.page .gmuted{font-size:.9rem}
+ .page :is(.clink,.conn-btn,.commit,.undo,.xlink,.chip,.gtab){font-size:.88rem}
+ .page .i-btn,.page button.hicon,.layer .i-btn{min-height:44px;min-width:44px}
+ .page .conn-field,.page .set-row{gap:6px}
+ .page .noremote,.page .hpanel,.page .conn-row,.page .daterow,.page .commitbox,.page .seg3,.page .cactions,.page .btn-group,.page .srv-controls,.page .aider-tabs,.page .ch-toolbar{flex-wrap:wrap}
+ .page .hpanel .hinput{min-width:min(100%,180px)}
+ .page .frow{padding:8px;gap:5px}
+ .page .frow.untracked,.page .untracked3 .frow{grid-template-columns:minmax(0,1fr) auto}
+ .page .conn-actions :is(button,input){min-width:0}
+ #repoSlot .repobar-wrap{padding:8px 0}
+ .page .segbtn{white-space:normal}
+ #homeChanges>header,#homeSystem>header{padding-block:6px}
+}
+@media(max-width:560px){
+ .hla-hero{padding:16px}
+ .hla-art svg{right:-10%;top:3%;width:80%;height:64%;mask-image:linear-gradient(to right,transparent 0%,transparent 25%,var(--text) 54%),linear-gradient(to bottom,transparent 0%,var(--text) 10%,var(--text) 68%,transparent 100%);mask-composite:intersect}
+ .hla-actions{width:100%;margin-top:19px}
+ .hla-actions button{font-size:.894rem;flex:1;padding:8px}
+ .hla-actions #homeAction{flex:1.3}
+ .hla-label{font-size:.73rem;letter-spacing:.09em}
+ .hla-state{max-width:76%;line-height:1.4}
+ .hla-state span{background:var(--banner);border-radius:5px}
+ .hla-state strong{max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+ #heroRepo .repobar{font-size:1.86rem;min-height:44px;gap:6px}
+ #heroRepo .repobar-wrap{max-width:69%}
+ #heroRepo .repolist{width:calc(100vw - 2 * var(--gutter) - 12px);left:-12px}
+ .repolist{max-height:55dvh}
+ #heroRepo #envChip{max-width:95%}
+ .page .repo-actions,.page .conn-actions{gap:6px}
+ .page .clink{padding:7px 11px}
+ .page .commitbox .msg{flex:1;min-width:132px}
+ .page .gpanel .frow{font-size:.875rem}
+ .page .gpanel .frow .stat{font-size:.8rem}
+ .page .card-h,.page .synch,.page .asec-title,.page .fgroup-h{font-size:1rem}
+ .page .conn-result{overflow-wrap:anywhere}
+ .page input[placeholder],.page .conn-field input{font-size:1rem}
+ #homeMeters{display:flex;flex-direction:column;gap:18px;padding:18px}
+ #homeMeters>div{display:grid;grid-template-columns:1fr auto;align-items:center;border:0!important;padding:0;gap:6px}
+ #homeMeters strong{font-size:.97rem;margin:0}
+ .hla-level{grid-column:1/-1}
+ .page .set-row{flex-wrap:wrap}
+ .page .set-row>span:first-child{flex:1 0 48%}
+ .page .set-row .set-num{max-width:84px}
+}
+@media(max-width:379px){
+ :root{--gutter:10px}
+ .bar{padding-inline:3px;gap:0}
+ .bar .title{font-size:1.04rem;margin-left:0}
+ .accountBadge{display:none}
+ .hla-actions button{font-size:.85rem;padding:6px;gap:4px}
+ .hla-state{font-size:.84rem}
+ .hla-file{padding-inline:10px}
+ #homeChanges>header{padding-inline:10px 6px}
+ #homeChanges h2{font-size:1rem;gap:6px}
+ .page .card{padding:10px}
+}
+@media(max-height:480px){
+ #repoSlot{position:static}
+ .page .sticky-h{position:static}
+ .bar{min-height:48px}
+ :root{--dock-height:50px}
+ #dock a,#dock button{gap:1px;font-size:.75rem}
+}
+
+
+/* Keep file decisions on a distinct row when the filename needs the full width. */
+.page .funit .frow{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:9px;margin:0;border:none;border-radius:0}
+.page .funit .fmain{min-width:0;flex-wrap:wrap;gap:4px 10px}
+.page .funit .fname{white-space:normal;overflow-wrap:anywhere;flex:1 0 min(134px,100%)}
+.page .funit .fmain .chev{margin-left:auto}
+.page .funit.untracked3 .frow{grid-template-columns:auto minmax(0,1fr)}
+.page .funit .seg3{margin:0}
+.page .funit .stage{position:relative;box-shadow:inset 0 0 0 9px var(--surface);border:none}
+.page .funit .stage:after{content:'';position:absolute;inset:9px;border:1.5px solid var(--muted);border-radius:6px}
+.page .funit .stage[aria-checked=true]{background:transparent;color:var(--accent);font-weight:bold}
+.page .funit .stage[aria-checked=true]:after{border:2px solid var(--accent)}
+.page .fgroup .fgroup-h{padding:10px 14px;line-height:1.35;border-bottom:1px solid var(--line)}
+.page .fgroup-hint{display:none}
+.page .fgroup-batch{font-size:.84rem;flex-wrap:wrap}
+.page .gbatch,.page .aseclink{min-height:44px;font-size:.87rem;font-weight:600;border-radius:10px;line-height:1.25}
+.page .gbatch{padding:7px 12px}
+.page .filesbar #fileFilter{flex:1 0 156px}
+.page .filesbar .clink[title="reload"],.page .reposbar #repoRefresh,.page .connsbar #connRefresh{min-width:44px}
+.page .asecnav,.page .alist .card-h{flex-wrap:wrap}
+.page .asecnav{overflow:visible}
+.page .asecnav button{white-space:normal}
+.page .asecnav button.aexpand{font-weight:400;background:none}
+.page .alist .card-h :is(.aadd,.aaddkey){margin-left:0}
+.page .alist .card-h .gmuted{padding:0}
+.page .sync-status-block .state-text{font-size:.94rem}
+.page .state-btn{min-height:44px;font-size:.9rem}
+.page .sync-status-block:has(+ #githubSetup){margin-bottom:18px}
+#githubSetup .conn-form{gap:14px}
+.page #ghExisting>:is(.conn-field,.conn-form){margin-top:12px}
+.page #ghExisting>.conn-field:first-child{margin-top:0}
+#homeMeters>span{grid-column:1/-1;color:var(--muted)}
+#stubBanner:empty{display:none}
+@media(max-width:650px){
+ .page .funit.untracked3 .frow{grid-template-columns:minmax(0,1fr);gap:5px;padding:10px 16px 12px}
+ .page .untracked3 .fmain{grid-row:1}
+ .page .seg3btn{flex:1;padding-inline:5px}
+ .page .asecnav button{font-size:.81rem;padding:6px 9px;flex:auto}
+ .page .alist .card-h{row-gap:5px}
+ .page .funit .frow{gap:6px;padding:7px}
+ .page .filesbar #fileFilter{flex-basis:calc(100% - 130px)}
+ .page .filesbar #fileMode{width:112px}
+ .page .filesbar #fileView{flex:1 0 108px}
+ .page .filesbar #fileView button{flex:1}
+ .page .gpanel .funit .fmain .fname{font-size:.86rem}
+}
+

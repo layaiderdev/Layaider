@@ -16,6 +16,7 @@ import threading
 import urllib.error
 import urllib.request
 import uuid
+from functools import wraps
 from pathlib import Path
 
 import config
@@ -909,6 +910,21 @@ def _ignored_map(relpaths):
     return m
 
 
+def _repo_write(operation):
+    @wraps(operation)
+    def guarded(action, body):
+        with config.repository_snapshot() as repo:
+            if not isinstance(body, dict):
+                return 400, {"ok": False, "error": "Invalid request."}
+            # HTTP clients must specify the view they are acting on. Trusted
+            # in-process callers may still operate on the current selection.
+            if "expectedRepo" in body and (not repo or body["expectedRepo"] != repo):
+                return 409, {"ok": False, "error": "Repository changed. Refresh and review the selection."}
+            return operation(action, body)
+    return guarded
+
+
+@_repo_write
 def do_files(action, body):
     if not _is_work_tree():
         return 400, {"ok": False, "error": "no repo"}
@@ -1496,7 +1512,10 @@ _sync_lock = threading.RLock()
 
 
 def do_sync(action, body):
-    with _sync_lock:
+    with _sync_lock, config.repository_snapshot():
+        if action in ("identity", "target-delete", "target-save") and body and "expectedRepo" in body:
+            if not body["expectedRepo"] or body["expectedRepo"] != _repo_key():
+                return 409, {"ok": False, "error": "Repository changed. Review this connection again."}
         return _do_sync(action, body or {})
 
 
@@ -1710,7 +1729,7 @@ def _do_sync(action, body):
     if session.aider_status()["active"]:
         return 423, {"ok": False, "error": "locked", "reason": "aider is running"}
 
-    if action == "abort":
+    if action in ("abort", "continue"):
         cwd = _repo_key()
         if body.get("expectedRepo") and body["expectedRepo"] != cwd:
             return _remote_result(False, "The active repository changed. Open Sync again.")
@@ -1718,9 +1737,18 @@ def _do_sync(action, body):
         command = {"MERGE_HEAD": "merge", "rebase-merge": "rebase", "rebase-apply": "rebase",
                    "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}.get(pending)
         if not command:
-            return _remote_result(False, "There is no Git operation to abort.")
-        ok, output = sh_full(["git", command, "--abort"], cwd=cwd)
-        return _remote_result(ok, output)
+            return _remote_result(False, "There is no Git operation in progress.")
+        if action == "continue":
+            unresolved = sh(["git", "diff", "--name-only", "--diff-filter=U"], cwd=cwd)
+            if unresolved is None or unresolved:
+                return _remote_result(False, "Resolve and stage the conflicted files before continuing.")
+            staged = sh(["git", "diff", "--cached", "--name-only", "-z"], cwd=cwd)
+            if staged is None or _protected_in(filter(None, (staged or "").split("\0"))):
+                return _remote_result(False, "Review protected staged files before continuing.")
+            ok, output = _run_net(["git", "-c", "core.editor=true", command, "--continue"], cwd=cwd)
+        else:
+            ok, output = sh_full(["git", command, "--abort"], cwd=cwd)
+        return _remote_result(ok, output or (command + (" aborted." if action == "abort" else " continued.")))
 
     if action in ("switch", "create"):
         cwd = _repo_key()
@@ -1798,6 +1826,7 @@ def _do_sync(action, body):
     return 400, {"ok": False, "error": "unknown action"}
 
 
+@_repo_write
 def do_write(action, body):
     if session.aider_status()["active"]:
         return 423, {"ok": False, "error": "locked", "reason": "aider is running"}

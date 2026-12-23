@@ -28,7 +28,12 @@
   var NOTIF_KEY = 'layaider_notifs';
   var PREFS_KEY = 'layaider_notif_prefs';
   var NOTIF_CAP = 500;
-  var NOTIF = { log: [], seq: 1 };
+  var ENTRY_PREFIX = NOTIF_KEY + ':entry:';
+  var NOTIF = { log: [] };
+  var storageProblem = false;
+  var undoStack = [], snackTimer;
+  var activeSwipe = null, pendingNoticeRender = false;
+  var searchText = '', sourceFilter = '';
 
   // Channels, least to most intrusive — each higher one includes the lower:
   //   off    – not recorded at all
@@ -49,7 +54,7 @@
     return 'info';
   }
   function levelForType(t) { return t === 'error' ? 'error' : t === 'warning' ? 'warn' : t === 'success' ? 'ok' : 'info'; }
-  var SOURCES = ['git', 'sync', 'files', 'system', 'servers', 'aider', 'live', 'dev', 'app'];
+  var SOURCES = ['git', 'sync', 'files', 'system', 'servers', 'aider', 'live', 'dev', 'app', 'settings', 'security', 'bashrc', 'js-error', 'updates', 'env'];
 
   var DEFAULT_PREFS = {
     types: {
@@ -67,8 +72,9 @@
     longPersist: true,       // …and persist until dismissed (overrides ttl)
     throttleWindow: 10000,   // within this rolling window…
     throttleMax: 6,          // …allow this many popups; demote the rest to a bell count
-    swipeLeft: 'clear',      // per-direction swipe action on a notification LIST row:
-    swipeRight: 'clear',     //   clear (hide, no status change) | read | archive | delete
+    swipeEnabled: true,
+    swipeLeft: 'archive',      // per-direction swipe action on a notification LIST row:
+    swipeRight: 'archive',     //   clear (hide, no status change) | read | archive | delete
     toastSwipeLeft: 'dismiss',   // per-direction swipe on a POPUP toast (own settings):
     toastSwipeRight: 'dismiss'   //   dismiss (close popup only) | read | archive | delete
   };
@@ -81,32 +87,127 @@
       if (raw && typeof raw === 'object') {
         PREFS = clonePrefs(DEFAULT_PREFS); // merge so new defaults appear for existing users
         if (raw.types) TYPES.forEach(function (t) { if (raw.types[t]) PREFS.types[t] = Object.assign(PREFS.types[t], raw.types[t]); });
-        ['dnd', 'coalesce', 'coalesceWindow', 'longChars', 'longPersist', 'throttleWindow', 'throttleMax', 'swipeLeft', 'swipeRight', 'toastSwipeLeft', 'toastSwipeRight'].forEach(function (k) { if (raw[k] !== undefined) PREFS[k] = raw[k]; });
-        if (raw.mutedSources) PREFS.mutedSources = raw.mutedSources;
+        ['dnd', 'coalesce', 'coalesceWindow', 'longChars', 'longPersist', 'throttleWindow', 'throttleMax', 'swipeEnabled', 'swipeLeft', 'swipeRight', 'toastSwipeLeft', 'toastSwipeRight'].forEach(function (k) { if (raw[k] !== undefined) PREFS[k] = raw[k]; });
+        if (raw.mutedSources && typeof raw.mutedSources === 'object') PREFS.mutedSources = raw.mutedSources;
+        ['swipeLeft','swipeRight','toastSwipeLeft','toastSwipeRight'].forEach(function (name) {
+          var actions = [name.indexOf('toast') === 0 ? 'dismiss' : 'clear', 'archive', 'read', 'delete'];
+          if (actions.indexOf(PREFS[name]) < 0) PREFS[name] = DEFAULT_PREFS[name];
+        });
       }
-    } catch (e) {}
+    } catch (e) { storageProblem = true; storageWarning(); }
   }
-  function prefsSave() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(PREFS)); } catch (e) {} }
+  function prefsSave() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(PREFS)); } catch (e) { storageProblem = true; storageWarning(); } }
   function prefsReset() { PREFS = clonePrefs(DEFAULT_PREFS); prefsSave(); }
 
+  function storageWarning() {
+    var el = document.getElementById('notifStorageIssue');
+    if (el) el.hidden = !storageProblem;
+    if (storageProblem) {
+      var bell = document.getElementById('notifBtn');
+      if (bell) bell.title = 'Notifications · some changes could not be saved';
+    }
+  }
+  function notifSave(entry) {
+    var snapshot = {};
+    Object.keys(entry).forEach(function (key) {
+      if (key.charAt(0) !== '_') snapshot[key] = entry[key];
+    });
+    try { localStorage.setItem(ENTRY_PREFIX + entry.id, JSON.stringify(snapshot)); }
+    catch (_) { storageProblem = true; storageWarning(); }
+  }
+  function validEntry(item, key) {
+    if (!item || typeof item.msg !== 'string' || typeof item.id !== 'string' ||
+        !/^[a-z0-9-]+$/.test(item.id) || key !== ENTRY_PREFIX + item.id || !Number.isFinite(item.ts)) return false;
+    // Never hydrate transient DOM references from storage.
+    Object.keys(item).forEach(function (name) { if (name[0] === '_') delete item[name]; });
+    return true;
+  }
   function notifLoad() {
     try {
-      var raw = JSON.parse(localStorage.getItem(NOTIF_KEY) || '{}');
-      if (raw && Array.isArray(raw.log)) NOTIF.log = raw.log;
-      if (raw && raw.seq) NOTIF.seq = raw.seq;
-    } catch (e) { NOTIF.log = []; }
+      var legacy;
+      try { legacy = JSON.parse(localStorage.getItem(NOTIF_KEY) || '{}'); }
+      catch (_) { storageProblem = true; storageWarning(); }
+      if (legacy && Array.isArray(legacy.log)) {
+        legacy.log.forEach(function (entry) {
+          if (!entry || !Number.isFinite(Number(entry.id))) return;
+          delete entry._el;
+          entry.id = 'legacy-' + entry.id;
+          if (!localStorage.getItem(ENTRY_PREFIX + entry.id)) {
+            notifSave(entry);
+            if (!localStorage.getItem(ENTRY_PREFIX + entry.id)) NOTIF.log.push(entry);
+          }
+        });
+        if (!storageProblem) localStorage.removeItem(NOTIF_KEY);
+      }
+      for (var i = 0; i < localStorage.length; i++) {
+        var key = localStorage.key(i);
+        if (key && key.startsWith(ENTRY_PREFIX)) {
+          try {
+            var item = JSON.parse(localStorage.getItem(key));
+            if (validEntry(item, key) && !findN(item.id)) NOTIF.log.push(item);
+          } catch (_) {}
+        }
+      }
+      NOTIF.log.sort(function (a, b) { return a.ts - b.ts; });
+    } catch (_) { storageProblem = true; storageWarning(); }
   }
-  function notifSave() {
-    try { localStorage.setItem(NOTIF_KEY, JSON.stringify({ log: NOTIF.log, seq: NOTIF.seq })); } catch (e) {}
+  function deleteStored(id) {
+    try { localStorage.removeItem(ENTRY_PREFIX + id); }
+    catch (_) { storageProblem = true; storageWarning(); }
   }
   function notifTrim() {
-    if (NOTIF.log.length <= NOTIF_CAP) return;
-    var keep = NOTIF.log.filter(function (n) { return n.pinned || n.archived || !n.read; });
-    if (keep.length > NOTIF_CAP) keep = keep.slice(keep.length - NOTIF_CAP);
-    NOTIF.log = keep;
+    var ordinary = NOTIF.log.filter(function (n) {
+      return !n.pinned && !n.archived && !(n.level === 'error' && !n.read && inInbox(n));
+    });
+    ordinary.slice(0, Math.max(0, ordinary.length - NOTIF_CAP)).forEach(function (n) {
+      dismissToast(n);
+      forgetUndo(n.id);
+      deleteStored(n.id);
+      delete _expanded[n.id];
+      NOTIF.log.splice(NOTIF.log.indexOf(n), 1);
+    });
   }
-  // Badge counts unread items that actually asked for attention (toast/badge).
-  function notifUnread() { return NOTIF.log.filter(function (n) { return !n.read && (n.channel === 'toast' || n.channel === 'badge'); }).length; }
+  function attention(n) {
+    return !n.archived && !n.dismissed && !n.read && (n.channel === 'toast' || n.channel === 'badge');
+  }
+  function notifUnread() { return NOTIF.log.filter(attention).length; }
+  var storageRefresh;
+  window.addEventListener('storage', function (event) {
+    if (event.key === PREFS_KEY) {
+      PREFS = clonePrefs(DEFAULT_PREFS);
+      prefsLoad();
+      var prefs = document.getElementById('notifPrefs');
+      if (prefs && !prefs.hidden) renderPrefs();
+      applyNoticePrefs();
+      return;
+    }
+    if (!event.key || !event.key.startsWith(ENTRY_PREFIX)) return;
+    var id = event.key.slice(ENTRY_PREFIX.length);
+    var item = findN(id);
+    try {
+      var incoming = JSON.parse(event.newValue);
+      if (validEntry(incoming, event.key)) {
+        if (item) {
+          // A local Undo must never overwrite a newer archive or restore in another tab.
+          if (!!item.archived !== !!incoming.archived || !!item.dismissed !== !!incoming.dismissed) forgetUndo(id);
+          Object.assign(item, incoming);
+          if (item.archived || item.dismissed || item.read) dismissToast(item);
+          else if (item._el) { syncPinButton(item); updateToastText(item); }
+        } else NOTIF.log.push(incoming);
+      } else if (item && event.newValue === null) {
+        forgetUndo(id);
+        dismissToast(item);
+        NOTIF.log.splice(NOTIF.log.indexOf(item), 1);
+        delete _expanded[id];
+      }
+      // A bulk action in another tab produces one storage event per record.
+      if (!storageRefresh) storageRefresh = setTimeout(function () {
+        storageRefresh = null;
+        NOTIF.log.sort(function (a, b) { return a.ts - b.ts; });
+        redrawNotices();
+      }, 16);
+    } catch (_) {}
+  });
   function notifBadge() {
     var b = document.getElementById('notifCount');
     if (!b) return;
@@ -114,7 +215,14 @@
     b.textContent = n > 99 ? '99+' : String(n);
     b.hidden = n === 0;
     var btn = document.getElementById('notifBtn');
-    if (btn) btn.classList.toggle('has-unread', n > 0);
+    if (btn) {
+      btn.classList.toggle('has-unread', n > 0);
+      btn.setAttribute('aria-label', 'Notifications, ' + n + ' unread');
+    }
+    var count = document.getElementById('homeNoticeCount');
+    if (count) { count.textContent = b.textContent; count.hidden = b.hidden; }
+    var dock = document.getElementById('dockInbox');
+    if (dock) dock.setAttribute('aria-label', 'Inbox, ' + n + ' unread');
   }
 
   var _toastTimes = [];
@@ -126,22 +234,50 @@
   }
   function relTime(ts) {
     var s = Math.floor((Date.now() - ts) / 1000);
-    if (s < 0) s = 0;
+    if (s < 15) return 'Just now';
     if (s < 60) return s + 's ago';
     if (s < 3600) return Math.floor(s / 60) + 'm ago';
     if (s < 86400) return Math.floor(s / 3600) + 'h ago';
     return Math.floor(s / 86400) + 'd ago';
   }
-  // Absolute wall-clock at SECONDS granularity (no milliseconds), for expanded detail.
-  function absTime(ts) {
-    var d = new Date(ts), p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  var NOTICE_ICON = {
+    info: 'M12 11v5m0-9h.01',
+    ok: 'M7.5 12l3 3 6-6',
+    warn: 'M10 4Q12 1 14 4L22 18Q23 21 20 21H4Q1 21 2 18zM12 9v5m0 3h.01',
+    error: 'M9 9l6 6m0-6-6 6'
+  };
+  function noticeLevel(level) { return Object.prototype.hasOwnProperty.call(NOTICE_ICON, level) ? level : 'info'; }
+  function notificationIcon(d) {
+    return '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="' + d + '"/></svg>';
   }
-  // Header glyph per severity level (matches the n-<level> colour the row already carries).
-  var LEVEL_ICON = { info: 'ⓘ', ok: '✔', warn: '⚠', error: '✖' };
-  function levelIcon(level) { return LEVEL_ICON[level] || LEVEL_ICON.info; }
-  // The header title: prefer the source, else the type, so every notification is labelled.
-  function notifTitle(entry) { return entry.source || entry.type || 'notice'; }
+  function levelIcon(level) {
+    level = noticeLevel(level);
+    return notificationIcon((level === 'warn' ? '' : 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 ') + NOTICE_ICON[level]);
+  }
+  function noticeRepo(spec, source) {
+    // Keep only the folder name. Other notifications (system, app etc.) are device-wide.
+    var scoped = ['git', 'sync', 'files', 'security', 'aider', 'live'].indexOf(source) >= 0;
+    var path = spec.repo || (scoped && window.REPO_CACHE && window.REPO_CACHE.active);
+    return path ? String(path).split(/[\\/]/).filter(Boolean).pop() || '' : '';
+  }
+  function notifTitle(entry) {
+    var source = String(entry.source || entry.type || 'notice');
+    var title = source === 'sync' ? 'GitHub sync' : source[0].toUpperCase() + source.slice(1);
+    return title + (entry.repo ? ' · ' + entry.repo : '');
+  }
+  function noticeTime(entry, cls) {
+    return '<time class="' + cls + '" data-ts="' + Number(entry.ts) + '" title="' +
+      _attr(new Date(entry.ts).toLocaleString()) + '">' + relTime(entry.ts) + '</time>';
+  }
+  function syncPinButton(entry) {
+    if (!entry._el) return;
+    var pin = entry._el.querySelector('.ntoast-pin');
+    pin.setAttribute('aria-pressed', String(!!entry.pinned));
+    pin.title = entry.pinned ? 'Unpin' : 'Pin';
+    pin.setAttribute('aria-label', pin.title);
+    entry._el.classList.toggle('pinned', !!entry.pinned);
+    entry._el._entryArm();
+  }
 
   // ---- toasts (anchored under the bell, newest on top, cascading down) ------
   function ttlForEntry(entry, rule, override) {
@@ -157,7 +293,7 @@
   // carries no timer; releasing the read pin re-arms it.
   function armToast(el, entry, rule, override) {
     if (el._timer) { clearTimeout(el._timer); el._timer = null; }
-    if (el._readPin) return;                 // temporary read-pin: hold open
+    if (!el.isConnected || el._readPin || el._holding || el._focused || el._hovering) return;
     var t = ttlForEntry(entry, rule, override);
     if (t) el._timer = setTimeout(function () { dismissToast(entry); }, t);
   }
@@ -179,14 +315,21 @@
   }
   function dismissToast(entry) {
     var el = entry._el;
-    if (el) { if (el._timer) clearTimeout(el._timer); if (el.parentNode) el.parentNode.removeChild(el); entry._el = null; }
+    if (activeSwipe && activeSwipe.el === el) activeSwipe.cancel();
+    if (el) { if (el._timer) clearTimeout(el._timer); if (el.parentNode) el.parentNode.remove(); entry._el = null; }
+  }
+  function updateToastText(entry) {
+    var age = entry._el.querySelector('.ntoast-age');
+    age.textContent = relTime(entry.ts);
+    age.dataset.ts = entry.ts;
+    age.title = new Date(entry.ts).toLocaleString();
+    entry._el.querySelector('.ntoast-msg').innerHTML = toastBody(entry);
   }
   function showToast(entry, rule, override) {
     var wrap = document.getElementById('notifToasts');
-    if (!wrap) return;
+    if (!wrap || panelOpen()) return;
     if (entry._el && entry._el.parentNode) { // coalesced: refresh in place
-      var ageEl = entry._el.querySelector('.ntoast-age'); if (ageEl) ageEl.textContent = relTime(entry.ts);
-      entry._el.querySelector('.ntoast-msg').innerHTML = toastBody(entry);
+      updateToastText(entry);
       armToast(entry._el, entry, rule, override);
       return;
     }
@@ -194,31 +337,51 @@
     el.className = 'ntoast n-' + entry.level + (entry.pinned ? ' pinned' : '');
     el.innerHTML =
       '<div class="ntoast-head">'
-      + '<span class="ntoast-icon" aria-hidden="true">' + levelIcon(entry.level) + '</span>'
+      + '<span class="ntoast-icon" aria-label="' + typeForLevel(entry.level) + '" role="img">' + levelIcon(entry.level) + '</span>'
       + '<span class="ntoast-src">' + _esc(notifTitle(entry)) + '</span>'
-      + '<span class="ntoast-age">' + relTime(entry.ts) + '</span>'
-      + '<button class="ntoast-pin" title="pin permanently">' + (entry.pinned ? '\u25C9' : '\u25CB') + '</button>'
-      + '<button class="ntoast-x" aria-label="dismiss">\u2715</button>'
+      + noticeTime(entry, 'ntoast-age')
+      + '<button class="ntoast-pin">' + notificationIcon('M15 2l7 7m-2-2-5 6v4l-1 1-8-8 1-1h4l6-5M10 14l-8 8') + '</button>'
+      + '<button class="ntoast-x" title="Close popup and keep in inbox" aria-label="Close popup">' + notificationIcon('M6 6l12 12M6 18L18 6') + '</button>'
       + '</div>'
-      + '<div class="ntoast-msg" role="button" tabindex="0" aria-expanded="false" title="click to expand / collapse">' + toastBody(entry) + '</div>';
+      + '<div class="ntoast-msg" role="button" tabindex="0" aria-expanded="false" title="Expand or collapse">' + toastBody(entry) + '</div>';
     entry._el = el;
     el._entryArm = function () { armToast(el, entry, rule, override); };
-    wrap.insertBefore(el, wrap.firstChild); // newest nearest the bell
+    var slot = document.createElement('div');
+    slot.className = 'n-slot';
+    slot.appendChild(el);
+    // Keep a held or keyboard-focused popup steady when the next notification arrives.
+    function held(card) { return (activeSwipe && activeSwipe.el === card) || card.contains(document.activeElement); }
+    var occupied = Array.prototype.filter.call(wrap.querySelectorAll('.ntoast'), held);
+    var last = occupied[occupied.length - 1];
+    wrap.insertBefore(slot, last ? last.parentNode.nextSibling : wrap.firstChild);
+    syncPinButton(entry);
+    var cards = Array.prototype.slice.call(wrap.querySelectorAll('.ntoast'));
+    var space = Math.max(0, 3 - cards.filter(held).length);
+    cards.filter(function (card) { return !held(card); }).slice(space).forEach(function (old) {
+      var notice = NOTIF.log.find(function (n) { return n._el === old; });
+      if (notice) dismissToast(notice);
+    });
+    function pause(event) {
+      if (event.type === 'focusin') el._focused = true;
+      else if (event.type === 'focusout') el._focused = el.contains(event.relatedTarget);
+      else if (event.pointerType === 'mouse') el._hovering = event.type === 'pointerenter';
+      el._entryArm();
+    }
+    ['focusin', 'focusout', 'pointerenter', 'pointerleave'].forEach(function (name) { el.addEventListener(name, pause); });
     el.querySelector('.ntoast-x').addEventListener('click', function (e) { e.stopPropagation(); dismissToast(entry); });
     el.querySelector('.ntoast-pin').addEventListener('click', function (e) {
-      e.stopPropagation();
-      entry.pinned = !entry.pinned; notifSave();
-      this.textContent = entry.pinned ? '\u25C9' : '\u25CB';
-      el.classList.toggle('pinned', entry.pinned);
-      armToast(el, entry, rule, override); notifRender();
+      e.stopPropagation(); notifTogglePin(entry.id);
     });
     var body = el.querySelector('.ntoast-msg');
-    var toggle = function () { toastSetExpanded(el, entry, rule, override, !el.classList.contains('expanded')); };
+    var toggle = function () {
+      var expand = !el.classList.contains('expanded');
+      toastSetExpanded(el, entry, rule, override, expand);
+      if (expand && !entry.read) { entry.read = true; notifSave(entry); redrawNotices(); }
+    };
     // Click anywhere on the toast (header or body, but not the pin/dismiss
     // buttons) expands it and read-pins it; the body is also keyboard-focusable.
     el.addEventListener('click', function (e) {
       if (e.target.closest('.ntoast-pin, .ntoast-x')) return;
-      if (el._swiped) return;                         // a swipe just fired — don't also expand
       e.stopPropagation(); toggle();
     });
     body.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
@@ -247,12 +410,16 @@
   function notify(spec) {
     if (typeof spec === 'string') spec = { msg: spec };
     spec = spec || {};
-    var level = spec.level || 'info';
+    var level = noticeLevel(spec.level);
     var type = spec.type || typeForLevel(level);
     if (TYPES.indexOf(type) < 0) type = 'info';
-    var source = spec.source || '';
+    var source = String(spec.source || '');
+    var repo = noticeRepo(spec, source);
     var rule = PREFS.types[type] || DEFAULT_PREFS.types[type] || DEFAULT_PREFS.types.info;
-    var msg = String(spec.msg == null ? '' : spec.msg);
+    var msg = String(spec.msg == null ? '' : spec.msg)
+      .replace(/(https?:\/\/)[^/@\s]+@/g, '$1[redacted]@')
+      .replace(/\b(?:gh[pousr]_|github_pat_|sk-or-v1-)[A-Za-z0-9_-]+/g, '[redacted]')
+      .slice(0, 8000);
 
     var channel = spec.channel || rule.channel;            // per-type base…
     if (source && PREFS.mutedSources[source]) channel = chDemote(channel, 'silent'); // …minus muted source…
@@ -265,11 +432,11 @@
       var now = Date.now();
       for (var i = NOTIF.log.length - 1; i >= 0 && i > NOTIF.log.length - 40; i--) {
         var e = NOTIF.log[i];
-        if (e.msg === msg && e.type === type && e.source === source && (now - e.ts) < PREFS.coalesceWindow) {
+        if (!e.archived && !e.dismissed && e.msg === msg && e.type === type && e.source === source && (e.repo || '') === repo && (now - e.ts) < PREFS.coalesceWindow) {
           e.count = (e.count || 1) + 1; e.ts = now; e.read = false; e.long = isLong; e.channel = channel;
-          notifTrim(); notifSave();
+          notifSave(e);
           if (channel === 'toast' && (e._el || throttleOk())) showToast(e, rule, spec.ttl);
-          notifBadge(); if (panelOpen()) notifRender();
+          redrawNotices();
           return e.id;
         }
       }
@@ -278,89 +445,223 @@
     if (channel === 'toast' && !throttleOk()) channel = 'badge'; // throttle overflow → bell count
 
     var entry = {
-      id: NOTIF.seq++, ts: Date.now(), level: level, type: type, source: source,
+      id: (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2)), ts: Date.now(), level: level, type: type, source: source, repo: repo,
       msg: msg, count: 1, read: false, pinned: !!spec.pinned, channel: channel, long: isLong
     };
     NOTIF.log.push(entry);
-    notifTrim(); notifSave();
+    notifTrim(); notifSave(entry);
     if (channel === 'toast') showToast(entry, rule, spec.ttl);
-    notifBadge();
-    if (panelOpen()) notifRender();
+    redrawNotices();
     return entry.id;
   }
 
-  // ---- notification centre (the visible list) -------------------------------
-  // Which centre-panel rows the user has expanded (by id), so the open/closed
-  // state survives a re-render (e.g. a new notification arriving).
+  // The overview shows the three most recent inbox items. The centre independently
+  // supports filters, pinning and older items; both use the same keyboard and gesture path.
   var _expanded = {};
   function panelOpen() { var p = document.getElementById('notifPanel'); return !!p && p.hidden === false; }
   function inList(n) { return n.channel === 'toast' || n.channel === 'badge' || n.channel === 'silent'; }
-  function notifRender() {
-    var list = document.getElementById('notifPanelList');
-    if (!list) return;
-    var filter = list.getAttribute('data-filter') || 'all';
-    if (!notifLogEnabled() && (filter === 'history' || filter === 'archived')) filter = 'all';
-    var items = NOTIF.log.filter(function (n) {
-      if (filter === 'history') return true;              // full log incl. silent/log-only + dismissed/archived
-      if (filter === 'archived') return !!n.archived;     // archived-only view
-      if (n.archived || n.dismissed) return false;        // hidden from active + type views
-      if (!inList(n)) return false;                       // active view excludes log-only
-      if (filter === 'unread') return !n.read;
-      if (filter !== 'all') return n.type === filter;     // a type filter
-      return true;
-    });
-    items.sort(function (a, b) { if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1; return b.ts - a.ts; });
-    if (!items.length) { list.innerHTML = '<div class="notif-empty">No notifications.</div>'; return; }
-    list.innerHTML = items.map(function (n) {
-      var cnt = n.count > 1 ? ' <span class="notif-cnt">\u00d7' + n.count + '</span>' : '';
-      var silent = n.channel === 'silent' || n.channel === 'log' ? ' <span class="notif-ch">' + _esc(n.channel) + '</span>' : '';
-      var open = !!_expanded[n.id];
-      // Header (icon + title + age) then a clamped body that trails off; clicking
-      // the row expands the body in place (and shows the absolute, seconds-level time).
-      return '<div class="notif-item n-' + n.level + (n.read ? '' : ' unread') + (n.pinned ? ' pinned' : '') + (open ? ' expanded' : '') + '" data-nid="' + n.id + '" role="button" tabindex="0" aria-expanded="' + (open ? 'true' : 'false') + '">'
-        + '<span class="notif-dot"></span>'
-        + '<div class="notif-main">'
-        + '<div class="notif-head"><span class="notif-icon" aria-hidden="true">' + levelIcon(n.level) + '</span>'
-        + '<span class="notif-src">' + _esc(notifTitle(n)) + '</span>' + cnt
-        + '<span class="notif-age" title="' + _attr(absTime(n.ts)) + '">' + relTime(n.ts) + '</span></div>'
-        + '<div class="notif-msg">' + _esc(n.msg) + '</div>'
-        + '<div class="notif-meta">' + _esc(n.type) + (n.source ? ' \u00b7 ' + _esc(n.source) : '') + ' \u00b7 ' + relTime(n.ts) + ' \u00b7 ' + _esc(absTime(n.ts)) + silent + '</div></div>'
-        + '<button class="notif-pin" data-npin="' + n.id + '" title="pin">' + (n.pinned ? '\u25C9' : '\u25CB') + '</button>'
-        + '<button class="notif-del" data-ndel="' + n.id + '" title="delete permanently">\u2715</button>'
-        + '</div>';
-    }).join('');
-    list.querySelectorAll('[data-ndel]').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); notifDelete(+b.getAttribute('data-ndel')); }); });
-    list.querySelectorAll('[data-npin]').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); notifTogglePin(+b.getAttribute('data-npin')); }); });
+  function inInbox(n) { return inList(n) && !n.archived && !n.dismissed; }
+  function noticeRow(n) {
+    var cnt = n.count > 1 ? '<span class="notif-cnt">×' + Number(n.count) + '</span>' : '';
+    var open = !!_expanded[n.id];
+    var action = n.archived || n.dismissed ? 'restore' : 'archive';
+    var status = [n.archived ? 'Archived' : n.dismissed ? 'Cleared' : '', n.pinned ? 'Pinned' : '', n.read ? 'Read' : 'Unread',
+      n.channel === 'silent' || n.channel === 'log' ? n.channel : ''].filter(Boolean).join(' · ');
+    var title = notifTitle(n);
+    return '<div class="n-slot"><article class="notif-item n-' + noticeLevel(n.level) +
+      (n.read ? '' : ' unread') + (n.pinned ? ' pinned' : '') + (open ? ' expanded' : '') + '" data-nid="' + _attr(n.id) + '">'
+      + '<span class="notif-icon" aria-hidden="true">' + levelIcon(n.level) + '</span>'
+      + '<button type="button" class="notif-main" data-note-action="toggle" aria-expanded="' + open + '">'
+      + '<span class="notif-head"><span class="n-sr">' + typeForLevel(n.level) + ' · ' + _esc(status) + ' · </span>'
+      + '<span class="notif-src">' + _esc(title) + '</span>' + cnt + noticeTime(n, 'notif-age') + '</span>'
+      + '<span class="notif-msg">' + _esc(n.msg) + '</span>'
+      + (open ? '<span class="notif-meta">' + _esc([title, n.type, status, new Date(n.ts).toLocaleString()].join(' · ')) + '</span>' : '')
+      + '</button>'
+      + '<button type="button" class="n-primary" data-note-action="' + action + '">' + (action === 'archive' ? 'Archive' : 'Restore') + '</button>'
+      + (open ? '<div class="notif-row-controls">'
+        + '<button type="button" class="notif-pin" data-note-action="pin">' + (n.pinned ? 'Unpin' : 'Pin') + '</button>'
+        + '<button type="button" data-note-action="copy">Copy</button>'
+        + '<button type="button" class="notif-del" data-note-action="delete">Delete</button></div>' : '')
+      + '</article></div>';
+  }
+  function renderNoticeRows(list, items, emptyMessage) {
+    var focused = document.activeElement;
+    var focusedRow = list.contains(focused) && focused.closest('[data-nid]');
+    var focusedId = focusedRow && focusedRow.dataset.nid;
+    var focusAction = focusedRow && focused.dataset.noteAction;
+    var nextFocus;
+    list.innerHTML = items.length ? items.map(noticeRow).join('') : '<div class="notif-empty">' + emptyMessage + '</div>';
     list.querySelectorAll('.notif-item').forEach(function (it) {
-      var id = +it.getAttribute('data-nid');
-      var toggle = function () {
-        if (it._swiped) return;                       // a swipe just fired — don't also toggle
-        var open = !it.classList.contains('expanded');
-        if (open) _expanded[id] = true; else delete _expanded[id];
-        it.classList.toggle('expanded', open);
-        it.setAttribute('aria-expanded', open ? 'true' : 'false');
-        notifMarkRead(id);
-      };
-      it.addEventListener('click', toggle);
-      it.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+      var id = it.dataset.nid;
+      it.addEventListener('click', function (e) {
+        var button = e.target.closest('button');
+        var action = button && button.dataset.noteAction;
+        var notice = findN(id);
+        if (!notice) return;
+        if (action === 'delete') confirmNoticeDelete(id);
+        else if (action === 'pin') notifTogglePin(id);
+        else if (action === 'archive') notifArchive(id);
+        else if (action === 'restore') notifRestore(id);
+        else if (action === 'copy') {
+          if (navigator.clipboard) navigator.clipboard.writeText(notice.msg).then(function () {
+            button.textContent = 'Copied';
+          }).catch(function () { copyFallback(notice); });
+          else copyFallback(notice);
+        } else {
+          if (_expanded[id]) delete _expanded[id]; else _expanded[id] = true;
+          if (!notice.read) notifMarkRead(id); else notifRender();
+        }
+      });
+      if (id === focusedId) nextFocus = it.querySelector('[data-note-action="' + focusAction + '"]') || it.querySelector('.notif-main');
       wireNotifSwipe(it, id);
     });
+    if (focusedId) {
+      nextFocus = nextFocus || list.querySelector('.notif-main') ||
+        document.getElementById(panelOpen() ? 'notifClose' : 'homeNoticeAll');
+      if (nextFocus) nextFocus.focus({preventScroll: true});
+    }
   }
-  function findN(id) { return NOTIF.log.filter(function (x) { return x.id === id; })[0]; }
-  function notifMarkRead(id) { var n = findN(id); if (n && !n.read) { n.read = true; notifSave(); notifBadge(); notifRender(); } }
-  function notifMarkAllRead() { NOTIF.log.forEach(function (n) { n.read = true; }); notifSave(); notifBadge(); notifRender(); }
-  function notifTogglePin(id) { var n = findN(id); if (n) { n.pinned = !n.pinned; notifSave(); notifRender(); } }
-  function notifDelete(id) { var n = findN(id); if (n) dismissToast(n); NOTIF.log = NOTIF.log.filter(function (x) { return x.id !== id; }); notifSave(); notifBadge(); notifRender(); }
-  function notifClearRead() { NOTIF.log = NOTIF.log.filter(function (n) { if (n.pinned || !n.read) return true; dismissToast(n); return false; }); notifSave(); notifBadge(); notifRender(); }
-  // Swipe "clear": hide from the active list WITHOUT touching read/pinned; the entry
-  // stays in the log (history view). Archive: move to the archived view, also non-destructive.
-  function notifDismiss(id) { var n = findN(id); if (n && !n.dismissed) { n.dismissed = true; dismissToast(n); notifSave(); notifBadge(); notifRender(); } }
-  function notifArchive(id) { var n = findN(id); if (n && !n.archived) { n.archived = true; n.dismissed = false; dismissToast(n); notifSave(); notifBadge(); notifRender(); } }
+  function notifRender() {
+    // Replacing a row mid-gesture would disconnect the pointer's capture target.
+    if (activeSwipe && activeSwipe.el.classList.contains('notif-item')) {
+      pendingNoticeRender = true;
+      return;
+    }
+    pendingNoticeRender = false;
+    var home = document.getElementById('homeNoticeList');
+    // Reverse first so consecutive events within the same millisecond show newest first.
+    var inbox = NOTIF.log.filter(inInbox).reverse().sort(function (a,b) { return b.ts - a.ts; });
+    if (home) {
+      renderNoticeRows(home, inbox.slice(0, 3), levelIcon('ok') + '<strong>All caught up</strong><span>Try a test notification to check your controls.</span>');
+      var hint = document.getElementById('homeNoticeHint');
+      if (hint) {
+        var left = PREFS.swipeLeft, right = PREFS.swipeRight;
+        var labels = {clear:'clear', read:'mark read', archive:'archive', delete:'confirm delete'};
+        hint.textContent = !inbox.length ? '' : !PREFS.swipeEnabled ? 'Swipes off' :
+          left === right ? 'Swipe to ' + labels[left] : 'Left to ' + labels[left] + ' · Right to ' + labels[right];
+        if (PREFS.dnd) hint.textContent = 'Do Not Disturb is on';
+      }
+    }
+    var list = document.getElementById('notifPanelList');
+    if (!list || !panelOpen()) return;
+    var filter = list.dataset.filter || 'all';
+    if (!notifLogEnabled() && (filter === 'history' || filter === 'archived')) filter = 'all';
+    var items = NOTIF.log.filter(function (n) {
+      if (sourceFilter && n.source !== sourceFilter) return false;
+      if (searchText && (n.msg + ' ' + n.source + ' ' + n.type + ' ' + (n.repo || '')).toLowerCase().indexOf(searchText) < 0) return false;
+      if (filter === 'history') return true;
+      if (filter === 'archived') return !!n.archived;
+      if (!inInbox(n)) return false;
+      if (filter === 'unread') return !n.read || !!_expanded[n.id];
+      return filter === 'all' || n.type === filter;
+    });
+    items.reverse().sort(function (a, b) { if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1; return b.ts - a.ts; });
+    renderNoticeRows(list, items, searchText || sourceFilter ? 'No matching notifications.' : filter === 'archived' ? 'Nothing archived yet.' : 'No notifications here.');
+    var mark = document.getElementById('notifMarkRead'), clear = document.getElementById('notifClearRead');
+    if (mark) mark.disabled = !inbox.some(function (n) { return !n.read; });
+    if (clear) clear.disabled = !inbox.some(function (n) { return n.read && !n.pinned; });
+  }
+  function copyFallback(notice) { window.prompt('Copy notification details', notice.msg); }
+  function findN(id) { return NOTIF.log.find(function (x) { return x.id === id; }); }
+  function redrawNotices() { notifBadge(); updateUndo(); notifRender(); }
+  function notifMarkRead(id) {
+    var n = findN(id);
+    if (n && !n.read) { n.read = true; dismissToast(n); notifSave(n); redrawNotices(); }
+  }
+  function notifMarkAllRead() {
+    NOTIF.log.filter(function (n) { return inInbox(n) && !n.read; })
+      .forEach(function (n) { n.read = true; dismissToast(n); notifSave(n); });
+    _expanded = {};
+    redrawNotices();
+    noticeFeedback('All notifications marked read');
+  }
+  function notifTogglePin(id) {
+    var n = findN(id);
+    if (n) { n.pinned = !n.pinned; syncPinButton(n); notifSave(n); notifRender(); }
+  }
+  function confirmNoticeDelete(id) {
+    if (!findN(id)) return;
+    lkConfirm({heading: 'Delete notification?', confirmLabel: 'Delete', danger: true,
+      detail: 'This permanently removes the notification from this browser, including its history.',
+      onConfirm: function () { notifDelete(id); }});
+  }
+  function notifDelete(id) {
+    var n = findN(id);
+    if (n) { dismissToast(n); NOTIF.log.splice(NOTIF.log.indexOf(n), 1); deleteStored(id); delete _expanded[id]; forgetUndo(id); }
+    redrawNotices();
+  }
+  function updateUndo() {
+    ['notifUndo', 'homeNoticeUndo', 'nSnackUndo'].forEach(function (id) {
+      var button = document.getElementById(id);
+      if (!button) return;
+      button.hidden = !undoStack.length;
+      button.textContent = undoStack.length > 1 ? 'Undo (' + undoStack.length + ')' : 'Undo';
+    });
+    var hint = document.getElementById('homeNoticeHint');
+    if (hint) hint.hidden = !!undoStack.length;
+  }
+  function closeSnack() {
+    clearTimeout(snackTimer);
+    var snack = document.getElementById('nSnack');
+    if (snack) snack.hidden = true;
+  }
+  function noticeFeedback(message) {
+    var snack = document.getElementById('nSnack');
+    if (!snack) return;
+    if (panelOpen()) {
+      var live = document.getElementById('nPanelStatus');
+      if (live) live.textContent = message;
+      return;
+    }
+    closeSnack();
+    snack.querySelector('span').textContent = message;
+    snack.hidden = false;
+    snackTimer = setTimeout(function () { if (!snack.contains(document.activeElement)) closeSnack(); }, 6500);
+  }
+  function forgetUndo(id) {
+    undoStack = undoStack.map(function (group) {
+      return group.filter(function (old) { return old.id !== id; });
+    }).filter(function (group) { return group.length > 0; });
+  }
+  function changeNotices(entries, changes) {
+    if (!entries.length) return;
+    undoStack.push(entries.map(function (n) { return {id: n.id, archived: !!n.archived, dismissed: !!n.dismissed}; }));
+    if (undoStack.length > 25) undoStack.shift();
+    entries.forEach(function (n) { Object.assign(n, changes); delete _expanded[n.id]; dismissToast(n); notifSave(n); });
+    redrawNotices();
+    var subject = entries.length === 1 ? 'Notification' : entries.length + ' notifications';
+    noticeFeedback(subject + (changes.archived ? ' archived' : changes.dismissed ? ' cleared' : ' restored'));
+  }
+  function undoNoticeChange() {
+    var group = undoStack.pop();
+    if (!group) return;
+    group.forEach(function (old) {
+      var n = findN(old.id);
+      if (n) { n.archived = old.archived; n.dismissed = old.dismissed; notifSave(n); }
+    });
+    redrawNotices();
+    noticeFeedback('Change undone');
+  }
+  function notifClearRead() {
+    changeNotices(NOTIF.log.filter(function (n) {
+      return inInbox(n) && n.read && !n.pinned;
+    }), {dismissed: true});
+  }
+  function notifDismiss(id) {
+    var n = findN(id); if (n && !n.dismissed) changeNotices([n], {dismissed: true});
+  }
+  function notifArchive(id) {
+    var n = findN(id); if (n && !n.archived) changeNotices([n], {archived: true, dismissed: false});
+  }
+  function notifRestore(id) {
+    var n = findN(id); if (n && (n.dismissed || n.archived)) changeNotices([n], {archived: false, dismissed: false});
+  }
   function notifSwipeAction(id, act) {
     if (act === 'read') notifMarkRead(id);
     else if (act === 'archive') notifArchive(id);
-    else if (act === 'delete') notifDelete(id);
-    else notifDismiss(id);            // 'clear' (default)
+    else if (act === 'restore') notifRestore(id);
+    else if (act === 'delete') confirmNoticeDelete(id);
+    else notifDismiss(id);
   }
   // Log/history + archived views are gated by a Settings toggle (window.SETTINGS.showNotifLog).
   function notifLogEnabled() { return !(window.SETTINGS && window.SETTINGS.showNotifLog === false); }
@@ -375,83 +676,145 @@
     if (panelOpen()) notifRender();
   }
 
-  // Generic horizontal-swipe gesture for a notification row OR a popup toast. Vertical
-  // motion is handed back to the scroller (touch-action:pan-y on the element); a horizontal
-  // drag past ACT px animates the element off and calls onFire('left'|'right'). Sets
-  // el._swiped so the element's own tap handler (expand) can ignore the trailing click.
-  function wireSwipeGesture(el, onFire) {
-    var x0 = 0, y0 = 0, dx = 0, dragging = false, decided = false, horiz = false;
-    var ACT = 64;
+  // Popup and list use the same gesture. Capture the card immediately so touching
+  // a child label cannot transfer implicit touch capture halfway through a drag.
+  function wireSwipeGesture(el, actionFor, onFire) {
+    var suppressClick = false;
+    // Prevent a recognised horizontal flick from consuming the next tap as a
+    // scroll stop (e.g. tapping Undo immediately). Leave vertical gestures alone.
+    el.addEventListener('touchmove', function (e) {
+      if (e.cancelable && e.touches.length === 1 && el.classList.contains('swiping')) e.preventDefault();
+    }, {passive: false});
+    el.addEventListener('click', function (e) {
+      if (!suppressClick || e.detail === 0) return; // keyboard activation is independent
+      suppressClick = false;
+      e.preventDefault(); e.stopImmediatePropagation();
+    }, true);
     el.addEventListener('pointerdown', function (e) {
-      if (e.target.closest('button')) return;          // leave pin/delete/dismiss alone
-      x0 = e.clientX; y0 = e.clientY; dx = 0; dragging = true; decided = false; horiz = false;
-      el.style.transition = '';
-    });
-    el.addEventListener('pointermove', function (e) {
-      if (!dragging) return;
-      var ddx = e.clientX - x0, ddy = e.clientY - y0;
-      if (!decided) {
-        if (Math.abs(ddx) < 6 && Math.abs(ddy) < 6) return;
-        decided = true; horiz = Math.abs(ddx) > Math.abs(ddy);
-        if (horiz) { el.classList.add('swiping'); try { el.setPointerCapture(e.pointerId); } catch (_) {} }
+      if (activeSwipe || e.isPrimary === false || e.button !== 0) return;
+      suppressClick = false;
+      var main = e.target.closest('.notif-main');
+      var control = !main && e.target.closest('button');
+      var capture = main || el;
+      var slot = el.parentNode;
+      var threshold = Math.max(56, Math.min(82, Math.round(el.offsetWidth * 0.20)));
+      var id = e.pointerId, x0 = e.clientX, y0 = e.clientY, axis = '';
+      activeSwipe = {el: el, cancel: cancel};
+      if (el._entryArm) { el._holding = true; el._entryArm(); }
+      // Keep native button clicks, and let touch-action:pan-y handle scrolling.
+      if (!control) {
+        try { capture.setPointerCapture(id); } catch (_) {}
       }
-      if (!horiz) { dragging = false; return; }        // vertical → let the list scroll
-      dx = ddx; if (Math.abs(dx) > 8) el._swiped = true;
-      e.preventDefault();
-      el.style.transform = 'translateX(' + dx + 'px)';
-      el.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / 260));
-      el.classList.toggle('swipe-left', dx < 0);
-      el.classList.toggle('swipe-right', dx > 0);
-    });
-    function end() {
-      if (!decided && !dragging) return;
-      var fire = horiz && Math.abs(dx) >= ACT, dir = dx < 0 ? 'left' : 'right';
-      dragging = false; decided = false; horiz = false;
-      el.classList.remove('swiping', 'swipe-left', 'swipe-right');
-      if (fire) {
-        el.style.transition = 'transform .18s ease, opacity .18s ease';
-        el.style.transform = 'translateX(' + (dx < 0 ? -1 : 1) * (el.offsetWidth || 400) + 'px)';
-        el.style.opacity = '0';
-        setTimeout(function () { onFire(dir); }, 160);
-      } else {
+      // Also handle a mouse released outside the card if capture is unavailable.
+      window.addEventListener('pointermove', move, true);
+      window.addEventListener('pointerup', release, true);
+      window.addEventListener('pointercancel', release, true);
+      window.addEventListener('pointerdown', cancel, true);
+      window.addEventListener('blur', cancel);
+      document.addEventListener('visibilitychange', cancel);
+      el.addEventListener('lostpointercapture', lost);
+
+      function decide(dx, dy) {
+        if (axis || Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+        axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+        suppressClick = true;
+      }
+      function move(ev) {
+        if (ev.pointerId !== id) return;
+        var dx = ev.clientX - x0;
+        decide(dx, ev.clientY - y0);
+        if (control || !PREFS.swipeEnabled || axis !== 'x') return;
+        if (ev.cancelable) ev.preventDefault();
+        el.style.transition = 'none';
+        el.classList.add('swiping');
+        var dist = Math.min(Math.abs(dx), el.offsetWidth * 0.8);
+        el.style.transform = 'translateX(' + (dx < 0 ? -dist : dist) + 'px)';
+        var action = actionFor(dx < 0 ? 'left' : 'right');
+        slot.dataset.outcome = {clear:'Clear', archive:'Archive', read:'Read', delete:'Delete?', dismiss:'Close', restore:'Restore'}[action];
+        slot.classList.toggle('n-left', dx < 0);
+        slot.classList.toggle('n-ready', dist >= threshold);
+        slot.classList.toggle('n-delete', action === 'delete');
+      }
+      function lost(ev) {
+        // lostpointercapture bubbles from descendants, even during a valid transfer.
+        if (ev.target === capture && ev.pointerId === id) cancel();
+      }
+      function cancel() { suppressClick = true; finish(null); }
+      function release(ev) {
+        if (ev.pointerId !== id) return;
+        if (ev.type !== 'pointerup') { cancel(); return; }
+        // Use the release coordinate even if a fast flick skipped pointermove.
+        var dx = ev.clientX - x0, dy = ev.clientY - y0;
+        decide(dx, dy);
+        var fire = PREFS.swipeEnabled && !control && axis === 'x' && Math.abs(dx) >= threshold && Math.abs(dx) > Math.abs(dy) * 1.2;
+        finish(fire ? (dx < 0 ? 'left' : 'right') : null);
+      }
+      function finish(dir) {
+        window.removeEventListener('pointermove', move, true);
+        window.removeEventListener('pointerup', release, true);
+        window.removeEventListener('pointercancel', release, true);
+        window.removeEventListener('pointerdown', cancel, true);
+        window.removeEventListener('blur', cancel);
+        document.removeEventListener('visibilitychange', cancel);
+        el.removeEventListener('lostpointercapture', lost);
+        activeSwipe = null;
+        try { if (capture.hasPointerCapture(id)) capture.releasePointerCapture(id); } catch (_) {}
+        if (el._entryArm) { el._holding = false; el._entryArm(); }
+        el.classList.remove('swiping');
+        delete slot.dataset.outcome;
+        slot.classList.remove('n-ready', 'n-left', 'n-delete');
         el.style.transition = 'transform .15s ease, opacity .15s ease';
         el.style.transform = ''; el.style.opacity = '';
+        // Commit on release. Only the chosen action can remove a card. For
+        // example, marking an already-read row must leave it fully visible.
+        if (dir && el.isConnected) onFire(actionFor(dir));
+        if (pendingNoticeRender) setTimeout(function () {
+          if (pendingNoticeRender) notifRender();
+        }, 0);
       }
-      setTimeout(function () { el._swiped = false; }, 260);
-    }
-    el.addEventListener('pointerup', end);
-    el.addEventListener('pointercancel', end);
+    });
   }
   function wireNotifSwipe(item, id) {
     wireSwipeGesture(item, function (dir) {
-      notifSwipeAction(id, (dir === 'left' ? PREFS.swipeLeft : PREFS.swipeRight) || 'clear');
-    });
+      var n = findN(id);
+      if (n && (n.archived || n.dismissed)) return 'restore';
+      return (dir === 'left' ? PREFS.swipeLeft : PREFS.swipeRight) || 'archive';
+    }, function (action) { notifSwipeAction(id, action); });
   }
-  // Popup toasts get their OWN swipe config so they can behave differently from the list.
   function wireToastSwipe(el, entry) {
     wireSwipeGesture(el, function (dir) {
-      toastSwipeAction(entry, (dir === 'left' ? PREFS.toastSwipeLeft : PREFS.toastSwipeRight) || 'dismiss');
-    });
+      return (dir === 'left' ? PREFS.toastSwipeLeft : PREFS.toastSwipeRight) || 'dismiss';
+    }, function (action) { toastSwipeAction(entry, action); });
   }
   function toastSwipeAction(entry, act) {
-    dismissToast(entry);                               // always close the popup
+    if (act === 'delete') { confirmNoticeDelete(entry.id); return; }
+    dismissToast(entry);
     if (act === 'read') notifMarkRead(entry.id);
     else if (act === 'archive') notifArchive(entry.id);
-    else if (act === 'delete') notifDelete(entry.id);
     // 'dismiss' = popup closed only; the entry's status is untouched (still in the list/log)
   }
 
   var _notifRelease = null;
   function notifTogglePanel(open) {
+    if (activeSwipe) activeSwipe.cancel();
     var p = document.getElementById('notifPanel'), sc = document.getElementById('notifScrim');
     if (!p) return;
     var show = open === undefined ? p.hidden : open;
     p.hidden = !show; if (sc) sc.hidden = !show;
+    var bell = document.getElementById('notifBtn');
+    if (bell) bell.setAttribute('aria-expanded', String(show));
+    var dock = document.getElementById('dockInbox');
+    if (dock) dock.setAttribute('aria-expanded', String(show));
     if (show) {
+      closeSnack();
+      NOTIF.log.forEach(dismissToast);
+      storageWarning();
       notifRender();
       if (!_notifRelease) _notifRelease = trapFocus(p);
     } else {
+      _expanded = {};
       notifPrefsToggle(false);
+      notifRender();
       if (_notifRelease) { _notifRelease(); _notifRelease = null; }
     }
   }
@@ -461,44 +824,80 @@
     var pp = document.getElementById('notifPrefs'); if (!pp) return;
     var show = open === undefined ? pp.hidden : open;
     pp.hidden = !show;
-    if (show) renderPrefs();
+    pp.parentElement.classList.toggle('settings-open', show);
+    if (show) {
+      renderPrefs();
+      document.getElementById('notifPrefsClose').focus();
+    } else if (panelOpen()) document.getElementById('notifPrefsBtn').focus();
+  }
+  function applyNoticePrefs() {
+    NOTIF.log.forEach(function (n) {
+      if (PREFS.dnd || PREFS.mutedSources[n.source] || (PREFS.types[n.type] || PREFS.types.info).channel !== 'toast') dismissToast(n);
+    });
+    document.body.classList.toggle('notice-no-swipe', !PREFS.swipeEnabled);
+    redrawNotices();
   }
   function renderPrefs() {
     var el = document.getElementById('notifPrefsBody'); if (!el) return;
-    var chOpts = function (sel) { return CHANNELS.map(function (c) { return '<option value="' + c + '"' + (c === sel ? ' selected' : '') + '>' + c + '</option>'; }).join(''); };
-    var SWIPE_ACTS = [['clear', 'clear (hide)'], ['read', 'mark read'], ['archive', 'archive'], ['delete', 'delete']];
-    var swOpts = function (sel) { return SWIPE_ACTS.map(function (a) { return '<option value="' + a[0] + '"' + (a[0] === sel ? ' selected' : '') + '>' + a[1] + '</option>'; }).join(''); };
-    var TOAST_SWIPE_ACTS = [['dismiss', 'dismiss (close)'], ['read', 'mark read'], ['archive', 'archive'], ['delete', 'delete']];
-    var tswOpts = function (sel) { return TOAST_SWIPE_ACTS.map(function (a) { return '<option value="' + a[0] + '"' + (a[0] === sel ? ' selected' : '') + '>' + a[1] + '</option>'; }).join(''); };
+    function options(values, selected) {
+      return Object.keys(values).map(function (k) {
+        return '<option value="' + k + '"' + (k === selected ? ' selected' : '') + '>' + values[k] + '</option>';
+      }).join('');
+    }
+    function check(id, key, text) {
+      return '<label class="np-row"><input type="checkbox" id="' + id + '"' + (PREFS[key] ? ' checked' : '') + '>' + text + '</label>';
+    }
+    function number(id, title, min, step, value) {
+      return '<label class="np-row">' + title + '<input type="number" id="' + id + '" min="' + min + '" step="' + step + '" value="' + Number(value) + '"></label>';
+    }
+    function direction(label, id, key, popup) {
+      var actions = popup ? {dismiss: 'Close popup'} : {clear: 'Clear'};
+      return '<label>' + label + '<select id="' + id + '">' + options(Object.assign(actions,
+        {read: 'Mark read', archive: 'Archive', delete: 'Ask to delete'}), PREFS[key]) + '</select></label>';
+    }
     var typeRows = TYPES.map(function (t) {
       var r = PREFS.types[t];
-      return '<tr data-type="' + t + '"><td class="np-t n-' + levelForType(t) + '">' + t + '</td>'
-        + '<td><select class="np-ch">' + chOpts(r.channel) + '</select></td>'
-        + '<td class="np-c"><input type="checkbox" class="np-persist"' + (r.persist ? ' checked' : '') + '></td>'
-        + '<td><input type="number" class="np-ttl" min="0.5" step="0.1" value="' + ((r.ttl || 4800) / 1000) + '"></td></tr>';
+      return '<div class="np-type" data-type="' + t + '"><strong>' + t + '</strong>'
+        + '<select class="np-ch" aria-label="' + t + ' channel">' + options({off: 'Off', log: 'Log', silent: 'Silent', badge: 'Badge', toast: 'Popup'}, r.channel) + '</select>'
+        + '<label><input type="checkbox" class="np-persist" aria-label="Keep ' + t + ' popup"' + (r.persist ? ' checked' : '') + '></label>'
+        + '<input type="number" class="np-ttl" aria-label="' + t + ' duration in seconds" min="0.5" step="0.1" value="' + ((r.ttl || 4800) / 1000) + '"></div>';
     }).join('');
     var srcRows = SOURCES.map(function (s) {
-      return '<label class="np-src"><input type="checkbox" class="np-mute" data-src="' + s + '"' + (PREFS.mutedSources[s] ? ' checked' : '') + '> <span class="mono">' + s + '</span></label>';
+      return '<label class="np-src"><input type="checkbox" class="np-mute" data-src="' + s + '"' + (PREFS.mutedSources[s] ? ' checked' : '') + '> ' + s + '</label>';
     }).join('');
-    el.innerHTML =
-      '<div class="np-global">'
-      + '<label class="np-row"><input type="checkbox" id="np-dnd"' + (PREFS.dnd ? ' checked' : '') + '> <b>Do Not Disturb</b> — suppress all popups (bell still counts, everything still logged)</label>'
-      + '<label class="np-row"><input type="checkbox" id="np-coalesce"' + (PREFS.coalesce ? ' checked' : '') + '> Coalesce repeats within <input type="number" id="np-cw" min="0" step="0.5" value="' + (PREFS.coalesceWindow / 1000) + '"> s into one with a count</label>'
-      + '<label class="np-row"><input type="checkbox" id="np-longp"' + (PREFS.longPersist ? ' checked' : '') + '> Long messages (over <input type="number" id="np-lc" min="20" step="10" value="' + PREFS.longChars + '"> chars) persist until dismissed</label>'
-      + '<label class="np-row">Throttle: at most <input type="number" id="np-tmax" min="1" step="1" value="' + PREFS.throttleMax + '"> popups per <input type="number" id="np-tw" min="1" step="0.5" value="' + (PREFS.throttleWindow / 1000) + '"> s</label>'
-      + '<label class="np-row">Swipe in the list: left <select id="np-swl">' + swOpts(PREFS.swipeLeft) + '</select> · right <select id="np-swr">' + swOpts(PREFS.swipeRight) + '</select> <i class="opt">clear = hide, keeps read/pin status</i></label>'
-      + '<label class="np-row">Swipe a popup: left <select id="np-tswl">' + tswOpts(PREFS.toastSwipeLeft) + '</select> · right <select id="np-tswr">' + tswOpts(PREFS.toastSwipeRight) + '</select> <i class="opt">dismiss = close the popup only</i></label>'
-      + '</div>'
-      + '<table class="np-table"><thead><tr><th>type</th><th>channel</th><th>persist</th><th>sec</th></tr></thead><tbody>' + typeRows + '</tbody></table>'
-      + '<div class="np-srch">Mute by source</div><div class="np-srcs">' + srcRows + '</div>'
-      + '<div class="np-actions"><button class="clink" id="np-reset">reset to defaults</button></div>'
-      + '<div class="np-legend"><b>channels:</b> toast = popup + bell + list + log · badge = bell + list + log · silent = list + log (no notice) · log = history only · off = ignore</div>';
+    el.innerHTML = '<div class="np-global">'
+      + check('np-dnd', 'dnd', 'Do Not Disturb')
+      + '<p>Silence popups while keeping the bell count.</p>'
+      + check('np-enabled', 'swipeEnabled', 'Allow notification swipes')
+      + '<fieldset id="np-directions"' + (!PREFS.swipeEnabled ? ' disabled' : '') + '>'
+      + direction('Inbox · left', 'np-swl', 'swipeLeft') + direction('Inbox · right', 'np-swr', 'swipeRight')
+      + direction('Popup · left', 'np-tswl', 'toastSwipeLeft', true) + direction('Popup · right', 'np-tswr', 'toastSwipeRight', true)
+      + '</fieldset>'
+      + '<p>Close keeps the message in your inbox. Clear hides it in history. Archive moves it to the archive. Swipe a hidden message to restore it.</p>'
+      + '<h3>Delivery</h3>'
+      + '<label class="np-row">Preset <select id="np-preset"><option value="">Custom</option><option value="errors">Errors only</option><option value="balanced">Balanced</option><option value="verbose">Verbose</option></select></label>'
+      + '<div class="np-type"><span>Type</span><span>Channel</span><span>Keep</span><span>Sec</span></div>' + typeRows
+      + '<p>Keep holds a popup until you close it. Badge skips popups. Silent skips the bell count too. Log only saves to history. Off ignores the event.</p>'
+      + '<h3>Timing</h3>'
+      + check('np-coalesce', 'coalesce', 'Group repeated messages') + number('np-cw', 'Group within (seconds)', 0, 0.5, PREFS.coalesceWindow / 1000)
+      + check('np-longp', 'longPersist', 'Keep long messages open') + number('np-lc', 'Longer than (characters)', 20, 10, PREFS.longChars)
+      + number('np-tmax', 'Maximum popups', 1, 1, PREFS.throttleMax) + number('np-tw', 'Per interval (seconds)', 1, 0.5, PREFS.throttleWindow / 1000)
+      + '<h3>Mute by source</h3><div class="np-srcs">' + srcRows + '</div>'
+      + '<div class="np-actions"><button class="clink" id="np-reset">Reset notification settings</button></div></div>';
     wirePrefs();
   }
   function wirePrefs() {
     var body = document.getElementById('notifPrefsBody'); if (!body) return;
-    function save() { prefsSave(); notifBadge(); if (panelOpen()) notifRender(); }
-    body.querySelectorAll('tr[data-type]').forEach(function (tr) {
+    function save() { prefsSave(); applyNoticePrefs(); }
+    body.querySelector('#np-preset').onchange = function () {
+      if (!this.value) return;
+      PREFS.types = clonePrefs(DEFAULT_PREFS.types);
+      if (this.value === 'errors') TYPES.forEach(function (t) { if (t !== 'error') PREFS.types[t].channel = 'log'; });
+      if (this.value === 'verbose') TYPES.forEach(function (t) { PREFS.types[t].channel = 'toast'; });
+      if (this.value === 'balanced') PREFS.types.info.channel = 'silent';
+      save(); renderPrefs();
+    };
+    body.querySelectorAll('[data-type]').forEach(function (tr) {
       var t = tr.getAttribute('data-type'), r = PREFS.types[t];
       tr.querySelector('.np-ch').addEventListener('change', function () { r.channel = this.value; save(); });
       tr.querySelector('.np-persist').addEventListener('change', function () { r.persist = this.checked; save(); });
@@ -507,28 +906,124 @@
     body.querySelectorAll('.np-mute').forEach(function (c) {
       c.addEventListener('change', function () { var s = c.getAttribute('data-src'); if (c.checked) PREFS.mutedSources[s] = true; else delete PREFS.mutedSources[s]; save(); });
     });
-    var bind = function (id, key, num, scale) { var e = document.getElementById(id); if (e) e.addEventListener('change', function () { PREFS[key] = num ? Math.round((+this.value || 0) * (scale || 1)) : this.checked; save(); }); };
+    var bind = function (id, key, num, scale) { var e = document.getElementById(id); if (e) e.addEventListener('change', function () { PREFS[key] = num ? Math.round(Math.max(+this.min || 0, +this.value || 0) * (scale || 1)) : this.checked; save(); }); };
+    bind('np-enabled', 'swipeEnabled');
+    body.querySelector('#np-enabled').addEventListener('change', function () {
+      body.querySelector('#np-directions').disabled = !PREFS.swipeEnabled;
+    });
     bind('np-dnd', 'dnd'); bind('np-coalesce', 'coalesce'); bind('np-cw', 'coalesceWindow', 1, 1000);
     bind('np-longp', 'longPersist'); bind('np-lc', 'longChars', 1); bind('np-tmax', 'throttleMax', 1); bind('np-tw', 'throttleWindow', 1, 1000);
     var swl = document.getElementById('np-swl'); if (swl) swl.addEventListener('change', function () { PREFS.swipeLeft = this.value; save(); });
     var swr = document.getElementById('np-swr'); if (swr) swr.addEventListener('change', function () { PREFS.swipeRight = this.value; save(); });
     var tswl = document.getElementById('np-tswl'); if (tswl) tswl.addEventListener('change', function () { PREFS.toastSwipeLeft = this.value; save(); });
     var tswr = document.getElementById('np-tswr'); if (tswr) tswr.addEventListener('change', function () { PREFS.toastSwipeRight = this.value; save(); });
-    var rb = document.getElementById('np-reset'); if (rb) rb.addEventListener('click', function () { prefsReset(); renderPrefs(); notifBadge(); });
+    var rb = document.getElementById('np-reset'); if (rb) rb.addEventListener('click', function () { prefsReset(); renderPrefs(); applyNoticePrefs(); });
   }
 
+  function notifTest() {
+    notifTogglePanel(false);
+    var spec = {level: 'info', source: 'app', channel: 'toast', ttl: 12000,
+      msg: 'Test notification. Close this popup to keep the message in your inbox.'};
+    if (PREFS.swipeEnabled && PREFS.toastSwipeRight === 'dismiss' && PREFS.toastSwipeLeft === 'dismiss') {
+      spec.msg = 'Test notification. Swipe this popup or tap × to close it.';
+    }
+    var n = findN(notify(spec));
+    if (n && !n._el) noticeFeedback(PREFS.dnd ? 'Test added · Do Not Disturb is on' :
+      PREFS.mutedSources.app ? 'Test added · app alerts muted' : 'Test added · popup limit reached');
+  }
+  function mountNotices() {
+    var home = document.getElementById('homeNotices');
+    if (home) {
+      home.innerHTML = '<div class="n-home-title"><h2>Notifications <span id="homeNoticeCount" hidden></span></h2>'
+        + '<button id="homeNoticeTest" title="Generate a test notification">' + notificationIcon('M5 12h14M12 5v14') + ' Test</button></div>'
+        + '<div id="homeNoticeList"></div><div class="n-home-footer">'
+        + '<button id="homeNoticeAll">View all</button><span id="homeNoticeHint"></span>'
+        + '<button id="homeNoticeUndo" hidden>Undo</button></div>';
+    }
+    var panel = document.getElementById('notifPanel');
+    if (!panel) return;
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    var filter = document.getElementById('notifFilter');
+    var source = document.getElementById('notifSource');
+    var choices = document.createElement('div');
+    choices.className = 'n-filters';
+    choices.appendChild(filter);
+    choices.appendChild(source);
+    panel.querySelector('.notif-search').after(choices);
+    Array.prototype.forEach.call(filter.options, function (o) {
+      o.textContent = o.value === 'all' ? 'Inbox' : o.value === 'archived' ? 'Archive' :
+        o.textContent[0].toUpperCase() + o.textContent.slice(1);
+    });
+    var prefs = document.getElementById('notifPrefsBtn');
+    prefs.innerHTML = notificationIcon('M4 5h11m4 0h1M4 12h1m4 0h11M4 19h9m4 0h3 M15 3h4v4h-4zM5 10h4v4H5zM13 17h4v4h-4z');
+    document.getElementById('notifMarkRead').textContent = 'Mark all read';
+    document.getElementById('notifClearRead').textContent = 'Clear read';
+    panel.insertAdjacentHTML('beforeend', '<div class="n-sr" id="nPanelStatus" role="status"></div>');
+    var snack = document.createElement('div');
+    snack.id = 'nSnack';
+    snack.hidden = true;
+    snack.innerHTML = '<span role="status"></span><button id="nSnackUndo">Undo</button><button id="nSnackClose" aria-label="Close message">' + notificationIcon('M6 6l12 12M6 18L18 6') + '</button>';
+    document.body.appendChild(snack);
+    document.getElementById('nSnackUndo').onclick = undoNoticeChange;
+    document.getElementById('nSnackClose').onclick = closeSnack;
+    panel.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !document.getElementById('notifPrefs').hidden) {
+        e.preventDefault(); e.stopPropagation(); notifPrefsToggle(false);
+      }
+    });
+    setInterval(function () {
+      if (document.hidden) return;
+      document.querySelectorAll('.notif-age[data-ts],.ntoast-age[data-ts]').forEach(function (t) {
+        var next = relTime(Number(t.dataset.ts));
+        if (t.textContent !== next) t.textContent = next;
+      });
+    }, 15000);
+  }
   function notifInit() {
-    prefsLoad(); notifLoad(); notifBadge();
+    mountNotices();
+    // Keep a popup from reappearing between pointerdown on a form button
+    // and the click, when the text field loses focus and the keyboard closes.
+    var editingTimer;
+    var textField = 'textarea,input:not([type=checkbox],[type=radio],[type=button],[type=range])';
+    document.addEventListener('focusin', function (event) {
+      if (!event.target.matches(textField)) return;
+      clearTimeout(editingTimer);
+      document.body.classList.add('notice-editing');
+    });
+    document.addEventListener('focusout', function (event) {
+      if (!event.target.matches(textField)) return;
+      clearTimeout(editingTimer);
+      editingTimer = setTimeout(function () { document.body.classList.remove('notice-editing'); }, 250);
+    });
+    prefsLoad(); notifLoad(); applyNoticePrefs();
+
     var on = function (id, ev, fn) { var e = document.getElementById(id); if (e) e.addEventListener(ev, fn); };
+    on('homeNoticeAll', 'click', function () {
+      searchText = sourceFilter = '';
+      document.getElementById('notifSource').value = document.getElementById('notifSearch').value = '';
+      document.getElementById('notifFilter').value = 'all';
+      document.getElementById('notifPanelList').setAttribute('data-filter', 'all');
+      notifTogglePanel(true);
+    });
+    on('homeNoticeTest', 'click', notifTest);
+    on('homeNoticeUndo', 'click', undoNoticeChange);
     on('notifBtn', 'click', function () { notifTogglePanel(); });
     on('notifScrim', 'click', function () { notifTogglePanel(false); });
     on('notifClose', 'click', function () { notifTogglePanel(false); });
     on('notifMarkRead', 'click', notifMarkAllRead);
     on('notifClearRead', 'click', notifClearRead);
+    on('notifUndo', 'click', undoNoticeChange);
+    on('notifSearch', 'input', function () { searchText = this.value.trim().toLowerCase(); notifRender(); });
+    var sources = document.getElementById('notifSource');
+    if (sources) SOURCES.forEach(function (source) {
+      var option = document.createElement('option'); option.value = option.textContent = source; sources.appendChild(option);
+    });
+    on('notifSource', 'change', function () { sourceFilter = this.value; notifRender(); });
     on('devApiClear', 'click', lkApiLogClear);
     on('notifPrefsBtn', 'click', function () { notifPrefsToggle(); });
     on('notifPrefsClose', 'click', function () { notifPrefsToggle(false); });
-    on('notifFilter', 'change', function () { var l = document.getElementById('notifPanelList'); if (l) { l.setAttribute('data-filter', this.value); notifRender(); } });
+    on('notifFilter', 'change', function () { var l = document.getElementById('notifPanelList'); if (l) { _expanded = {}; l.setAttribute('data-filter', this.value); notifRender(); } });
     window.addEventListener('error', function (e) {
       try { notify({ msg: 'JS error: ' + (e.message || 'unknown'), level: 'error', type: 'system', source: 'app' }); } catch (_) {}
     });
@@ -536,6 +1031,9 @@
       try { notify({ msg: 'Promise rejection: ' + ((e.reason && e.reason.message) || e.reason || 'unknown'), level: 'error', type: 'system', source: 'app' }); } catch (_) {}
     });
   }
+
+  window.notifTest = notifTest;
+  window.notifRender = redrawNotices;
 
   // ---- one fetch wrapper ----------------------------------------------------
   // lkApi('git/commit', { message }, { source:'git', method:'POST' }) -> json|null
@@ -578,6 +1076,8 @@
     var prev = document.activeElement;
     function onKey(e) {
       if (e.key !== 'Tab') return;
+      // The delete confirmation owns Tab until it closes.
+      if (container.id === 'notifPanel' && document.querySelector('.lk-confirm-ov')) return;
       var items = _focusables(container);
       if (!items.length) { e.preventDefault(); try { container.focus(); } catch (_) {} return; }
       var first = items[0], last = items[items.length - 1], active = document.activeElement;
@@ -605,15 +1105,32 @@
   // ---- slide behaviour (ported) ---------------------------------------------
   function lkSlide(track, onConfirm) {
     var knob = track.querySelector('.knob'), hint = track.querySelector('.hint');
-    var drag = false, sx = 0, x = 0;
+    var pointer = null, sx = 0, x = 0;
     function mx() { return Math.max(1, track.clientWidth - knob.offsetWidth - 8); }
     function setX(v) { x = Math.max(0, Math.min(mx(), v)); knob.style.transform = 'translateX(' + x + 'px)'; var p = x / mx(); if (hint) hint.style.opacity = String(1 - p); track.style.setProperty('--p', p.toFixed(3)); }
     function reset() { knob.style.transition = 'transform .2s'; setX(0); }
-    knob.addEventListener('pointerdown', function (e) { drag = true; try { knob.setPointerCapture(e.pointerId); } catch (_) {} sx = e.clientX - x; knob.style.transition = 'none'; e.preventDefault(); });
-    knob.addEventListener('pointermove', function (e) { if (drag) setX(e.clientX - sx); });
-    function end() { if (!drag) return; drag = false; knob.style.transition = 'transform .2s'; if (x >= mx() * 0.92) { setX(mx()); onConfirm(); } else reset(); }
-    knob.addEventListener('pointerup', end);
-    knob.addEventListener('pointercancel', end);
+    knob.addEventListener('pointerdown', function (e) {
+      if (pointer !== null || e.button !== 0) return;
+      pointer = e.pointerId;
+      try { knob.setPointerCapture(pointer); } catch (_) {}
+      sx = e.clientX - x;
+      knob.style.transition = 'none';
+      e.preventDefault();
+    });
+    knob.addEventListener('pointermove', function (e) { if (pointer === e.pointerId) setX(e.clientX - sx); });
+    function cancel(e) {
+      if (pointer !== e.pointerId) return;
+      pointer = null;
+      reset();
+    }
+    knob.addEventListener('pointercancel', cancel);
+    knob.addEventListener('lostpointercapture', cancel);
+    knob.addEventListener('pointerup', function (e) {
+      if (pointer !== e.pointerId) return;
+      pointer = null;
+      knob.style.transition = 'transform .2s';
+      if (x >= mx() * 0.92) { setX(mx()); onConfirm(); } else reset();
+    });
     // Keyboard path: the slide is a touch idiom; on desktop Enter/Space confirms.
     knob.tabIndex = 0;
     knob.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); knob.style.transition = 'transform .2s'; setX(mx()); onConfirm(); } });
@@ -675,7 +1192,14 @@
     ov.className = 'lk-confirm-ov';
     var release = function () {};
     function close() { if (ov.parentNode) ov.parentNode.removeChild(ov); document.removeEventListener('keydown', onKey); release(); }
-    function onKey(e) { if (e.key === 'Escape') close(); else if (e.key === 'Enter') submit(); }
+    function onKey(e) {
+      if (e.key === 'Escape') close();
+      // Let focused buttons handle Enter natively, including Cancel.
+      else if (e.key === 'Enter' && e.target === inp && !e.isComposing) {
+        e.preventDefault();
+        submit();
+      }
+    }
     function submit() { var v = inp.value; if (spec.required && !v.trim()) { inp.focus(); return; } close(); if (spec.onSubmit) spec.onSubmit(v); }
     ov.innerHTML = '<div class="lk-confirm-box">'
       + (spec.heading ? '<div class="lk-confirm-h">' + _esc(spec.heading) + '</div>' : '')
@@ -790,69 +1314,8 @@
     };
   })();
 
-  // ---- theme (colour token overrides) ---------------------------------------
-  // Live, per-device colour overrides on the :root custom properties. Pickers in Settings
-  // change these; each edit applies instantly (setProperty) and is saved to localStorage —
-  // no save button. Named themes (server files, versioned) build on top of this override map.
-  var THEME_KEY = 'layaider_theme';
-  // Hardcoded defaults — mirror style.css :root. Always the fallback and what a picker shows
-  // when a token isn't overridden. All are 6-digit hex so <input type=color> works directly.
-  var THEME_DEFAULTS = {
-    '--bg': '#15161a', '--surface': '#1e2026', '--surface-2': '#262932', '--line': '#2e313b',
-    '--text': '#e6e7ea', '--muted': '#8a8d96', '--accent': '#7c6ff0',
-    '--ok': '#56cda0', '--warn': '#e6b450', '--bad': '#e8675c', '--off': '#5a5d66',
-    '--pill-blue-bright': '#5b8cff', '--pill-blue-dull': '#36456b',
-    '--pill-cyan-bright': '#46c8e0', '--pill-cyan-dull': '#2c5560',
-    '--pill-teal-bright': '#3fb8a0', '--pill-teal-dull': '#2a5249',
-    '--pill-amber-bright': '#e6b450', '--pill-amber-dull': '#6b5a30',
-    '--pill-orange-bright': '#f08a4b', '--pill-orange-dull': '#6e4630',
-    '--pill-pink-bright': '#e87ab0', '--pill-pink-dull': '#6b3f54'
-  };
-  var THEME_GROUPS = [
-    { label: 'Base', tokens: [['--bg', 'background'], ['--surface', 'surface'], ['--surface-2', 'surface 2'], ['--line', 'lines / borders'], ['--text', 'text'], ['--muted', 'muted text']] },
-    { label: 'Accent & status', tokens: [['--accent', 'accent'], ['--ok', 'success'], ['--warn', 'warning'], ['--bad', 'error'], ['--off', 'off / idle']] },
-    { label: 'Pill swatches', advanced: true, tokens: [['--pill-blue-bright', 'blue'], ['--pill-blue-dull', 'blue dull'], ['--pill-cyan-bright', 'cyan'], ['--pill-cyan-dull', 'cyan dull'], ['--pill-teal-bright', 'teal'], ['--pill-teal-dull', 'teal dull'], ['--pill-amber-bright', 'amber'], ['--pill-amber-dull', 'amber dull'], ['--pill-orange-bright', 'orange'], ['--pill-orange-dull', 'orange dull'], ['--pill-pink-bright', 'pink'], ['--pill-pink-dull', 'pink dull']] }
-  ];
-  var THEME_KEYS = Object.keys(THEME_DEFAULTS);
-  function themeLoad() { try { var o = JSON.parse(localStorage.getItem(THEME_KEY) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch (e) { return {}; } }
-  function themeSaveMap(m) { try { localStorage.setItem(THEME_KEY, JSON.stringify(m)); } catch (e) {} }
-  function themeApply(m) {
-    var root = document.documentElement;
-    THEME_KEYS.forEach(function (k) { if (m && m[k]) root.style.setProperty(k, m[k]); else root.style.removeProperty(k); });
-  }
-  function themeValue(k) { var m = themeLoad(); return m[k] || THEME_DEFAULTS[k]; }   // effective value
-  function themeSet(k, hex) { if (THEME_DEFAULTS[k] === undefined) return; var m = themeLoad(); m[k] = hex; themeSaveMap(m); document.documentElement.style.setProperty(k, hex); }
-  function themeResetToken(k) { var m = themeLoad(); delete m[k]; themeSaveMap(m); document.documentElement.style.removeProperty(k); }
-  function themeResetAll() { themeSaveMap({}); themeApply({}); }
-  // Load a theme's token map into the live override (used when applying a named theme). Only
-  // known tokens are kept; this updates the override + DOM but does NOT touch any theme file.
-  function themeApplyTokens(tokens) {
-    var clean = {}; THEME_KEYS.forEach(function (k) { if (tokens && tokens[k]) clean[k] = tokens[k]; });
-    themeSaveMap(clean); themeApply(clean);
-  }
-  // Validate a loaded theme against the current token set: which keys are ignored (unknown,
-  // e.g. from a newer/older app) and which known tokens are unset (fall back to default).
-  function themeValidate(tokens) {
-    tokens = tokens || {};
-    var ignored = Object.keys(tokens).filter(function (k) { return THEME_DEFAULTS[k] === undefined; });
-    var unset = THEME_KEYS.filter(function (k) { return tokens[k] === undefined; });
-    var known = THEME_KEYS.filter(function (k) { return tokens[k] !== undefined; });
-    return { ignored: ignored, unset: unset, known: known };
-  }
-  themeApply(themeLoad());   // apply saved overrides at load (before app.js renders content)
-
   // ---- expose ---------------------------------------------------------------
   window.notify = notify;
-  window.themeGroups = THEME_GROUPS;
-  window.themeDefaults = THEME_DEFAULTS;
-  window.themeKeys = THEME_KEYS;
-  window.themeGet = themeLoad;
-  window.themeValue = themeValue;
-  window.themeSet = themeSet;
-  window.themeResetToken = themeResetToken;
-  window.themeResetAll = themeResetAll;
-  window.themeApplyTokens = themeApplyTokens;
-  window.themeValidate = themeValidate;
   window.trapFocus = trapFocus;
   window.notifTogglePanel = notifTogglePanel;
   window.notifSetLogEnabled = notifSetLogEnabled;

@@ -32,8 +32,10 @@ import threading
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.parse
 import urllib.request
 import subprocess
+import zipfile
 from pathlib import Path
 
 # Make the src/ package importable when the file is run directly.
@@ -48,6 +50,7 @@ import storage           # noqa: E402
 import servers           # noqa: E402
 import bashrc            # noqa: E402
 import api               # noqa: E402
+import update
 import scan              # noqa: E402
 import themes            # noqa: E402
 
@@ -725,6 +728,89 @@ class StaticServerTests(unittest.TestCase):
         code, _ = self._get("/api/ping")
         self.assertEqual(code, 200)
 
+    def _post(self, endpoint, **body):
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/api/%s" % (self.port, endpoint),
+            data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_new_repo_branch(self):
+        settings = self.tmp / "gitconfig"
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(settings),
+                                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "0"}):
+            for branch in ("main", "master", "trunk"):
+                if branch != "main":
+                    settings.write_text("[init]\n    defaultBranch = " + branch + "\n")
+                folder = self.tmp / "workspace" / branch
+                status, reply = self._post("repo/init", path=str(folder))
+                self.assertEqual(status, 200)
+                self.assertEqual(reply["active"], str(folder))
+                self.assertEqual(core.sh(["git", "symbolic-ref", "--short", "HEAD"], cwd=folder), branch)
+            self.assertEqual(settings.read_text(), "[init]\n    defaultBranch = trunk\n")
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_repository_bound_requests(self):
+        first, second = self.tmp / "first", self.tmp / "second"
+        for repo in (first, second):
+            _init_repo(repo)
+            (repo / "same.txt").write_text(repo.name)
+        config.set_active(str(second))
+
+        self.assertEqual(json.loads(self._get("/api/status")[1])["activeRepo"], str(second))
+        self.assertEqual(self._get("/api/sync/status?expectedRepo=")[0], 409)
+        stale = {"expectedRepo": str(first)}
+        for endpoint, body in (("files/delete", {"path": "same.txt"}),
+                               ("files/rename", {"path": "same.txt", "to": "changed.txt"}),
+                               ("files/ignore-add", {"path": "same.txt"}),
+                               ("sync/identity", {"name": "other", "email": "other@example.com", "scope": "repo"}),
+                               ("sync/target-delete", {"id": 1, "removeRemote": True}),
+                               ("sync/target-save", {"owner": "owner", "repo": "repo"}),
+                               ("git/stage", {"file": "same.txt"})):
+            for context in ({}, stale):
+                code, result = self._post(endpoint, **body, **context)
+                self.assertEqual(code, 409)
+                self.assertFalse(result["ok"])
+        for repo in (first, second):
+            self.assertEqual((repo / "same.txt").read_text(), repo.name)
+            self.assertEqual(core.sh(["git", "config", "user.name"], cwd=repo), "t")
+            self.assertFalse((repo / ".gitignore").exists())
+            self.assertEqual(subprocess.check_output(["git", "diff", "--cached"], cwd=repo), b"")
+        for endpoint in ("files/list", "files/raw", "files/meta", "files/read", "git/changes"):
+            query = urllib.parse.urlencode(dict(stale, path="same.txt"))
+            self.assertEqual(self._get("/api/" + endpoint + "?" + query)[0], 409)
+        self.assertTrue(self._post("git/stage", file="same.txt", expectedRepo=str(second))[1]["ok"])
+        self.assertTrue(self._post("files/new", path="fresh.txt", expectedRepo=str(second))[1]["ok"])
+        self.assertTrue((second / "fresh.txt").exists())
+        self.assertFalse((first / "fresh.txt").exists())
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_switch_during_request_keeps_original_target(self):
+        first, second = self.tmp / "first", self.tmp / "second"
+        for repo in (first, second):
+            _init_repo(repo)
+        config.set_active(str(first))
+
+        # Simulate the other tab switching just after validation and before
+        # either the path resolution or the Git subprocess has started.
+        def switch_tabs():
+            config.set_active(str(second))
+            return {"active": False}
+
+        with mock.patch.object(session, "aider_status", switch_tabs):
+            code, result = gitmod.do_files("rename", {"path": "README.md", "to": "moved.md",
+                                                      "expectedRepo": str(first)})
+        self.assertEqual(code, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual(config.active_repo(), str(second))
+        self.assertTrue((second / "README.md").is_file())
+        self.assertTrue((first / "moved.md").is_file())
+        self.assertFalse((second / "moved.md").exists())
+
     def test_install_tree_unreachable(self):
         for p in ["/secret.txt", "/../secret.txt", "/../config.json"]:
             code, _ = self._get(p)
@@ -1061,6 +1147,157 @@ class RemoteUrlBuildParseTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_GIT, "git not available")
+class LayaiderUpdateTests(unittest.TestCase):
+    ANDROID_FILES = (
+        ".github/workflows/mobile.yml", "android/AndroidManifest.xml", "android/README.md",
+        "android/res/values/strings.xml", "android/src/dev/layaider/MainActivity.java",
+        "android/tests/UpdatePolicyTest.java", "android/tools/build.sh", "android/tools/check.py",
+    )
+    EXCLUDED = (
+        ".github/workflows/unrelated.yml", ".github/workflows/sub/mobile.yml",
+        "android/.gradle/Test.java", "android/src/.private/Test.java",
+        "android/src/../Test.java", "android/src/./Test.java", "android/tools/nested/build.sh",
+        "android/tools/.hidden.py", "android/src/generated/Test.java", "android/res/build/temp.xml",
+        "android/src/Test.class", "android/build/app.apk", "android/tools/secrets.jks",
+        "android/keys/release.p12", "android/tools/release.p12.base64", "android/local.properties",
+        "android/tools/keystore.properties", "android/src/Test.py", "config.json",
+    )
+
+    def test_git_ignores_android_private_files_and_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _git(["init"], root)
+            shutil.copyfile(ROOT / ".gitignore", root / ".gitignore")
+            sensitive = ("layaider.p12", "backup/LAYAIDER_KEYSTORE_PASSWORD.txt",
+                         "backup/LAYAIDER_KEYSTORE_BASE64.txt", "release.jks", "build.apk",
+                         "android/build/classes/Test.class", "android/local.properties")
+            ignored = subprocess.check_output(["git", "check-ignore", "--", *sensitive, *self.ANDROID_FILES],
+                                              cwd=root, text=True)
+            self.assertEqual(set(ignored.splitlines()), set(sensitive))
+
+    def test_android_sources_are_optional_and_keep_wrapped_zip_and_folder_in_sync(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(update.shutil, "which", return_value=None):
+            path = Path(directory)
+            tree = path / "bundle" / "Layaider"
+            update.files_in(ROOT, tree)
+            for folder in ("android", ".github"):
+                if (tree / folder).exists():
+                    shutil.rmtree(tree / folder)
+            # Existing service-only updates must still work without any Android project.
+            prior = update.files_in(tree, path / "service-only")
+            for name in self.EXCLUDED:
+                self.assertFalse(update.managed(name), name)
+            for name in self.ANDROID_FILES + self.EXCLUDED:
+                if "." in name.split("/") or ".." in name.split("/"):
+                    continue
+                dest = tree / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text("# test fixture\n")
+            archive = path / "bundle.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                for file in tree.rglob("*"):
+                    if file.is_file():
+                        bundle.write(file, file.relative_to(path / "bundle").as_posix())
+            staged = update.files_in(path / "bundle", path / "from-folder")
+            self.assertEqual(set(staged), set(prior).union(self.ANDROID_FILES))
+            self.assertEqual(update.files_in(archive, path / "from-zip"), staged)
+
+    def test_github_service_review_allows_android_sources_but_blocks_signing_files(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(update.shutil, "which", return_value=None):
+            path = Path(directory)
+            (path / "state").mkdir()
+            root = path / "app"
+            update.files_in(ROOT, root)
+            _init_repo(root)
+            (root / "README.md").write_text("Layaider\n")
+            _git(["add", "."], root)
+            _git(["commit", "-m", "base"], root)
+            head = update.git_run(root, "rev-parse", "HEAD")
+            for name in self.ANDROID_FILES:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# test change\n")
+            _git(["add", "."], root)
+            _git(["commit", "-m", "add release sources"], root)
+            tip = update.git_run(root, "rev-parse", "HEAD")
+            (root / "android" / "private.p12").write_bytes(b"test fixture")
+            _git(["add", "--force", "android/private.p12"], root)
+            _git(["commit", "-m", "excluded file"], root)
+            excluded = update.git_run(root, "rev-parse", "HEAD")
+            _git(["checkout", "--detach", head], root)
+            preview = {"url": "local", "branch": "main", "head": head, "tip": tip, "behind": 1, "ahead": 0}
+            with mock.patch.object(config, "active_repo", return_value=str(root)), \
+                    mock.patch.object(gitmod, "do_sync", return_value=(200, {"ok": True, "preview": preview})):
+                plan = update.prepare(path / "state", root, {"source": "github"})
+                self.assertEqual(set(plan["files"]), set(self.ANDROID_FILES))
+                preview["tip"] = excluded
+                with self.assertRaisesRegex(ValueError, "outside the public source set"):
+                    update.prepare(path / "state", root, {"source": "github"})
+            self.assertEqual(update.git_run(root, "rev-parse", "HEAD"), head)
+
+    def test_wrapped_zip_and_extracted_folder_produce_the_same_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            folder = path / "copied"
+            folder.mkdir()
+            expected = update.files_in(ROOT, folder)
+            (folder / "config.json").write_text('{"local": true}')
+            (folder / "DEV").touch()
+            archive = path / "update.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                for file in folder.rglob("*"):
+                    if file.is_file():
+                        output.write(file, "Layaider/" + file.relative_to(folder).as_posix())
+            self.assertEqual(update.files_in(archive, path / "from-zip"), expected)
+            self.assertEqual(update.files_in(folder, path / "from-folder"), expected)
+            self.assertFalse((path / "from-zip" / "config.json").exists())
+
+    def test_ui_assets_required_by_the_selected_update(self):
+        # A valid backend without a script referenced by the home page is incomplete.
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(update.shutil, "which", return_value=None):
+            path = Path(directory)
+            source = path / "copy"
+            update.files_in(ROOT, source)
+            (source / "public/palette.js").unlink()
+            with self.assertRaisesRegex(ValueError, "public/palette.js"):
+                update.files_in(source, path / "incomplete")
+            (source / "public/palette.js").touch()
+            with self.assertRaisesRegex(ValueError, "public/palette.js"):
+                update.files_in(source, path / "empty")
+
+    def test_zip_traversal_and_non_layaider_sources_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            archive = path / "invalid.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("../main.py", "")
+            with self.assertRaisesRegex(ValueError, "unsafe path"):
+                update.files_in(archive, path / "stage")
+            source = path / "folder"
+            source.mkdir()
+            (source / "main.py").write_text("print('Unrelated application')")
+            with self.assertRaisesRegex(ValueError, "Incomplete Layaider"):
+                update.files_in(source, path / "stage")
+            self.assertFalse((path / "main.py").exists())
+
+    def test_local_review_refuses_files_modified_after_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            root, job = path / "app", path / "job"
+            root.mkdir()
+            (job / "source").mkdir(parents=True)
+            source = job / "source" / "README.md"
+            existing = root / "README.md"
+            source.write_text("Updated")
+            existing.write_text("Original")
+            plan = {"before": {"README.md": update.digest(existing)},
+                    "files": {"README.md": update.digest(source)}, "git": None}
+            update.check_plan(root, job, plan)
+            existing.write_text("New local changes")
+            with self.assertRaisesRegex(ValueError, "changed after preview"):
+                update.check_plan(root, job, plan)
+
+
 class GithubSetupTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -1099,6 +1336,23 @@ class GithubSetupTests(unittest.TestCase):
             self.assertFalse(rejected["ok"])
             self.assertIn("personal-user", rejected["output"])
             self.assertEqual(api_call.call_count, 1)
+
+    def test_clone_empty_remote_without_an_active_repo(self):
+        remote = self.tmp / "empty.git"
+        _git(["init", "--bare", "--initial-branch=master", str(remote)], self.tmp)
+        self.assertFalse(config.active_repo())
+        clone = self.tmp / "new-project"
+        with mock.patch.object(gitmod, "_build_url", return_value=str(remote)):
+            _, result = gitmod.do_sync("github-clone", {
+                "url": "https://github.com/example/project", "path": str(clone)})
+        self.assertTrue(result["ok"], result["output"])
+        self.assertTrue((clone / ".git").is_dir())
+        self.assertEqual(config.active_repo(), str(clone))
+        state = gitmod.git_sync_status()
+        self.assertEqual(state["branch"], "main")
+        self.assertEqual(state["targetBranch"], "main")
+        self.assertFalse(state["hasCommits"])
+        self.assertFalse(state["tracking"])
 
     def test_clone_detects_master_and_registers_the_checkout(self):
         source = self.tmp / "source"
@@ -1349,6 +1603,24 @@ class GitSyncStatusTests(unittest.TestCase):
         _, result = gitmod.do_sync("preview", {"operation": "push"})
         self.assertFalse(result["ok"])
         self.assertIn(".env", result["output"])
+
+    def test_continue_rebase_requires_staged_resolutions(self):
+        self._commit(self.repo, "shared", "base")
+        _git(["checkout", "-b", "incoming"], self.repo)
+        self._commit(self.repo, "shared", "remote")
+        _git(["checkout", "-b", "phone", "HEAD~1"], self.repo)
+        self._commit(self.repo, "shared", "phone")
+        result = subprocess.run(["git", "rebase", "incoming"], cwd=self.repo, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        _, refused = gitmod.do_sync("continue", {"expectedRepo": str(self.repo)})
+        self.assertFalse(refused["ok"])
+        self.assertIn("stage", refused["output"])
+        (self.repo / "shared").write_text("resolved\n")
+        _git(["add", "shared"], self.repo)
+        _, applied = gitmod.do_sync("continue", {"expectedRepo": str(self.repo)})
+        self.assertTrue(applied["ok"], applied["output"])
+        self.assertEqual(gitmod._branch(), "phone")
+        self.assertFalse(gitmod._operation_in_progress(str(self.repo)))
 
     def test_git_status_counts(self):
         self._commit(self.repo)
@@ -1802,6 +2074,35 @@ class ThemesTests(unittest.TestCase):
     def tearDown(self):
         _reset_config()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_named_theme_preserves_palette_links_and_explicit_overrides(self):
+        payload = {"op": "save", "version": 2, "name": "Studio", "preset": "paper",
+                   "tokens": {"--text": "#103040", "--accent": "#904201", "--scrim": "#112233aa"},
+                   "overrides": ["--accent", "--scrim"]}
+        self.assertEqual(themes.do_themes(payload)[0], 200)
+        self.assertEqual(themes.do_themes({**payload, "preset": "dark"})[0], 409)
+        loaded = themes.read_theme("Studio")["theme"]
+        for key in ("tokens", "overrides", "preset"):
+            self.assertEqual(loaded[key], payload[key])
+        self.assertEqual(themes.do_themes({**payload, "replace": True, "preset": "dark"})[0], 200)
+        self.assertEqual(themes.read_theme("Studio")["theme"]["preset"], "dark")
+
+    def test_theme_rejects_invalid_roles_values_and_unknown_schema(self):
+        base = {"op": "save", "name": "Trial", "version": 2, "tokens": {"--accent": "#123456"}}
+        for entry in ({"tokens": {"--nav-size": "#001122"}}, {"tokens": {"--bg": "inherit"}},
+                      {"overrides": ["--text"]}, {"preset": "other"}, {"version": 7}):
+            self.assertEqual(themes.do_themes({**base, **entry})[0], 400)
+            self.assertFalse(themes.read_theme("Trial")["ok"])
+
+    def test_old_named_theme_filters_retired_roles_without_rewriting(self):
+        themes.themes_dir().mkdir(parents=True, exist_ok=True)
+        file = themes.themes_dir() / "Vintage.json"
+        old = json.dumps({"version": 1, "tokens": {"--bg": "#010203", "--retired": "#555555"}})
+        file.write_text(old)
+        restored = themes.read_theme("Vintage")["theme"]
+        self.assertEqual(restored["tokens"], {"--bg": "#010203"})
+        self.assertEqual(restored["ignored"], 1)
+        self.assertEqual(file.read_text(), old)
 
     def test_safe_name_rejects_traversal_and_bad(self):
         for bad in ["../etc", "a/b", "a\\b", "..", "", "   ", "x" * 61, "a.b", "a;b", "a\nb"]:

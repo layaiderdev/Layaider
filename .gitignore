@@ -48,3 +48,35 @@ internal/dev/real-live-buffer.log
 # tool is ever pointed at a project in THIS repo, it writes a per-project .eddy/ store —
 # never commit it.
 .eddy/
+
+# Android build products and local SDK settings.
+/android/**/build/
+/android/**/out/
+/android/**/bin/
+/android/**/generated/
+/android/**/dist/
+/android/local.properties
+.gradle/
+.idea/
+*.apk
+*.idsig
+*.aab
+*.dex
+*.class
+
+# Release signing material, including exported text for repository secrets.
+LAYAIDER_KEYSTORE_PASSWORD.txt
+LAYAIDER_KEYSTORE_BASE64.txt
+LAYAIDER_SIGNER_SHA256.txt
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.jks.*
+*.keystore.*
+*.p12.*
+*.pfx.*
+keystore.properties
+signing.properties

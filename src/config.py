@@ -21,6 +21,8 @@ import shutil
 import socket
 import platform
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 CONFIG_FILENAME = "config.json"
@@ -1004,6 +1006,25 @@ def remove_from_catalog(ref, env=None):
     return True
 
 
+_request_repo = ContextVar("request_repo", default=None)
+
+
+@contextmanager
+def repository_snapshot():
+    """Bind a request's paths and Git subprocesses to one selection.
+
+    The HTTP handler is threaded. A selection in another tab can change the
+    global pointer between validation and the final filesystem or Git call.
+    Even an empty selection must remain empty for the whole operation.
+    """
+    repo = active_repo()
+    token = _request_repo.set(repo)
+    try:
+        yield repo
+    finally:
+        _request_repo.reset(token)
+
+
 def active_repo():
     """The repository the user has selected on THIS environment, or "" if none.
 
@@ -1013,6 +1034,9 @@ def active_repo():
     default and the selection is applied after load, as a normal handler action.
     """
     global _active_repo
+    pinned = _request_repo.get()
+    if pinned is not None:
+        return pinned
     if _active_repo and is_git_repo(_active_repo):
         return _active_repo
     try:

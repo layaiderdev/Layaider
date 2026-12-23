@@ -4,108 +4,123 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Layaider — control</title>
+<title>Layaider</title>
+<link rel="stylesheet" href="type.css">
 <link rel="stylesheet" href="style.css">
-<script>
-/* Apply the saved per-device colour override BEFORE first paint so custom colours don't
-   flash the built-in defaults while ui-kit.js loads. Reads the same localStorage key/format
-   ui-kit writes ('layaider_theme' → { "--token": "#hex", … }); ui-kit's themeApply() re-applies
-   the same map once it loads and stays authoritative. Guarded + inert on any failure. */
-(function () {
-  try {
-    var m = JSON.parse(localStorage.getItem('layaider_theme') || '{}');
-    if (!m || typeof m !== 'object') return;
-    var s = document.documentElement.style;
-    for (var k in m) {
-      if (Object.prototype.hasOwnProperty.call(m, k)
-          && typeof k === 'string' && k.indexOf('--') === 0
-          && typeof m[k] === 'string') s.setProperty(k, m[k]);
-    }
-  } catch (e) {}
-})();
-</script>
+<link rel="stylesheet" href="harbour.css">
+<link rel="stylesheet" href="notifications.css">
+<link rel="stylesheet" href="colours.css">
+<script src="palette.js"></script>
+<script src="colours.js"></script>
 </head>
-<body>
-
+<body data-view="status">
+<button class="skip" onclick="document.getElementById('pageTitle').focus()">Skip to page</button>
 <header class="bar">
   <button id="menuBtn" class="icon-btn" aria-label="Open menu" aria-expanded="false"><span class="burger"></span></button>
-  <h1 id="pageTitle" class="title">Status</h1>
+  <h1 id="pageTitle" tabindex="-1" class="title">Overview</h1>
   <button id="devToggle" class="devtoggle" hidden aria-label="Toggle developer mode"></button>
   <button id="qsBtn" class="icon-btn qs-btn" aria-label="Quick switcher" title="Quick switcher (Ctrl/⌘-K)">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><kbd>Ctrl K</kbd>
   </button>
+  <button id="colourBtn" class="icon-btn" aria-label="Colours" title="Colours"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2a10 10 0 1 0-1 20c1.7 0 2.3-1.5 1.5-3-1.2-2 0-3.7 2.1-3.7H18a4 4 0 0 0 4-4.2A9.5 9.5 0 0 0 13 2z M6.2 11h.5 M9 6.5h.5 M14 6h.5 M18 9.8h.5"/></svg></button>
   <button id="notifBtn" class="icon-btn notif-btn" aria-label="Notifications" title="Notifications">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
     <span id="notifCount" class="notif-count" hidden>0</span>
   </button>
-  <div class="pills">
-    <span class="pill" id="pillAider"><span class="dot"></span>aider</span>
-    <span id="serverPills" class="serverpills"></span>
-  </div>
+  <a href="#connections" id="accountBadge" class="accountBadge" aria-label="GitHub connections" title="GitHub connections"><span><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg></span></a>
 </header>
-
-<nav id="drawer" class="drawer" aria-hidden="true">
-  <div class="drawer-head">Tools</div>
-  <a class="nav-item" href="#status">Status</a>
-  <a class="nav-item" href="#git">Git</a>
-  <a class="nav-item" href="#repos">Repositories</a>
-  <a class="nav-item" href="#connections">Connections</a>
-  <a class="nav-item" href="#sync">Sync</a>
-  <a class="nav-item" href="#aider">aider</a>
-  <a class="nav-item" href="#live">Live</a>
-  <a class="nav-item" href="#chathistory">Chat history</a>
-  <a class="nav-item" href="#files">Files</a>
-  <a class="nav-item" href="#servers">Servers</a>
-  <a class="nav-item" href="#bashrc">Bashrc</a>
-  <a class="nav-item" href="#security">Security</a>
-  <a class="nav-item" href="#system">System</a>
-  <a class="nav-item nav-dev" href="#dev" id="navDev" hidden>Dev</a>
-  <a class="nav-item" href="#settings">Settings</a>
+<nav id="drawer" class="drawer" aria-label="Main menu">
+  <div class="hla-brand"><a href="#status" title="Layaider"><svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true"><path fill="var(--logo)" d="M4 3h9v17l-9 7zM4 30l11-9h16l-10 9z"/><path fill="var(--logo-fold)" d="M16 7h15L16 19z"/></svg><span>Layaider</span></a><button id="drawerClose" class="icon-btn" aria-label="Close menu"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M6 18L18 6"/></svg></button></div>
+  <div class="hla-nav"><div class="drawer-head">Workspace</div><a class="nav-item" href="#status" title="Overview" aria-label="Overview"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg><span>Overview</span></a>
+<a class="nav-item" href="#git" title="Git changes" aria-label="Git changes"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12m3 3a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0zM18 9q0 9-9 9"/></svg><span>Git changes</span><b id="navChanges" hidden></b></a>
+<a class="nav-item" href="#sync" title="Sync" aria-label="Sync"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a9 9 0 0 1 15-5l3 3M21 3v5h-5M21 14a9 9 0 0 1-15 5l-3-3M3 21v-5h5"/></svg><span>Sync</span></a>
+<a class="nav-item" href="#repos" title="Repositories" aria-label="Repositories"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5q0-2 2-2h14v14H6a2 2 0 0 0 0 4h14M19 17v4M9 3v8l2.5-2 2.5 2V3"/></svg><span>Repositories</span></a>
+<a class="nav-item" href="#connections" title="Connections" aria-label="Connections"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg><span>Connections</span></a>
+<a class="nav-item" href="#files" title="Files" aria-label="Files"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></svg><span>Files</span></a>
+<div class="drawer-head">Tools</div><a class="nav-item" href="#aider" title="Aider" aria-label="Aider"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4q1 9 9 9-8 1-9 9-1-8-9-9 8 0 9-9zM19 2v6m-3-3h6"/></svg><span>Aider</span></a>
+<a class="nav-item" href="#live" title="Live" aria-label="Live"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l7 7-7 7M13 19h8"/></svg><span>Live</span></a>
+<a class="nav-item" href="#chathistory" title="Chat history" aria-label="Chat history"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 1 1 2.6 7.5M3 4v7h6M12 7v5l3 2"/></svg><span>Chat history</span></a>
+<div class="drawer-head">Manage</div><a class="nav-item" href="#servers" title="Servers" aria-label="Servers"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v7H3zM3 14h18v7H3z M7 6.5h.1 M7 17.5h.1"/></svg><span>Servers</span></a>
+<a class="nav-item" href="#security" title="Security" aria-label="Security"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M7.5 12l3 3 6-6"/></svg><span>Security</span></a>
+<a class="nav-item" href="#system" title="System" aria-label="System"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13h5l3-10 4 18 3-8h5"/></svg><span>System</span></a>
+<a class="nav-item" href="#bashrc" title="Bashrc" aria-label="Bashrc"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg><span>Bashrc</span></a>
+<a class="nav-item" href="#dev" title="Developer" aria-label="Developer" id="navDev" hidden><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 19v3m6-3v3"/></svg><span>Developer</span></a>
+<a class="nav-item" href="#settings" title="Settings" aria-label="Settings"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h11m4 0h1M4 12h1m4 0h11M4 19h9m4 0h3 M15 3h4v4h-4zM5 10h4v4H5zM13 17h4v4h-4z"/></svg><span>Settings</span></a>
+</div>
+  <footer class="hla-foot"><i></i><span id="hostLabel">Connecting…</span></footer>
+</nav>
+<nav id="dock" aria-label="Quick access">
+  <a class="nav-item" href="#status"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Home</a>
+  <a class="nav-item" href="#git"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12m3 3a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0zM18 9q0 9-9 9"/></svg>Changes</a>
+  <a class="nav-item" href="#sync"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a9 9 0 0 1 15-5l3 3M21 3v5h-5M21 14a9 9 0 0 1-15 5l-3-3M3 21v-5h5"/></svg>Sync</a>
+  <button id="dockInbox"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17c-1 0-1-1 0-2 1.3-1.5 1.7-3 1.7-6a6.3 6.3 0 1 1 12.6 0c0 3 .4 4.5 1.7 6 1 1 1 2 0 2zM10 20q2 3 4 0"/></svg>Inbox</button>
+  <button id="dockMore" aria-controls="drawer"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>More</button>
 </nav>
 <div id="scrim" class="scrim" hidden></div>
 
 <main class="content">
 
+  <div id="repoSlot"></div>
   <div class="repobar-wrap">
-    <button class="repobar" id="repoBtn">repo: <span id="repoName">…</span> <span class="rchev">▾</span><span class="envchip" id="envChip" hidden title="environment — click to rename; toggle labels in Settings" role="button" tabindex="0"></span></button>
+    <button class="repobar" id="repoBtn" aria-controls="repoList" aria-expanded="false" title="Switch repository"><svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5q0-2 2-2h14v14H6a2 2 0 0 0 0 4h14M19 17v4M9 3v8l2.5-2 2.5 2V3"/></svg><span id="repoName">…</span> <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button><span class="envchip" id="envChip" hidden title="environment — click to rename; toggle labels in Settings" role="button" tabindex="0"></span>
     <div class="repolist" id="repoList" hidden></div>
   </div>
 
   <section class="page" data-page="status">
-    <p class="page-intro">A live snapshot of the host, this repo, and what’s running. It refreshes every couple of seconds. Use the tabs (☰) to act on anything here — <b>Git</b> to commit, <b>Sync</b> to push/pull, <b>Live</b> to drive aider.</p>
-    <div class="stub-banner" id="stubBanner">checking…</div>
-    <div class="grid">
-      <div class="card">
-        <div class="card-h">System</div>
+
+    <div class="hla-grid">
+      <div class="hla-hero">
+        <div class="hla-art" aria-hidden="true"></div>
+        <div class="hla-label"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5q0-2 2-2h14v14H6a2 2 0 0 0 0 4h14M19 17v4M9 3v8l2.5-2 2.5 2V3"/></svg><span id="homeLabel">Active repository</span></div>
+        <div id="heroRepo"></div>
+        <div class="hla-state"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12m3 3a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0zM18 9q0 9-9 9"/></svg><strong id="homeBranch">Checking…</strong><span id="homeBranchState"></span></div>
+        <div class="hla-actions"><button class="hla-primary" id="homeAction" disabled>Checking…</button><button id="homeAlt" data-action="repos">Repositories</button></div>
+      </div>
+      <section id="homeNotices" class="harbour-card"></section>
+      <section id="homeChanges" class="harbour-card">
+        <header><h2>Local changes <b id="homeCount" hidden></b></h2><button data-git-tab="history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 1 1 2.6 7.5M3 4v7h6M12 7v5l3 2"/></svg> History</button></header>
+        <div id="homeFiles">Checking changes…</div>
+        <footer><button data-git-tab="changes" id="homeReview">Review changes</button><span id="homeStaged"></span></footer>
+      </section>
+      <section class="harbour-card" id="homeSystem">
+        <header><h2>System</h2><a href="#servers"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v7H3zM3 14h18v7H3z M7 6.5h.1 M7 17.5h.1"/></svg> Servers</a></header>
+        <div id="homeMeters"><span>Checking system…</span></div>
+        <footer><a href="#system">System details</a><span id="updated"></span></footer>
+      </section>
+    </div>
+    <div class="stub-banner" id="stubBanner"></div>
+    <div class="grid hla-details">
+      <details class="hla-details-card">
+        <summary>Host and processes</summary>
+          <div class="pills">
+    <span class="pill" id="pillAider"><span class="dot"></span>aider</span>
+    <span id="serverPills" class="serverpills"></span>
+  </div>
+
         <dl class="kv">
-          <dt>dashboard up</dt><dd id="sysUptime">—</dd>
-          <dt>load</dt><dd id="sysLoad">—</dd>
-          <dt>memory</dt><dd id="sysMem">—</dd>
-          <dt>disk</dt><dd id="sysDisk">—</dd>
+          <dt>Uptime</dt><dd id="sysUptime">—</dd>
+          <dt>Load</dt><dd id="sysLoad">—</dd>
+          <dt>Memory</dt><dd id="sysMem">—</dd>
+          <dt>Disk</dt><dd id="sysDisk">—</dd>
         </dl>
-      </div>
-      <div class="card">
-        <div class="card-h">Repo</div>
+        <dl class="kv" id="processList"><dt>Aider</dt><dd id="procAider">—</dd></dl>
+      </details>
+      <details class="hla-details-card">
+        <summary>Repository details</summary>
         <dl class="kv">
-          <dt>branch</dt><dd id="gitBranch" class="mono">—</dd>
-          <dt>vs origin <button class="i-btn" data-info="aborigin" aria-label="info" title="what is this?">ⓘ</button></dt><dd id="gitAB" class="mono">—</dd>
-          <dt>changes <button class="i-btn" data-info="changes" aria-label="info" title="what is this?">ⓘ</button></dt><dd id="gitChanges" class="mono">—</dd>
-          <dt>last</dt><dd id="gitLast" class="mono">—</dd>
+          <dt>Branch</dt><dd id="gitBranch"></dd>
+          <dt>Upstream</dt><dd id="gitAB"></dd>
+          <dt>Changes</dt><dd id="gitChanges"></dd>
+          <dt>Last commit</dt><dd id="gitLast"></dd>
         </dl>
-      </div>
-      <div class="card">
-        <div class="card-h">Processes</div>
-        <dl class="kv" id="processList">
-          <dt>aider</dt><dd id="procAider">—</dd>
-        </dl>
-      </div>
+      </details>
       <div class="card devcard" id="devCard" hidden>
         <div class="card-h">Developer <span class="devbadge">DEV</span></div>
         <dl class="kv" id="devKv"></dl>
         <p class="gmuted devnote">Diagnostics, the safe_path probe, effective config, the API call log and the poll inspector now live on the <a href="#dev" class="clink">Dev page →</a>. Visible only in dev mode; never sent in user mode.</p>
       </div>
     </div>
-    <div class="muted updated">updated <span id="updated">—</span></div>
+
   </section>
 
   <section class="page" data-page="git" hidden>
@@ -115,7 +130,7 @@
     </div>
 
     <div class="gpanel" data-gpanel="changes">
-      <p class="page-intro">Review what changed, then commit. Tracked files use a checkbox; <b>untracked</b> files get a 3-way choice — <b>commit</b>, <b>ignore</b> (writes the <code>.gitignore</code> line), or <b>leave</b> — so nothing slips in by accident. Each group header has bulk actions, and the summary below the list shows exactly what the next Commit will do.</p>
+      <p class="page-intro">Select changes to stage them. For new files, choose <b>Commit</b>, <b>Ignore</b> (adds to <code>.gitignore</code>) or <b>Leave</b>.</p>
       <div id="gitStub"></div>
       <div class="files" id="gitFiles"><div class="gmuted">loading…</div></div>
       <div class="commit-summary" id="commitSummary" role="status" aria-live="polite" hidden></div>
@@ -130,7 +145,7 @@
     </div>
 
     <div class="gpanel" data-gpanel="history" hidden>
-      <p class="page-intro">Browse past commits. <b>Search</b> (🔍) matches commit messages or, in <b>code</b> mode, the changed contents; <b>filter</b> (▽) narrows by type, path, or date. Tap a commit to see its files and diff.</p>
+      <p class="page-intro">Find a commit by message or code. Open it to review the changed files and restore an earlier version.</p>
       <div class="htoolbar">
         <button class="hicon open" id="searchToggle" aria-label="Search">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>
@@ -169,19 +184,21 @@
     </div>
   </section>
   <section class="page" data-page="repos" hidden>
-    <p class="page-intro">Every repository Layaider knows about on this device. <b>Switch</b> to make one active (the whole dashboard follows the active repo); <b>add</b> an existing folder or <b>create</b> a new git there; <b>de-init</b> removes a repo’s <code>.git</code> (files stay), and <b>forget</b> drops it from this list. The active repo also shows its default remote target and connection — change those on the <b>Connections</b> tab.</p>
+    <p class="page-intro">Switch the active repository for this server, add a folder or clone from GitHub. Cloning also works with an empty repository.</p>
     <div class="reposbar">
-      <button class="clink" id="repoRefresh" title="reload">↻</button>
-      <button class="clink" id="repoAddBtn" data-write>+ add repository</button>
+      <button class="clink primary" id="repoCloneBtn" data-action="clone">Clone from GitHub</button>
+      <button class="clink" id="repoAddBtn" data-write>+ Local folder</button>
+      <button class="clink" id="repoCreateBtn" data-action="create">Create on GitHub</button>
+      <button class="clink" id="repoRefresh" title="Reload repositories" aria-label="Reload repositories">↻</button>
     </div>
     <div id="repoAddPanel" class="repo-addpanel" hidden></div>
     <div id="reposBody"><div class="gmuted">loading…</div></div>
   </section>
   <section class="page" data-page="connections" hidden>
-    <p class="page-intro">Reusable remote logins, stored once and shared across repositories. A connection holds the <b>host</b>, <b>username</b>, and a <b>token</b> (or SSH key), plus an optional commit identity. Tokens are kept on this device (mode 0600) and masked here. Apply a connection to a repo as a <em>target</em> from the <b>Sync</b> tab.</p>
+    <p class="page-intro">Save a separate connection for each GitHub account. Pick the account in <a href="#sync">Sync</a> and check the commit author separately.</p>
     <div class="connsbar">
       <button class="clink" id="connRefresh" title="reload">↻</button>
-      <button class="clink" id="connAddBtn" data-write>+ add connection</button>
+      <button class="clink" id="connAddBtn" data-write>+ Add connection</button>
     </div>
     <div id="connAddPanel" class="conn-addpanel" hidden></div>
     <div id="connIdentity" class="conn-identity"></div>
@@ -236,7 +253,7 @@
     </details>
     <div id="liveBody"><div class="gmuted">loading…</div></div>  </section>
   <section class="page" data-page="chathistory" hidden>
-    <p class="page-intro">aider’s conversation log for this repo, grouped by session. <b>Search</b> filters the stream; <b>thinking</b> shows the model’s reasoning blocks; <b>inspect</b> reveals raw/unparsed entries and parser diagnostics. Use the type chips and collapse controls to focus.</p>
+    <p class="page-intro">Search Aider conversations by session. Use the filters to narrow the log or inspect raw entries.</p>
     <div class="chtop" id="chTop">
       <div class="chtop-strip">
         <span class="chtop-title">controls</span>
@@ -268,8 +285,8 @@
     <div id="chatHistory"><div class="gmuted">loading…</div></div>  </section>
   <section class="page" data-page="files" hidden>
     <div class="filesbar">
-      <select id="fileMode" class="hsort"><option value="name">name</option><option value="content">content</option></select>
-      <input id="fileFilter" class="hinput" placeholder="filter by name…" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <select id="fileMode" aria-label="Search files by" class="hsort"><option value="name">name</option><option value="content">content</option></select>
+      <input id="fileFilter" aria-label="Search files" class="hinput" placeholder="filter by name…" autocapitalize="off" autocorrect="off" spellcheck="false">
       <div class="seg" id="fileView" role="tablist" title="view">
         <button class="segbtn current" data-view="list" role="tab">list</button>
         <button class="segbtn" data-view="tree" role="tab">tree</button>
@@ -306,10 +323,10 @@
     <div id="treeSticky" class="tree-sticky" hidden></div>
     <div id="fileList"><div class="gmuted">loading…</div></div>  </section>
   <section class="page" data-page="servers" hidden>
-    <p class="page-intro">Manage internal Termux/Debian servers. <b>Scan</b> finds what’s already running and drops it in <b>Found</b> to triage — <b>manage</b> (full start/stop/restart/config), <b>watch</b> (live status only), or <b>ignore</b> (hidden). Or <b>add</b> one yourself. Nothing is started for you, and this never touches anything outside Termux/Debian.</p>
+    <p class="page-intro">Scan for running servers in Termux or Debian. Choose <b>Manage</b> for controls, <b>Watch</b> for status or <b>Ignore</b> to hide one.</p>
     <div class="srvbar">
       <button class="clink" id="srvDiscover">⟳ scan</button>
-      <button class="clink" id="srvAdd" data-write>+ add server</button>
+      <button class="clink" id="srvAdd" data-write>+ Add server</button>
       <button class="clink" id="srvSettings" title="server manager settings" aria-label="settings">⚙</button>
     </div>
     <div id="srvSettingsPanel" class="srv-settings" hidden></div>
@@ -317,7 +334,7 @@
     <div id="serversBody"><div class="gmuted">loading…</div></div>
   </section>
   <section class="page" data-page="bashrc" hidden>
-    <p class="page-intro">Edit <code>~/.bashrc</code> with <b>rcman-compatible rolling backups</b>. Every <b>save</b> and <b>restore</b> first snapshots the current file into a 5-slot rolling auto-queue, then writes — and is <b>syntax-checked with <code>bash -n</code></b> before it lands. Take named <b>snapshots</b> any time; manual snapshots can be deleted, the auto-queue cannot.</p>
+    <p class="page-intro">Edit <code>~/.bashrc</code>. Each save or restore checks syntax and backs up the current file. Layaider keeps five automatic backups and your named snapshots.</p>
     <div class="brcbar">
       <span class="gmuted" id="brcStat">loading…</span>
       <span class="brc-bash" id="brcBash"></span>
@@ -336,7 +353,7 @@
     <div id="brcBackups"><div class="gmuted">loading…</div></div>
   </section>
   <section class="page" data-page="security" hidden>
-    <p class="page-intro">Scan a repository for <b>your own personal details</b> and generic <b>secret/key patterns</b> before you publish it — the in-app version of the release scanner. A repo must be <b>authorized</b> before it can be scanned; the default scope is one repo, and <b>scan all repos</b> is a separate opt-in. Only files git would ship are scanned (nothing your <code>.gitignore</code> already drops). Nothing is sent anywhere — the scan runs on-device.</p>
+    <p class="page-intro">Check files for personal details and possible secrets before publishing. Authorise each repository first. Scans run on this device.</p>
 
     <div class="card">
       <div class="card-h">Your details to scan for <span class="gmuted devnote-inline" id="scNeedleCount"></span></div>
@@ -367,7 +384,7 @@
     </div>
   </section>
   <section class="page" data-page="system" hidden>
-    <p class="page-intro">Host vitals and what’s running: CPU/memory/disk, the aider process, your project’s file servers, listening ports, and the process list. Server cards have start/stop/restart and an editor; <b>stop</b>/<b>kill</b> ask for confirmation, <b>restart</b> reloads Layaider.</p>
+    <p class="page-intro">Check resource use, running processes and listening ports. Restart reloads Layaider.</p>
     <div class="card" id="sysMetrics"><div class="gmuted">loading…</div></div>
     <div class="card" id="sysAider"></div>
     <div class="card" id="sysServers"></div>
@@ -376,7 +393,7 @@
     <div id="sysProcs"><div class="gmuted">loading…</div></div>  </section>
 
   <section class="page" data-page="dev" hidden>
-    <p class="page-intro">Developer-only diagnostics for this install. Everything here is <b>read-only</b> and is only reachable in dev mode (a <span class="mono">DEV</span> sentinel in the install root) — no data is fetched or shown in user mode. The header <span class="mono">dev: on/off</span> toggle controls suppression.</p>
+    <p class="page-intro">Read-only diagnostics for this installation. Use the developer toggle to hide these controls.</p>
 
     <div class="card dev-card">
       <div class="card-h">Environment &amp; paths <button class="clink" id="devInfoRefresh">refresh</button></div>
@@ -416,7 +433,21 @@
   </section>
 
   <section class="page" data-page="settings" hidden>
-    <p class="page-intro">How the interface behaves, plus where Layaider keeps its files on this device. Settings are saved on this device.</p>
+    <p class="page-intro">Manage updates, colours, notifications and device storage.</p>
+    <div class="card" id="updateCard">
+      <div class="card-h">Layaider updates</div>
+      <dl class="kv"><dt>Running build</dt><dd id="updateVersion">Checking...</dd></dl>
+      <label class="conn-field"><span>Local ZIP or folder path in Debian</span>
+        <input class="hinput" id="updatePath" placeholder="/root/downloads/Layaider" spellcheck="false" autocapitalize="off">
+      </label>
+      <div class="conn-actions">
+        <button class="clink" id="updateLocal">Preview local update</button>
+        <button class="clink" id="updateGithub">Preview GitHub update</button>
+      </div>
+      <p id="updateResult" role="status"></p>
+      <details id="updateFiles" hidden><summary>Files to update</summary><ul id="updateFileList"></ul></details>
+      <button class="clink primary" id="updateApply" hidden>Install and restart</button>
+    </div>
     <div id="settingsBody"><div class="gmuted">loading…</div></div>
   </section>
 
@@ -461,7 +492,7 @@
     </div>
   </div>
 
-  <div id="notifToasts" class="notif-toasts"></div>
+  <div id="notifToasts" class="notif-toasts" role="region" aria-label="Notification popups" aria-live="polite"></div>
   <div id="notifScrim" class="notif-scrim" hidden></div>
   <aside id="notifPanel" class="notif-panel" hidden aria-label="Notifications">
     <div class="notif-bar">
@@ -480,8 +511,14 @@
       <button id="notifPrefsBtn" class="cmodal-x" aria-label="Notification settings" title="Notification settings">⚙</button>
       <button id="notifClose" class="cmodal-x" aria-label="Close">✕</button>
     </div>
+    <div class="notif-search">
+      <input class="hinput" type="search" id="notifSearch" aria-label="Search notifications" placeholder="Search notifications">
+      <select class="notif-filter" id="notifSource" aria-label="Notification source"><option value="">All sources</option></select>
+    </div>
+    <p class="notif-storage" id="notifStorageIssue" hidden>Some notification changes could not be saved in this browser.</p>
     <div class="notif-actions-bar">
       <button id="notifMarkRead" class="clink">mark all read</button>
+      <button id="notifUndo" class="clink" hidden>undo</button>
       <button id="notifClearRead" class="clink">clear read</button>
     </div>
     <div id="notifPanelList" class="notif-list" data-filter="all"></div>
@@ -496,6 +533,7 @@
 </main>
 
 <script src="ui-kit.js"></script>
+<script src="harbour.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

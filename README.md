@@ -39,6 +39,22 @@ Open `http://127.0.0.1:7070` in your device browser.
 Full instructions: [`docs/SETUP.md`](docs/SETUP.md).
 Local model endpoints: [`docs/LOCAL_MODELS.md`](docs/LOCAL_MODELS.md).
 
+## Signed Android releases
+
+The optional Android app opens this dashboard on the same device, checks GitHub for
+stable APKs and includes a service ZIP for Termux/Debian. The service stays in
+Debian. See [Android signing, release and installation](android/README.md).
+
+Use the full source tree including the hidden `.github` folder for the first
+workflow setup. Releases run manually from the default branch.
+
+## Harbour update · 2026.12.23.1
+
+Use [the Android update guide](docs/UPDATES.md) to install a complete ZIP or folder.
+The [Harbour guide](docs/HARBOUR.md) covers navigation, notifications and colours.
+For accounts, empty repositories and moving between devices, see
+[GitHub setup and sync](docs/GIT_SYNC.md).
+
 ## Layout
 
 ```

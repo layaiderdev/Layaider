@@ -1,0 +1,147 @@
+name: Layaider Android release
+run-name: Layaider · signed Android release · ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: layaider-android-release
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Test, build and sign one release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.preflight.outputs.tag }}
+      artifact: ${{ steps.preflight.outputs.artifact }}
+    steps:
+      - name: Only release the default branch
+        if: github.ref_type != 'branch' || github.ref_name != github.event.repository.default_branch
+        run: |
+          echo "::error::Run this workflow manually from the default branch."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Check version, signing configuration and tag availability
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_STORE: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 != '' }}
+          HAS_PASSWORD: ${{ secrets.LAYAIDER_KEYSTORE_PASSWORD != '' }}
+          PIN: ${{ vars.LAYAIDER_SIGNER_SHA256 }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_STORE" != true || "$HAS_PASSWORD" != true || ! "$PIN" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Set both Android secrets and the public LAYAIDER_SIGNER_SHA256 variable. See android/README.md."
+            exit 1
+          fi
+          if [[ "$PRIVATE_REPO" == true ]]; then
+            echo "::warning::The APK can only check public releases. Install private releases manually while signed into GitHub."
+          fi
+          tag="v$(python3 android/tools/release.py)"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            | jq -c '.[] | {tag_name,draft,prerelease}' | python3 android/tools/release.py --check-previous
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+            | jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' >/dev/null ||
+            { echo '::error::Could not verify a free release tag. Check tags and API access.'; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "artifact=Layaider-$tag-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Use the runner's JDK and Android SDK
+        run: |
+          set -euo pipefail
+          test -x "$JAVA_HOME_21_X64/bin/javac"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -s "$ANDROID_HOME/platforms/android-36/android.jar" ||
+                ! -x "$tools/aapt2" || ! -x "$tools/d8" ||
+                ! -x "$tools/apksigner" || ! -x "$tools/zipalign" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          fi
+          node --version
+          git --version
+
+      - name: Validate service and public files
+        run: |
+          set -euo pipefail
+          bash scripts/validate.sh
+          bash scripts/public_check.sh
+          python3 android/tools/test_release.py
+
+      - name: Check updater and assemble APK
+        run: bash android/tools/assemble.sh
+
+      - name: Sign and verify permanent release identity
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+        env:
+          TAG: ${{ steps.preflight.outputs.tag }}
+          LAYAIDER_KEYSTORE_BASE64: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 }}
+          LAYAIDER_KEYSTORE_PASSWORD: ${{ secrets.LAYAIDER_KEYSTORE_PASSWORD }}
+          LAYAIDER_SIGNER_SHA256: ${{ vars.LAYAIDER_SIGNER_SHA256 }}
+        run: bash android/tools/sign.sh
+
+      - name: Transfer verified release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.preflight.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/layaider-output/Layaider-Release-${{ steps.preflight.outputs.tag }}.apk
+            ${{ runner.temp }}/layaider-output/Layaider-Service-${{ steps.preflight.outputs.tag }}.zip
+            ${{ runner.temp }}/layaider-output/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  publish:
+    name: Publish stable GitHub release
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      actions: read
+      contents: write
+    # No checkout, signing key or repository code in the write-enabled job.
+    steps:
+      - name: Verify transferred files and publish for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.android.outputs.tag }}
+          ARTIFACT: ${{ needs.android.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v20[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,2}$ ]]
+          [[ "$ARTIFACT" =~ ^Layaider-$TAG-${GITHUB_RUN_ID}-[0-9]+$ ]]
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT"
+          apk="Layaider-Release-$TAG.apk"
+          service="Layaider-Service-$TAG.zip"
+          test -s "$apk" && test -s "$service"
+          sha256sum "$apk" "$service" | cmp - SHA256SUMS.txt
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            | jq -e --arg tag "refs/tags/$TAG" 'all(.[]; .ref != $tag)' >/dev/null
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            | jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | awk '/^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -1)
+          if [[ -n "$previous" && "$(printf '%s\n%s\n' "$previous" "$TAG" | sort -V | head -1)" == "$TAG" ]]; then
+            echo "::error::A newer or identical release exists. No tags were changed."
+            exit 1
+          fi
+          gh release create "$TAG" "$apk" "$service" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Layaider $TAG" --latest \
+            --notes "Signed Android app for Android 9 or newer. The dashboard needs the local Termux/Debian service. The matching service ZIP is also inside the APK. Back up local changes before updating the service."
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
+          {
+            echo "### Layaider $TAG"
+            echo "[Download signed APK]($url/$apk) · [Service ZIP]($url/$service) · [SHA-256 checksums]($url/SHA256SUMS.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
+

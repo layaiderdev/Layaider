@@ -3,3 +3,6 @@
 # break `bash tests/run.sh` / shebang scripts on the device.
 *.sh   text eol=lf
 *.py   text eol=lf
+*.java text eol=lf
+*.xml  text eol=lf
+*.yml  text eol=lf
