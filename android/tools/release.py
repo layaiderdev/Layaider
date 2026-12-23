@@ -19,11 +19,12 @@ VERSION = update.VERSION
 APP_ID = "dev.layaider.app"
 APP_SOURCES = {
     "android/src/dev/layaider/app/" + name + ".java"
-    for name in ("DashboardActivity", "InstallResult", "MainActivity", "ReleaseClient", "UpdatePolicy")
+    for name in ("DashboardActivity", "InstallResult", "MainActivity", "ReleaseClient", "UpdatePolicy",
+                 "WorkspaceActivity", "WorkspaceFiles", "RepoFolder", "Hub")
 }
 REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {
-    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "public/palette.js", "docs/SETUP.md",
-    "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java",
+    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "public/palette.js", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
+    "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java", "android/tests/WorkspaceFilesTest.java",
     "android/res/drawable/ic_layaider.xml", "android/res/values/styles.xml",
     "android/res/xml/network_security_config.xml", "android/tools/assemble.sh", "android/tools/sign.sh",
     "android/tools/release.py", "android/tools/signing_key.py", "android/tools/test_release.py",

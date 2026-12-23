@@ -377,6 +377,46 @@ class ConfigInitTests(unittest.TestCase):
         _, configured = config.load_config(app_root=str(self.tmp))
         self.assertFalse(configured)
 
+    def test_termux_detection_uses_python_prefix_even_in_a_virtual_env(self):
+        prefix = "/data/data/com.termux/files/usr"
+        with mock.patch.dict(os.environ, {"PREFIX": prefix, "TERMUX_VERSION": "test"}):
+            with mock.patch.object(sys, "base_prefix", prefix):
+                self.assertTrue(config.native_termux())
+            with mock.patch.object(sys, "base_prefix", "/usr"):
+                self.assertFalse(config.native_termux())  # proot can inherit the variables
+
+    def test_termux_setup_skips_proot_and_preserves_custom_workspace(self):
+        install = self.tmp / "layaider-service"
+        with mock.patch.object(config, "native_termux", return_value=True), \
+                mock.patch.dict(os.environ, {"HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}), \
+                mock.patch("builtins.input", return_value="") as prompts, mock.patch("builtins.print"), \
+                mock.patch.object(config, "validate_directory", wraps=config.validate_directory) as validate:
+            cfg = config.run_first_time_init(install)
+            self.assertFalse(any("proot" in call.args[0] for call in prompts.call_args_list))
+            self.assertFalse(any(call.args[0] == "/" for call in validate.call_args_list))
+            workspace = self.tmp / "Layaider" / "Repositories"
+            self.assertEqual(Path(cfg["paths"]["git_workspace_root"]), workspace.resolve())
+            self.assertTrue(workspace.is_dir())
+            custom = self.tmp / "personal"
+            config.run_first_time_init(install, interactive=False, answers={"git_workspace_root": str(custom)})
+            self.assertEqual(config.load_config(install)[0]["paths"]["git_workspace_root"], str(custom.resolve()))
+            again = config.run_first_time_init(install, interactive=False)
+            self.assertEqual(again["paths"]["git_workspace_root"], str(custom.resolve()))
+
+    def test_termux_copied_project_keeps_workspace_outside_service(self):
+        install = self.tmp / "Layaider"
+        install.mkdir()
+        (install / "config.json").write_text(json.dumps(config._project_defaults()))
+        with mock.patch.object(config, "native_termux", return_value=True), \
+                mock.patch.object(Path, "home", return_value=self.tmp):
+            cfg, configured = config.load_config(install)
+        self.assertTrue(configured)
+        workspace = Path(cfg["paths"]["git_workspace_root"])
+        self.assertEqual(workspace, (self.tmp / "Layaider-Repositories").resolve())
+        self.assertTrue(workspace.is_dir())
+        with mock.patch.object(config, "native_termux", return_value=False):
+            self.assertEqual(config._device_defaults(install)["paths"]["git_workspace_root"], str(self.tmp))
+
     def test_env_id_is_platform_hostname(self):
         eid = config._env_id()
         self.assertTrue(eid and eid == eid.lower())       # non-empty, lower-cased
@@ -737,6 +777,27 @@ class StaticServerTests(unittest.TestCase):
                 return response.status, json.load(response)
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_termux_repository_names_resolve_in_workspace(self):
+        base = self.tmp / "workspace"
+        with mock.patch.object(config, "native_termux", return_value=True), \
+                mock.patch.object(config, "_DEVICE_DIR_OVERRIDE", self.tmp / "state"), \
+                mock.patch.object(config, "_APP_ROOT", self.tmp / "install"):
+            self.assertEqual(self._post("repo", path="Project")[1]["path"], str(base.resolve() / "Project"))
+            code, reply = self._post("repo/init", path="Project")
+            self.assertEqual(code, 200)
+            self.assertEqual(reply["active"], str((base / "Project").resolve()))
+            self.assertTrue((base / "Project" / ".git").is_dir())
+            self.assertEqual(self._post("repo", path="Project")[0], 200)
+            for bad in (".", "..", "../escape", "folder/../escape", "Project/.git/objects", "bad\nline"):
+                self.assertEqual(self._post("repo/init", path=bad)[0], 400)
+            self.assertFalse((self.tmp / "escape").exists())
+            if os.name != "nt":
+                (base / "outside").symlink_to(self.tmp, target_is_directory=True)
+                self.assertEqual(self._post("repo/init", path="outside/escape")[0], 400)
+                self.assertFalse((self.tmp / "escape").exists())
+            self.assertEqual(config.repository_path(str(self.tmp)), str(self.tmp))
 
     @unittest.skipUnless(HAVE_GIT, "git not available")
     def test_new_repo_branch(self):
@@ -1353,6 +1414,23 @@ class GithubSetupTests(unittest.TestCase):
         self.assertEqual(state["targetBranch"], "main")
         self.assertFalse(state["hasCommits"])
         self.assertFalse(state["tracking"])
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_relative_clone_stays_in_workspace(self):
+        remote = self.tmp / "remote.git"
+        _git(["init", "--bare", str(remote)], self.tmp)
+        with mock.patch.object(gitmod, "_build_url", return_value=str(remote)), \
+                mock.patch.object(config, "_DEVICE_DIR_OVERRIDE", self.tmp / "state"), \
+                mock.patch.object(config, "_APP_ROOT", self.tmp / "install"):
+            for path in ("../escape", "unsafe/.git/inner"):
+                _, denied = gitmod.do_sync("github-clone", {
+                    "url": "https://github.com/example/project", "path": path})
+                self.assertFalse(denied["ok"])
+            _, result = gitmod.do_sync("github-clone", {
+                "url": "https://github.com/example/project", "path": "clone"})
+        self.assertTrue(result["ok"], result["output"])
+        self.assertTrue((self.tmp / "workspace" / "clone" / ".git").is_dir())
+        self.assertFalse((self.tmp / "escape").exists())
 
     def test_clone_detects_master_and_registers_the_checkout(self):
         source = self.tmp / "source"

@@ -40,7 +40,7 @@ public final class MainActivity extends Activity {
     private static final ExecutorService updates = Executors.newSingleThreadExecutor();
     private final ExecutorService local = Executors.newSingleThreadExecutor();
     private SharedPreferences preferences;
-    private TextView connection, updateMessage, serviceMessage;
+    private TextView connection, updateMessage, serviceMessage, location;
     private Button address, check, fetch, install;
     private CheckBox auto;
     private LinearLayout container;
@@ -78,14 +78,12 @@ public final class MainActivity extends Activity {
         heading.setPadding(dp(12),0,0,0);
         container.addView(title,-1,-2);
 
-        LinearLayout server = card();
-        text(server,"ON THIS PHONE",12,SEA,true);
-        connection = text(server,"Checking the local service…",18,INK,true);
-        address = button(server,"",false,v -> settings());
-        address.setContentDescription("Change local service port");
-        button(server,"Open dashboard",true,v -> startActivity(new Intent(this, DashboardActivity.class).putExtra("port",port)));
-        button(server,"Open in browser",false,v -> browser("http://127.0.0.1:"+port+"/"));
-        setAddress();
+        LinearLayout workspace = card();
+        text(workspace,"ON THIS PHONE",12,SEA,true);
+        text(workspace,"Repositories",22,INK,true);
+        location = text(workspace,"",15,SLATE,false);
+        button(workspace,"Open repositories",true,v -> startActivity(new Intent(this, WorkspaceActivity.class)));
+        text(workspace,"Create, import and edit files or sync with GitHub. No server required.",14,SLATE,false);
 
         if (client != null) {
             LinearLayout android = card();
@@ -109,12 +107,22 @@ public final class MainActivity extends Activity {
             android.addView(auto,-1,-2);
             button(android,"GitHub releases ↗",false,v -> browser("https://github.com/"+client.repo+"/releases"));
             restoreCheck();
-            LinearLayout service = card();
-            text(service,"TERMUX / DEBIAN",12,SEA,true);
-            text(service,"Included service   v" + client.version,19,INK,true);
-            serviceMessage = text(service,"The service runs separately. Save the included ZIP for setup or to update an existing installation.",15,SLATE,false);
-            button(service,"Save service ZIP",false,v -> saveService());
-            button(service,"Setup and update help",false,v -> help());
+        }
+
+        LinearLayout server = card();
+        text(server,"OPTIONAL TOOLS",12,SEA,true);
+        text(server,"Service dashboard",19,INK,true);
+        connection = text(server,"For local Git, shell sessions and Aider. Start a separate Layaider service to use these tools.",15,SLATE,false);
+        address = button(server,"",false,v -> settings());
+        address.setContentDescription("Change local service port");
+        button(server,"Check service",false,v -> probe());
+        button(server,"Open dashboard",false,v -> startActivity(new Intent(this, DashboardActivity.class).putExtra("port",port)));
+        button(server,"Open in browser",false,v -> browser("http://127.0.0.1:"+port+"/"));
+        setAddress();
+        if (client != null) {
+            serviceMessage = text(server,"Optional service   v" + client.version,15,SLATE,false);
+            button(server,"Save service ZIP",false,v -> saveService());
+            button(server,"Setup and update help",false,v -> help());
         }
         setContentView(root);
     }
@@ -126,7 +134,7 @@ public final class MainActivity extends Activity {
         input.setText(String.valueOf(port));
         input.setSelectAllOnFocus(true);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Local service port")
-                .setMessage("Use the port shown when Layaider starts in Debian. The default is 7070.")
+                .setMessage("Use the port shown when the service starts. The default is 7070.")
                 .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
@@ -140,7 +148,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onResume() {
         super.onResume();
-        probe();
+        location.setText(getSharedPreferences("workspace", MODE_PRIVATE).getString("label","Choose a folder to get started"));
         InstallResult.resume(this);
         if (client == null) return;
         controls();
@@ -153,7 +161,8 @@ public final class MainActivity extends Activity {
         final int target = port;
         local.execute(() -> {
             HttpURLConnection c = null;
-            String status = "Start Layaider in Debian";
+            String status = "No service at this port. Repositories work independently.";
+            runOnUiThread(() -> connection.setText("Checking optional service…"));
             try {
                 c = (HttpURLConnection)new URL("http://127.0.0.1:" + target + "/api/ping").openConnection();
                 c.setConnectTimeout(1800); c.setReadTimeout(2500);
@@ -324,7 +333,7 @@ public final class MainActivity extends Activity {
                     while ((n=in.read(block)) != -1) out.write(block,0,n);
                     out.flush();
                 }
-                runOnUiThread(() -> serviceMessage.setText("ZIP saved. Use its Debian path in Settings → Layaider updates."));
+                runOnUiThread(() -> serviceMessage.setText("ZIP saved. Use the service’s local path in Settings → Layaider updates."));
             } catch (Exception failed) {
                 runOnUiThread(() -> serviceMessage.setText("The ZIP could not be saved. Try another folder."));
             }
@@ -332,7 +341,7 @@ public final class MainActivity extends Activity {
     }
     private void help() {
         new AlertDialog.Builder(this).setTitle("Layaider service")
-                .setMessage("Already installed? Start Layaider in Termux / Debian. Use the port it prints, then open the dashboard. Browser uses your existing Chrome settings.\n\nTo update, save the ZIP outside the installation. In the dashboard open Settings → Layaider updates. Enter its absolute Debian path, review changes and confirm the restart. Back up edited files first.\n\nFor a new setup, extract the ZIP in Debian. Read docs/SETUP.md, then run python3 main.py in the Layaider folder for setup and again to start.")
+                .setMessage("Open repositories works on its own. Use the dashboard only for the optional Python service.\n\nFor an existing installation, start Layaider in Termux or Debian and use its port. For a new installation see docs/SETUP.md in the service ZIP.\n\nThe service has its own workspace. Copy working files to the Android repository folder or sync using GitHub. Back up local commits separately.")
                 .setPositiveButton("Done",null).show();
     }
     private void browser(String url) {

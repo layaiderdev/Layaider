@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.23.4"
+VERSION = "2026.12.23.5"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -129,7 +129,7 @@ def files_in(source, dest):
                         put(name, stream, path.stat().st_size)
     else:
         if not source.is_file() or not zipfile.is_zipfile(source):
-            raise ValueError("Choose a Layaider folder or ZIP readable from Debian.")
+            raise ValueError("Choose a Layaider folder or ZIP readable by this service.")
         with zipfile.ZipFile(source) as archive:
             members = {}
             for item in archive.infolist():
@@ -258,10 +258,10 @@ def prepare(state, root, body):
         elif body.get("source") == "local":
             value = body.get("path")
             if not isinstance(value, str) or not value.strip():
-                raise ValueError("Enter the absolute Debian path to the ZIP or folder.")
+                raise ValueError("Enter the absolute local path to the ZIP or folder.")
             source = Path(value.strip()).expanduser()
             if not source.is_absolute():
-                raise ValueError("Use an absolute Debian path.")
+                raise ValueError("Use an absolute local path.")
             source = source.resolve(strict=True)
             if source == root:
                 raise ValueError("Choose a source outside the running installation folder itself.")

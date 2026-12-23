@@ -195,6 +195,24 @@ def _default_shell():
     return "cmd /c" if os.name == "nt" else "bash -lic"
 
 
+def native_termux():
+    """Use the Python installation, since a proot shell can inherit Termux variables."""
+    prefix = Path(sys.base_prefix).as_posix().rstrip("/")
+    return prefix.endswith("/com.termux/files/usr") or (
+        prefix.endswith("/files/usr") and bool(os.environ.get("TERMUX_VERSION"))
+        and prefix == os.environ.get("PREFIX"))
+
+
+def _termux_workspace(app_root):
+    """Keep the managed working trees separate from the service checkout."""
+    install = Path(app_root).resolve()
+    for name in ("Layaider/Repositories", "Layaider-Repositories"):
+        target = (Path.home() / name).resolve()
+        if target != install and install not in target.parents and target not in install.parents:
+            return str(target)
+    raise ConfigError("Install Layaider in a dedicated directory such as ~/layaider-service.")
+
+
 def _atomic_write_json(path, data):
     """Write ``data`` as pretty JSON to ``path`` atomically: serialise to a temp
     file in the same directory, flush+fsync, then os.replace() over the target.
@@ -248,7 +266,7 @@ def _device_defaults(app_root):
         "paths": {
             "install_path": str(root),
             "debian_base_path": "/",
-            "git_workspace_root": str(root.parent),
+            "git_workspace_root": _termux_workspace(root) if native_termux() else str(root.parent),
             "state_dir": "~/.layaider",
         },
         "session": {"shell": _default_shell()},
@@ -377,6 +395,9 @@ def load_config(app_root=None):
 
     if device is None:
         device = migrated_device or _device_defaults(root)
+        if native_termux() and not migrated_device:
+            # A copied project can skip interactive setup. Cloning still needs a parent.
+            validate_directory(device["paths"]["git_workspace_root"], create=True)
         try:
             dev_path.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write_json(dev_path, device)
@@ -592,19 +613,27 @@ def run_first_time_init(app_root=None, interactive=True, answers=None):
         "Enter Layaider source installation root directory",
         str(root),
     )
-    debian_raw = ask(
-        "debian_base_path",
-        "Enter the absolute host path for the Debian/proot root filesystem",
-        "/",
-    )
+    install_path = validate_directory(install_raw, create=True)
+    termux = native_termux()
+    if termux:
+        # Android may deny read access to /. This legacy field is diagnostic only.
+        previous = _dict(_dict(_read_device(_device_config_file())).get("paths"))
+        debian_base = previous.get("debian_base_path") or "/"
+        workspace_default = previous.get("git_workspace_root") or _termux_workspace(install_path)
+    else:
+        debian_raw = ask(
+            "debian_base_path",
+            "Enter the absolute host path for the Debian/proot root filesystem",
+            "/",
+        )
+        debian_base = validate_directory(debian_raw, create=False, writable=False)
+        workspace_default = str(Path.home() / "layaider-projects")
     workspace_raw = ask(
         "git_workspace_root",
         "Enter default target directory for managed Git workspace projects",
-        str(Path.home() / "layaider-projects"),
+        workspace_default,
     )
 
-    install_path = validate_directory(install_raw, create=True)
-    debian_base = validate_directory(debian_raw, create=False, writable=False)
     workspace_root = validate_directory(workspace_raw, create=True)
 
     cfg["paths"]["install_path"] = install_path
@@ -644,7 +673,8 @@ def run_first_time_init(app_root=None, interactive=True, answers=None):
         print("Layaider configured.")
         print("  config:        %s" % config_path)
         print("  install:       %s" % install_path)
-        print("  debian base:   %s" % debian_base)
+        if not termux:
+            print("  debian base:   %s" % debian_base)
         print("  workspace:     %s" % workspace_root)
         print("  state dir:     %s" % cfg["paths"]["state_dir"])
         if guard.get("wrote"):
@@ -778,7 +808,31 @@ def debian_base_path():
 
 
 def git_workspace_root():
-    return _expand(get_config()["paths"]["git_workspace_root"]) or str(Path.home())
+    return _expand(get_config()["paths"]["git_workspace_root"]) or (
+        _termux_workspace(install_path()) if native_termux() else str(Path.home()))
+
+
+def repository_path(raw, *, clone=False):
+    """Resolve short names in the workspace, keeping explicit paths and desktop selection."""
+    if not isinstance(raw, str) or not raw.strip() or any(ord(c) < 32 for c in raw):
+        raise ConfigError("Enter a repository folder.")
+    try:
+        path = Path(raw).expanduser()
+        if path.is_absolute() or (not clone and not native_termux()):
+            return str(path)
+        if path.anchor or not path.parts or ".." in path.parts:
+            raise ConfigError("Choose a project folder under the Git workspace.")
+        base = Path(git_workspace_root()).resolve()
+        candidate = base / path
+        target = candidate.resolve()
+        if base not in target.parents:
+            raise ConfigError("The relative project path leaves the Git workspace.")
+        if any(part.lower() == ".git" for part in path.parts + target.relative_to(base).parts):
+            raise ConfigError("Choose a folder outside Git metadata.")
+        # A clone must fail if a directory entry already exists, even a dangling symlink.
+        return str(candidate if clone else target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ConfigError("Cannot resolve the repository folder.") from exc
 
 
 def state_dir():

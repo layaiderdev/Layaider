@@ -139,7 +139,7 @@ jobs:
           fi
           gh release create "$TAG" "$apk" "$service" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Layaider $TAG" --latest \
-            --notes "Signed Android app for Android 9 or newer. The dashboard needs the local Termux/Debian service. The matching service ZIP is also inside the APK. Back up local changes before updating the service."
+            --notes "Signed Android app for Android 9 or newer. Manage working folders and sync with GitHub directly in Open repositories. No Debian or Termux required. The included service ZIP is optional for advanced tools."
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
           {
             echo "### Layaider $TAG"

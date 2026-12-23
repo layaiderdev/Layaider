@@ -317,7 +317,7 @@ public final class DashboardActivity extends Activity {
     private void showOffline() {
         if (web != null) web.setVisibility(View.GONE);
         offline.setText("Cannot reach Layaider at " + authority
-                + ".\n\nStart the service in Debian and tap Reload, or return to Launcher to check the port.");
+                + ".\n\nStart the optional service in Termux or Debian and tap Reload, or return to Launcher to check the port.");
         offline.setVisibility(View.VISIBLE);
     }
 

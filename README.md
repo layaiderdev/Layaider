@@ -1,10 +1,16 @@
 # Layaider
 
-A self-hosted, local-first, AI-assisted development environment for mobile
-infrastructure (Termux / Debian-proot on Android). Layaider runs entirely on
-the device, with no build step, no Node toolchain, and no mandatory cloud
-service. Its only required external dependency is the AI engine you choose; with
-a local model it works fully offline.
+The [signed Android app](android/README.md) manages project folders, edits files and
+syncs working files with GitHub directly on your phone. Choose **Open repositories**
+and select **Documents** for the default `Documents/Layaider/Repositories` location.
+Follow [the workspace guide](docs/ANDROID_WORKSPACE.md) to copy projects from a laptop
+or migrate from Debian. No separate server is needed for this mode.
+
+## Optional development dashboard
+
+For local Git history, shell sessions and AI-assisted coding, the Python
+dashboard runs directly in Termux, in an existing Debian installation or on
+a Linux computer. Choose your own AI engine for assisted coding.
 
 Layaider gives you, over a phone-friendly web UI on `127.0.0.1`:
 
@@ -26,7 +32,7 @@ Layaider gives you, over a phone-friendly web UI on `127.0.0.1`:
 Stack: Python 3 standard library only (server, routing, git, sessions, storage)
 plus a dependency-free vanilla JS/CSS frontend. No frameworks to install.
 
-## Quick start
+## Start the optional service
 
 ```sh
 cd ~/layaider
@@ -41,9 +47,8 @@ Local model endpoints: [`docs/LOCAL_MODELS.md`](docs/LOCAL_MODELS.md).
 
 ## Signed Android releases
 
-The optional Android app opens this dashboard on the same device, checks GitHub for
-stable APKs and includes a service ZIP for Termux/Debian. The service stays in
-Debian. See [Android signing, release and installation](android/README.md).
+The app checks GitHub for stable APKs. A matching service ZIP is available for
+people running the optional dashboard. See [Android signing, release and installation](android/README.md).
 
 Use the full source tree including the hidden `.github` folder for the first
 workflow setup. Releases run manually from the default branch.

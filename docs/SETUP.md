@@ -1,22 +1,60 @@
 # Layaider setup
 
-Step-by-step setup for a clean Termux or Debian/proot environment on Android.
-Run one section, verify it, then move on.
+These instructions are for the optional Python dashboard and shell tools on Android.
+You can run them directly in Termux. Debian remains an option for existing users.
 
 ## 1. Prerequisites
 
-Layaider itself needs only Python 3 (3.8+), and `git` and `tmux` on `PATH`.
+Layaider itself needs only Python 3 (3.9+), and `git` and `tmux` on `PATH`.
 The AI engine is separate (see section 5).
 
-### Termux
+### Direct Termux setup
+
+For a fresh phone, run the following in the regular Termux shell. These commands
+install the service in its own directory and leave existing Debian files alone.
 
 ```sh
 pkg update
-pkg install python git tmux
+pkg install python git tmux bash openssh
+git clone https://github.com/layaiderdev/Layaider.git "$HOME/layaider-service"
+cd "$HOME/layaider-service"
+python3 main.py
 ```
 
-Most users run the AI engine inside a Debian proot (Termux's environment is
-awkward for some Python build dependencies). Install one:
+On first run, accept the installation and repository paths or choose your own.
+After setup exits, start the service with the following commands. You can repeat
+these two commands whenever you reopen Termux.
+
+```sh
+cd "$HOME/layaider-service"
+python3 main.py
+```
+
+Open the address printed by the service, normally `http://127.0.0.1:7070`. Stop
+any older service using the same port first. Skip ahead to section 4.
+
+**Repository location.** New Termux setups use `~/Layaider/Repositories` in
+Termux's private home. Each project has its own folder. In the service dashboard,
+typing `Sample` for a new repository, an existing project or a clone uses
+`~/Layaider/Repositories/Sample`. You can still select an explicit full path.
+Saved workspace choices stay in place. If the service itself is installed at
+`~/Layaider`, the default workspace becomes `~/Layaider-Repositories` to keep
+projects outside the service's own Git tree.
+
+**Moving from Debian.** Clone projects that are up to date on GitHub into the
+new workspace. For projects with unpublished changes, first back up each
+complete repository from Debian, including its hidden `.git` directory, and
+copy it into a separate new project folder. Check `git status`, the latest
+commit and the remote in each copy before retiring the old environment.
+Recreate saved connections in Termux. The old device file can contain Debian
+paths, so leave it in place. Keep live Git working trees in Termux's private
+home and use shared phone storage for transfers. The Android app and Termux
+have separate private storage.
+
+### Optional Debian / proot setup
+
+To use Debian instead, run these commands in the regular Termux shell on a
+fresh installation. Existing Debian users only need the login command.
 
 ```sh
 pkg install proot-distro
@@ -24,9 +62,7 @@ proot-distro install debian
 proot-distro login debian
 ```
 
-Run the remaining steps **inside** the Debian shell if you go this route.
-
-### Debian / proot
+Continue inside the Debian shell.
 
 ```sh
 apt-get update
@@ -65,21 +101,17 @@ python3 main.py
 ```
 
 On first run Layaider has no `config.json` yet, so it runs the interactive
-setup and then exits. You will be asked for three paths (press Enter to accept
-the default):
+setup and then exits. Press Enter to accept each default.
 
-1. **Layaider source installation root** — where these files live
-   (default: the current directory).
-2. **Debian/proot root filesystem** — the absolute host path of your container
-   root (default: `/`).
-3. **Managed Git workspace root** — where your projects are cloned/initialized
-   (default: `~/layaider-projects`). This is the global fallback; you can pick a
-   different repo per session in the UI.
+1. **Installation root** defaults to the directory containing `main.py`.
+2. **Debian/proot root** defaults to `/`. Direct Termux skips this question.
+3. **Managed Git workspace** defaults to `~/Layaider/Repositories` in direct
+   Termux or `~/layaider-projects` for the Debian flow.
 
 What it does:
 
 - validates each path (read/write test) and creates the workspace directory;
-- if Layaider is nested inside another git repository (including a root
+- in developer mode, if Layaider is nested inside another Git repository (including a root
   checkout at `/`), appends an isolation block to that repo's `.gitignore` so it
   never tracks Layaider's tree;
 - writes `config.json` and prints a summary.
@@ -118,7 +150,9 @@ and provider API keys are written to a `0600` env file under your state
 directory (outside the repo) and sourced into the session, so they never appear
 in the process list. No external tooling is required.
 
-Install aider — see the official instructions at
+Aider is optional. Its Python dependencies can be difficult to build directly
+on Android. Repository management and GitHub sync work without Aider.
+For installation see the official instructions at
 `https://aider.chat`; commonly:
 
 ```sh

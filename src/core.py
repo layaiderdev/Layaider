@@ -550,24 +550,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/themes":
             code, payload = themes.do_themes(body)
             return self._json(payload, code)
+        if path in ("/api/repo", "/api/repo/init", "/api/repo/associate"):
+            try:
+                p = config.repository_path(body.get("path") if isinstance(body, dict) else None)
+            except config.ConfigError as exc:
+                return self._json({"ok": False, "error": str(exc)}, 400)
         if path == "/api/repo":
-            p = body.get("path")
             if config.set_active(p):
                 config.add_to_catalog(p)   # record in the shared, env-tagged catalog
                 return self._json({"ok": True, "active": config.active_repo()})
             # Not switched — tell the client whether the path is a real folder that
             # simply lacks git (offer to init it in place) vs a missing/new path
             # (offer to create one), so the repo picker can prompt instead of dead-ending.
-            rp = str(Path(p).expanduser()) if isinstance(p, str) and p else ""
-            exists = bool(rp) and os.path.isdir(rp)
-            return self._json({"ok": False, "active": config.active_repo(), "path": rp,
+            exists = os.path.isdir(p)
+            return self._json({"ok": False, "active": config.active_repo(), "path": p,
                                "exists": exists,
-                               "can_init": exists and not config.is_git_repo(rp)}, 400)
+                               "can_init": exists and not config.is_git_repo(p)}, 400)
         if path == "/api/repo/init":
-            p = body.get("path")
-            if not p or not isinstance(p, str):
-                return self._json({"ok": False, "error": "bad path"}, 400)
-            rp = str(Path(p).expanduser())
+            rp = p
             if not config.is_git_repo(rp):
                 try:
                     os.makedirs(rp, exist_ok=True)
@@ -602,8 +602,7 @@ class Handler(BaseHTTPRequestHandler):
             # Declare a local path to be the SAME physical project as an existing
             # roster entry (e.g. the phone's /root/proj == Windows' Z:\root\proj).
             rid = body.get("id")
-            p = body.get("path")
-            if not rid or not isinstance(rid, str) or not p or not isinstance(p, str):
+            if not rid or not isinstance(rid, str):
                 return self._json({"ok": False, "error": "id and path required"}, 400)
             ok = config.associate_path(rid, p)
             return self._json({"ok": bool(ok), "active": config.active_repo()})

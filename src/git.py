@@ -1216,15 +1216,15 @@ def _setup_remote(action, body):
     spec["anonymous"] = spec["connectionId"] is None
 
     if action == "github-clone":
-        path = (body.get("path") or "").strip()
-        if not path:
+        path = body.get("path")
+        if not isinstance(path, str) or not path.strip():
             return _remote_result(False, "Enter a new local folder for the clone.")
-        dest = Path(path).expanduser()
-        if not dest.is_absolute():
-            dest = Path(config.git_workspace_root()) / dest
-        dest = dest.parent.resolve() / dest.name
         try:
+            dest = Path(config.repository_path(path.strip(), clone=True))
+            dest = dest.parent.resolve() / dest.name
             dest.mkdir()
+        except config.ConfigError as e:
+            return _remote_result(False, str(e))
         except OSError as e:
             return _remote_result(False, "Choose a folder that does not exist whose parent already exists. " + str(e))
         args = ["git", "clone", "--origin", remote]

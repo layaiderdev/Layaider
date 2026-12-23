@@ -4,7 +4,9 @@ This folder builds a single signed APK for Android 9 or later. Its package is `d
 
 ## What runs where
 
-The Android launcher opens the local Layaider dashboard, checks for app updates and lets you save a matching service ZIP even when Debian is stopped. The Python service, Git tools, repositories, credentials, tmux and Aider stay in your existing Termux/Debian installation. Installing the APK does not start Debian or change its files.
+Use **Open repositories** for the standalone Android workspace. Choose **Documents** to create `Documents/Layaider/Repositories` or select your own existing folder. The APK can edit files, import projects and compare and publish changes on GitHub without a background service. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md).
+
+**Open dashboard** is an optional connection to a separate Python service. Full local Git, tmux and Aider use that service, which can run directly in Termux. Existing Debian setups remain available. Installing the APK leaves their files untouched.
 
 The app reads the public stable releases of the repository that built it. The workflow embeds the GitHub owner and repository name from the checkout. No GitHub account or private token is copied to the APK. If the repository is private, download each APK manually while signed in and install it over the existing app. For automatic discovery, use a public release repository. Keep your code and credentials private unless you intend to publish them.
 
@@ -17,10 +19,10 @@ The app reads the public stable releases of the repository that built it. The wo
 
 ### If the build could not find UpdatePolicy.java
 
-Older copies of the root `.gitignore` had a line containing `DEV`. On a case-insensitive checkout it also hid the entire `android/src/dev/` package. Keep the root-only rule `/DEV` and copy all five Java files from the corrected ZIP. In PowerShell, stage the changes and verify the Git index before committing.
+Older copies of the root `.gitignore` had a line containing `DEV`. On a case-insensitive checkout it also hid the entire `android/src/dev/` package. Keep the root-only rule `/DEV` and copy all the Java files from the corrected ZIP. In PowerShell, stage the changes and verify the Git index before committing.
 
 ```powershell
-git add -- .gitignore .github/workflows/mobile.yml android/README.md android/tools/release.py android/tools/test_release.py android/src/dev/layaider/app/*.java src/update.py
+git add -- .gitignore .github/workflows/mobile.yml android/README.md android/tools/release.py android/tools/test_release.py android/tools/assemble.sh android/AndroidManifest.xml android/tests/WorkspaceFilesTest.java docs/ANDROID_WORKSPACE.md android/src/dev/layaider/app/*.java src/update.py
 py -3 android/tools/release.py --check-sources
 git diff --cached --stat
 ```
@@ -56,8 +58,8 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 2. Wait for **Test, build and sign one release** and **Publish stable GitHub release** to succeed. Check the run summary for direct download links. The short-lived CI artifact is only a transfer between jobs.
 3. In **Releases → Latest**, download `Layaider-Release-vYYYY.MM.DD.N.apk`. The other assets are a matching service ZIP and `SHA256SUMS.txt`. On Windows you can compare `Get-FileHash` for the APK with the published checksum. With Android Build Tools you can also run `apksigner verify --print-certs` against the APK and compare the SHA-256 certificate digest with your private backup's public fingerprint.
 4. Open the APK on the phone. Android may ask you to allow installs from the browser or file manager you used. Review its prompts. Keep existing installations and data if Android reports an identity mismatch.
-5. Start your Layaider service in Debian. Open Layaider on Android and set the local port if different from 7070. Select **Open dashboard**. **Open in browser** uses the browser's original notification history, preferences and colours. Android WebView keeps its own local settings and history. Saved server themes are available in either.
-6. Confirm the dashboard can select your repository, open Settings and archive and undo a test notification. Confirm **Check for updates** reports the new release is current.
+5. Leave any optional service stopped. Select **Open repositories**, choose a workspace, create a test project, save a file and reopen it after closing the APK. Confirm the file also appears in Android Files. Export it and import the ZIP into another test project.
+6. Confirm **Check for updates** reports the current release. Test **Open dashboard** separately only if you use the optional service.
 
 ## Stage 4 · Subsequent releases
 
@@ -67,11 +69,11 @@ Run the workflow again after committing your changes. It rejects a reused tag, a
 
 The launcher checks once a day when opened, with a shorter delay after connectivity errors. You can turn off daily checks or check manually. It performs no background polling. Review **Download release** and then **Install verified update**. If Android asks, allow Layaider as an installation source and return to the launcher. Confirm Android's update prompt. The app checks the expected repository, release tag, exact asset, size, GitHub SHA-256, package, newer build number, Android compatibility and matching signing certificate. It rejects drafts, prereleases and debuggable APKs.
 
-## Updating the service on the phone
+## Updating the optional service on the phone
 
-The Android launcher labels the running service and the included service separately. To bring the service forward, choose **Save service ZIP** and select a folder you can also access from Debian. Finish Aider and back up uncommitted files. In the dashboard, open **Settings → Layaider updates**, enter the absolute Debian path to the saved ZIP, select **Preview local update**, review and confirm **Install and restart**. You can also use the extracted folder. The word *Preview* here refers to reviewing changed files. Only stable APKs are distributed.
+The Android launcher labels the running service and the included service separately. To bring the service forward, choose **Save service ZIP** and select a folder you can also access from your service. Finish Aider and back up uncommitted files. In the dashboard, open **Settings → Layaider updates**, enter the absolute service-side path to the saved ZIP, select **Preview local update**, review and confirm **Install and restart**. You can also use the extracted folder. The word *Preview* here refers to reviewing changed files. Only stable APKs are distributed.
 
-For a first installation, extract the service ZIP in Debian and follow [the setup guide](../docs/SETUP.md). See [update and recovery](../docs/UPDATES.md) for local backups and Git fast-forwards. GitHub source updates follow your selected Git branch, so use the included ZIP to match a particular APK release.
+For a first installation, extract the service ZIP in Termux or Debian and follow [the setup guide](../docs/SETUP.md). See [update and recovery](../docs/UPDATES.md) for local backups and Git fast-forwards. GitHub source updates follow your selected Git branch, so use the included ZIP to match a particular APK release.
 
 ## Build and troubleshooting
 
@@ -79,7 +81,7 @@ For a first installation, extract the service ZIP in Debian and follow [the setu
 - A second job rechecks the archive hashes and tag, then publishes only the three release files at the build commit. Restrict access to the repository and allow GitHub Actions to publish releases. If publishing alone failed, inspect its log and the status of the tag. An unexpired artifact may allow rerunning just the failed job.
 - If the launcher cannot find a release, check repository visibility and **Releases → Latest**. A branch, Git tag, draft, prerelease or CI artifact alone cannot provide an update. After a repository rename, install a release built in the new repository with the same package and signing key.
 - If Android declines the installation, check Android compatibility, storage and installation permissions. Device, organisation and regional verification policies can also affect sideloading. Do not uninstall to bypass a signature warning.
-- If the local service cannot be reached, start Debian and verify its port in the browser. The APK uses only loopback for cleartext service traffic. The release client uses HTTPS.
+- If the local service cannot be reached, start the service and verify its port in the browser. The APK uses only loopback for cleartext service traffic. The release client uses HTTPS.
 
 ## Reference documentation
 
