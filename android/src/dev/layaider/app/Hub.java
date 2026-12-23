@@ -35,7 +35,8 @@ final class Hub {
     static final class Snapshot {
         final String repo, branch, head, user;
         final Map<String, String> blobs;
-        private final String tree, repoId;
+        private final String tree;
+        final String repoId;
         private final Map<String, String> modes;
         private final Map<String, Integer> sizes;
 

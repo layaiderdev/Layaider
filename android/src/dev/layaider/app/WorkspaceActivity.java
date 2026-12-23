@@ -27,6 +27,7 @@ public final class WorkspaceActivity extends Activity {
     private static final int INK=0xff15293c, SOFT=0xff506479, SEA=0xff006761, PALE=0xffddf3ef;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private SharedPreferences prefs;
+    private ShellHost.Palette palette;
     private RepoFolder storage;
     private String project, workspaceKey;
     private Map<String,byte[]> files;
@@ -39,13 +40,15 @@ public final class WorkspaceActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("workspace", MODE_PRIVATE);
+        palette = ShellHost.Palette.read(this);
         LinearLayout frame = column();
-        frame.setBackgroundColor(0xfff2f6fa);
+        frame.setBackgroundColor(palette.colour("--bg",0xfff2f6fa));
         scroll = new ScrollView(this);
         page = column();
         scroll.addView(page, -1, -2);
         frame.addView(scroll, -1, -2);
         setContentView(frame);
+        palette.system(this);
         if (Build.VERSION.SDK_INT >= 30) Modern.insets(frame);
         if (Build.VERSION.SDK_INT >= 33) Back.register(this);
         start();
@@ -91,7 +94,8 @@ public final class WorkspaceActivity extends Activity {
         scroll.scrollTo(0,0);
     }
     private TextView label(LinearLayout parent,String title,int size,int colour) {
-        TextView t=new TextView(this); t.setText(title); t.setTextSize(size); t.setTextColor(colour);
+        TextView t=new TextView(this); t.setText(title); t.setTextSize(size);
+        t.setTextColor(palette.colour(colour==SOFT?"--muted":colour==SEA?"--accent":"--text",colour));
         if (size>=18 || colour==SEA) t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         t.setPadding(0,dp(6),0,dp(5)); parent.addView(t,-1,-2); return t;
     }
@@ -101,14 +105,16 @@ public final class WorkspaceActivity extends Activity {
     }
     private LinearLayout card(String heading) {
         LinearLayout c=column(); c.setPadding(dp(16),dp(12),dp(16),dp(16));
-        GradientDrawable surface=box(0xffffffff,18); surface.setStroke(dp(1),0xffdce4eb);
+        GradientDrawable surface=box(palette.colour("--card",0xffffffff),18);
+        surface.setStroke(dp(1),palette.colour("--card-edge",0xffdce4eb));
         c.setBackground(surface); LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.topMargin=dp(12); page.addView(c,lp);
         label(c,heading,13,SEA); return c;
     }
     private void action(LinearLayout parent,String title,boolean primary,Runnable task) {
         Button b=new Button(this); b.setAllCaps(false); b.setText(title); b.setTextSize(15);
-        b.setTextColor(primary ? 0xffffffff : SEA); b.setBackground(box(primary ? SEA : PALE,11));
+        b.setTextColor(palette.colour(primary?"--primary-text":"--secondary-text",primary ? 0xffffffff : SEA));
+        b.setBackground(box(palette.colour(primary?"--primary":"--secondary",primary ? SEA : PALE),11));
         b.setPadding(dp(12),dp(9),dp(12),dp(9)); b.setMinHeight(dp(48));
         b.setOnClickListener(v->{ if(!busy) task.run(); });
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
@@ -116,7 +122,8 @@ public final class WorkspaceActivity extends Activity {
     }
     private EditText field(LinearLayout parent,String title,String value) {
         label(parent,title,14,SOFT); EditText e=new EditText(this); e.setSingleLine();
-        e.setTextColor(INK); e.setTextSize(16); e.setText(value);
+        e.setTextColor(palette.colour("--input-text",INK)); e.setBackgroundColor(palette.colour("--input",0xffeef3f7));
+        e.setPadding(dp(8),dp(9),dp(8),dp(9)); e.setTextSize(16); e.setText(value);
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         e.setSaveEnabled(false); parent.addView(e,-1,-2); return e;
     }
@@ -296,7 +303,8 @@ public final class WorkspaceActivity extends Activity {
         name.setEnabled(path==null);
         EditText text=new EditText(this);
         text.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        text.setTextColor(INK); text.setTextSize(14); text.setTypeface(Typeface.MONOSPACE);
+        text.setTextColor(palette.colour("--code-text",INK)); text.setBackgroundColor(palette.colour("--code-bg",0xffeef3f7));
+        text.setPadding(dp(8),dp(9),dp(8),dp(9)); text.setTextSize(14); text.setTypeface(Typeface.MONOSPACE);
         text.setGravity(Gravity.TOP|Gravity.START); text.setSaveEnabled(false);
         text.setText(initial); panel.addView(text,-1,dp(310));
         back=()->{ if(initial.contentEquals(text.getText())) exit.run();

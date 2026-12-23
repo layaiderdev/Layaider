@@ -1,41 +1,92 @@
-# Layaider on Android
+# Layaider on Android · 2026.12.24.1
 
-## Start without a service
+The signed APK opens directly into Harbour. Use **Repositories** to choose a project, **Files** to edit it, **Git** to record changes and **Sync** to exchange them. The location label tells you which copy you are using.
 
-Install the signed APK over the previous release. Open **Repositories → Open repositories**. The APK can read and edit projects, import and export working files and exchange changes with GitHub without starting Debian, Termux or a server. The separate **Open dashboard** button still connects to the optional Python service.
+| Label | Working files | Git history | GitHub |
+| --- | --- | --- | --- |
+| **Phone** | A folder you select in Android Files | Stored privately in the app | Exchange selected working files with GitHub |
+| **Server** | A checkout managed by the optional local service | The checkout's own Git repository | Fetch, pull and push using its Git remote and connection |
 
-1. Tap **Choose Documents**. In Android Files, open **Internal storage → Documents**. Select **Use this folder** and allow access. If you select a different parent, Layaider will create the same layout under that parent.
-2. Layaider creates **Layaider/Repositories** there. Each immediate subfolder is a project. For example, a laptop connected to the phone would see `Internal storage/Documents/Layaider/Repositories/Jabbity`.
-3. To grant access to a narrower folder, create `Documents/Layaider/Repositories` yourself. Tap **Use an existing folder** and select that exact folder. This also works with any existing collection of projects.
-4. Copy a project from your laptop, then tap **Refresh folders**. Open it and use **Refresh from disk** after a laptop edit. Finish each transfer before using the app to edit or sync.
-5. **Change folder** changes the active location without moving projects. If permission expires, use **Use an existing folder** to reconnect. Keep a separate backup. Android can remove saved permissions and connections if you clear app data or uninstall.
+You can work on phone projects with the server and Aider both off. GitHub transfers need internet access. Installing the APK leaves existing Termux and Debian installations alone.
 
-Use a local storage provider that supports reading, creating, replacing and deleting files. Some providers change filenames or restrict hidden files. The app checks the names and contents it writes and attempts to restore earlier contents if a write fails. Inspect the destination if a provider interrupts a transfer or reports that it could not restore a file.
+## Start on the phone
 
-## Move from Debian or Windows
+1. Open **Repositories** (**Repos** on a small screen). For the standard layout, choose **Documents** and allow access to **Internal storage → Documents** in Android Files. Layaider creates `Layaider/Repositories` under the folder you grant.
+2. To grant narrower access, create `Documents/Layaider/Repositories` yourself and use the existing-folder option to select that exact directory. Each immediate subfolder is a project.
+3. Create a project, import a ZIP or folder, or copy working files from your laptop to a new folder such as `Documents/Layaider/Repositories/Jabbity`. Wait for the transfer to finish, then refresh. Avoid concurrent edits from a laptop or sync provider.
+4. Open the phone project. In **Files**, create or edit a UTF-8 text file, save it and check it in **Git**. Refresh after external edits.
 
-Keep the old repository and back up the complete checkout, including hidden Git metadata, before moving. Check for unpushed branches, stashes, local commits, untracked work and configuration. A working-file ZIP does not preserve local Git history or executable bits.
+Use a local storage provider that can read, create, replace and delete files. Some providers hide files or change names. If a write fails, inspect the destination before retrying. If permission expires, reconnect using the same folder and selection method.
 
-- **Already current on GitHub** — use **Get from GitHub**, inspect the account and branch and download into a new project folder. Empty repositories work too. The APK offers to create a linked local folder for the first files.
-- **Local work is newer** — copy just the working files into a new project folder or use **Import ZIP or folder**. For a wrapped archive, select **Use contents** when the wrapper is the intended project root. Connect to the existing GitHub repository and review your changes before pushing.
-- **Downloaded a new version of an existing project** — open the project, then **Import ZIP or folder changes**. New files start selected. Deliberately select each existing file to replace. Files missing from the incoming archive stay on disk. Export a backup before any large replacement.
-- **Need full Git** — keep a separate checkout with its original `.git` for local commits, history, remotes, branch switching, merges and stashes. See [Termux instructions](SETUP.md) for the optional dashboard. The default direct-Termux workspace `~/Layaider/Repositories` is private to Termux and physically separate from the Android Documents folder. Avoid maintaining two unsynchronised copies.
+### Bring over an existing project
 
-Do not move the entire old app installation or signing folder into a project. Keep `.env`, access tokens, `~/.layaider`, private keys and device configuration separate. Do not remove the old installation until you have confirmed your work is present elsewhere.
+Back up the original checkout including `.git`. Check for local commits, unpushed branches, stashes and untracked work. Phone projects skip any existing `.git` directory and start an independent history. To keep working with an existing Git history, use a server checkout or desktop Git.
 
-## Edit and sync
+- **GitHub is current.** Download the branch's working files into a new project. Make a first phone commit to record that starting point.
+- **Your laptop or Debian copy is ahead.** Import its working files into a new project. Compare them with GitHub before publishing. Keep credentials, signing keys and personal configuration outside the project.
+- **You have an updated ZIP or folder.** Open the existing project, back it up and import the changes. For an archive with one outer folder, check whether to remove that wrapper. Review additions and replacements. Missing paths stay on disk.
 
-Open a project to see working files, filter paths, edit UTF-8 text or create a nested path such as `src/main.py`. Use **Export ZIP** to save a copy of the loaded files outside the project. Exports include private files if they are present, with the exception of Git metadata. Refresh first to include PC edits.
+## Record work offline
 
-Enter `owner/repository` or a GitHub HTTPS URL. Leave the branch blank for the default or enter an existing branch. Public downloads work anonymously. Private access and pushes require a GitHub token for the selected account. Enter it only in the token field. Layaider verifies the login and shows it in the review. The token is kept in memory for that review. Start a fresh connection to change identities.
+Phone Git starts on `main`. Select changed files, check the author name and email, enter a message and commit. Unselected changes stay pending. You can inspect recent history, create a branch from the current commit, switch branches and merge.
 
-- Use repository **Contents** read access to fetch private files and write access to publish. Modifying workflow files also needs permission for workflows. Repository rules still apply.
-- Use **Create private GitHub repository** for a new empty repository under your personal account. This needs permission to create repositories. Review the name before confirming. Creating it sends no project files. You can also create a repository on GitHub first and then connect.
-- **Review pull** downloads and verifies the selected revision. Only selected files are applied. **Review push** displays additions and replacements. Select files explicitly and inspect the destination, account, branch, commit message and final list. The APK excludes common credential filenames and build outputs, but does not interpret `.gitignore` or detect every secret. Check every file before publishing.
-- The two directions compare file contents. A difference can mean a local edit, a remote edit or both. Check GitHub first when another computer has made changes. There is no automatic merge, deletion or force push. A replacement can overwrite your current version of that file. A first push with multiple files to an empty repository uses two commits. If interrupted, check GitHub before retrying.
+- Commit or stash pending changes before switching, merging or restoring a stash. Review the full file list. These actions can replace or remove working files.
+- A named stash saves the eligible working files and returns them to the committed state. Restoring a stash applies its whole snapshot. Check the current branch first, especially if you have made more commits since saving it.
+- Merges support fast-forwards and simple three-way merges by file. Different edits to the same file stop the merge, even on separate lines. Resolve conflicts with desktop Git if needed.
 
-## Limits
+## Save both backups
 
-This mode manages working files with GitHub history online. It skips `.git` and does not run project code. Use the optional service or desktop Git for local Git operations, submodules, links, Git LFS, large projects and shell tools. The editor accepts UTF-8 text up to 256 KiB. Working snapshots support up to 2,000 files, 8 MiB each, 24 MiB total and 32 path components. ZIP limits apply to expanded content. Avoid case-only name differences.
+**Before moving or renaming a folder, clearing app data or uninstalling, save both exports outside the project and copy them off the phone.** Phone history is associated with the selected workspace and project name. A move, rename or different folder grant can make existing history appear missing. Clearing data or uninstalling removes app-private history.
 
-APK updates use the same stable release channel. The service ZIP is optional. An APK upgrade does not move files from another app or change your old Debian installation.
+| Export | Includes | How to recover |
+| --- | --- | --- |
+| **Export ZIP** | Current working files, including uncommitted edits and potentially sensitive files. Excludes `.git`. | Import the ZIP into a new phone project or extract it on a computer. |
+| **Export bundle** | Phone commits, branches and named stashes. Requires a first commit. Uncommitted edits outside a stash stay out of the bundle. | Use desktop Git. The APK has no bundle importer in this release. |
+
+On a computer with Git, replace `Project.bundle` with the saved filename. Choose a new directory for the restored checkout.
+
+```sh
+git bundle list-heads Project.bundle
+git clone Project.bundle restored
+git -C restored fsck --full
+```
+
+A normal clone checks out the active branch and keeps the others as remote-tracking branches. If the list shows `refs/layaider/stashes/`, recover those extra references from the same bundle as well. These are named snapshots outside the standard Git stash list.
+
+```sh
+git -C restored fetch origin "refs/layaider/stashes/*:refs/layaider/stashes/*"
+git -C restored for-each-ref refs/layaider/stashes/
+```
+
+Check the files and history before retiring the old copy. Compare your working ZIP separately to recover edits made since the last commit.
+
+## Sync a phone project with GitHub
+
+**Phone sync compares working files.** A push creates new commits on GitHub from the files you select, including uncommitted edits. A pull writes selected files to your phone. Neither action transfers phone commits, branches or stashes. Switching phone branches does not switch the linked GitHub target.
+
+1. Enter `owner/repository` or a GitHub.com HTTPS URL. Leave the branch blank for the default or choose an existing branch. Public downloads can be anonymous. For private access or a push, enter a token for the intended account. Verify the login, repository and branch in the review. The phone commit author and GitHub account are independent.
+2. For an empty GitHub repository, use its default branch and add files locally. You can also confirm creation of an empty private repository under your personal account. Creation sends no files. A first push of multiple files creates two commits. If interrupted, inspect GitHub before retrying.
+3. If another device changed the project, back up your work and review a pull first. A difference can represent edits on either side. Choose only the files to add or replace. Commit the resulting phone changes if you want a local checkpoint.
+4. Review a push and check every selected path and the commit message before confirming. This flow does not delete files, merge conflicting edits or force-push. If the branch changed or a review expired, compare again.
+
+Use GitHub **Contents** read access for private downloads and write access to publish. Workflow changes and creating repositories require additional permissions. Branch rules still apply. Common private and generated filenames are excluded from phone commits and pushes. Phone Git does not interpret `.gitignore` or detect every secret.
+
+## Connect the optional server
+
+Use the matching **2026.12.24.1** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
+
+**Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** means the service lacks the interface needed for the shared screens. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
+
+- In **Repositories**, check the **Server** label and the active checkout. Other dashboard sessions share this server selection. If the service restarts or the active repository changes, reconnect and review again.
+- Termux normally stores projects in `~/Layaider/Repositories`. This is separate from Android Documents even if project names match. To copy work between them, review the source, destination and selected files. Transfers add or replace working files, leaving both Git histories and files missing from the source alone. Commit at the destination separately.
+- Open **Advanced dashboard** or **Advanced tools** for the full service interface, including [server GitHub setup](GIT_SYNC.md) and Aider tools. If the service is older, use **Save service ZIP** and [update the service](UPDATES.md) through its existing dashboard. APK and service updates are separate.
+
+## Colours, updates and limits
+
+Use **Settings → Colours & themes** or the palette button. Start with Harbour, Dark or Paper. Use **Pick element** to find a colour role and check **Contrast** after edits. A shared role changes all elements that use it. Save a named theme on the phone before changing presets, or export it as JSON to use elsewhere.
+
+The APK applies your palette to both project locations and its recovery tools. Android controls system pickers and installation prompts. A separately opened browser dashboard keeps its own preferences.
+
+Open **Updates** to check for a new release. The [Android release guide](../android/README.md) covers stable APK updates and recovery tools. Install signed updates over the existing app to retain app data.
+
+Phone snapshots allow up to 2,000 files, 8 MiB each, 24 MiB total and 32 path components. ZIP limits apply to expanded content. The phone editor accepts UTF-8 text up to 256 KiB. Avoid case-only filename differences. Phone history records regular files without executable bits. Use desktop Git for large checkouts, symlinks, submodules or Git LFS.

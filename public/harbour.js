@@ -79,6 +79,10 @@ ${trees}
 <path stroke="var(--deep)" fill="none" stroke-linecap="round" stroke-width="1.7" d="M348 37q7-2 11 4 2-7 9-8M385 58q5 0 8 3 1-5 6-6M465 48q6 0 8 4 1-5 6-5"/>
 <rect width="309" height="220" fill="url(#fade)"/></svg>`}
 
+if (document.documentElement.hasAttribute('data-desk')) {
+  window.HarbourArt = {icon:I,landscape:harbour};
+  return;
+}
 const id=name=>document.getElementById(name);
 const slot=id('repoSlot'),switcher=document.querySelector('.repobar-wrap'),drawerNode=id('drawer');
 const home = () => document.body.dataset.view==='status';

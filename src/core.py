@@ -12,6 +12,7 @@ import os
 import re
 import json
 import time
+import threading
 import socket
 import shutil
 import zipfile
@@ -19,12 +20,15 @@ import mimetypes
 import subprocess
 import concurrent.futures
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config
 
 START_TS = int(time.time() * 1000)
+# The selection is shared across clients. Serialise selection changes with
+# validation and mutations, including legacy browser clients which omit headers.
+_MUTATION_LOCK = threading.RLock()
 
 
 class PathValidationError(ValueError):
@@ -222,6 +226,7 @@ import bashrc
 import scan
 import themes
 import update
+import workcopy
 
 
 # --- request origin guard (DNS-rebinding + cross-site defense) ---------------
@@ -292,6 +297,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, obj, code=200):
         self._send(code, "application/json", json.dumps(obj).encode())
+
+    def _matches_source(self, repo, *, required=False):
+        boots = self.headers.get_all("X-Layaider-Boot", [])
+        repos = self.headers.get_all("X-Layaider-Repo", [])
+        if not boots and not repos:
+            return not required
+        if boots != [str(START_TS)] or len(repos) != 1:
+            return False
+        try:
+            return unquote(repos[0], errors="strict") == repo
+        except UnicodeError:
+            return False
+
+    def _source_changed(self):
+        return self._json({"ok": False, "error": "Server or repository changed. Refresh and review the selection."}, 409)
 
     def _sse_aider_stream(self):
         # Server-Sent Events: tail config.live_log() and push new bytes as they appear. Each event's
@@ -365,16 +385,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "text/plain", b"forbidden")
         parsed = urlparse(self.path)
         path, q = parsed.path, parse_qs(parsed.query)
-        if path.startswith(("/api/files/", "/api/git/", "/api/sync/")) or path == "/api/status":
+        if path == "/api/workcopy":
+            with _MUTATION_LOCK, config.repository_snapshot() as repo:
+                if not repo or q.get("repo") != [repo] or not self._matches_source(repo):
+                    return self._source_changed()
+                code, payload = workcopy.transfer(repo)
+            return self._json(payload, code)
+        if path.startswith(("/api/files/", "/api/git/", "/api/sync/")) or path in (
+                "/api/status", "/api/aider/history", "/api/scan"):
             with config.repository_snapshot() as repo:
-                if parse_qs(parsed.query, keep_blank_values=True).get("expectedRepo", [repo])[0] != repo:
-                    return self._json({"error": "Repository changed. Refresh and review the selection."}, 409)
+                if (parse_qs(parsed.query, keep_blank_values=True).get("expectedRepo", [repo]) != [repo]
+                        or not self._matches_source(repo)):
+                    return self._source_changed()
                 return self._get_response(path, q)
         return self._get_response(path, q)
 
     def _get_response(self, path, q):
         if path == "/api/ping":
             return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
+                               "unifiedVersion": 1, "activeRepo": config.active_repo(),
                                "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
         if path == "/api/update/status":
             return self._json({"version": update.VERSION, "pid": os.getpid(), **update.status(config.state_dir())})
@@ -529,12 +558,31 @@ class Handler(BaseHTTPRequestHandler):
         if not self._origin_ok():
             return self._send(403, "text/plain", b"forbidden")
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b"{}"
         try:
-            body = json.loads(raw or b"{}")
-        except Exception:
-            body = {}
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0:
+                raise ValueError
+            if path in ("/api/workcopy", "/api/files/save") and length > workcopy.MAX_BODY:
+                return self._json({"ok": False, "error": "Request exceeds 35 MiB."}, 413)
+            raw = self.rfile.read(length) if length else b"{}"
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return self._json({"ok": False, "error": "Expected a JSON object."}, 400)
+        with _MUTATION_LOCK:
+            repo = config.active_repo()
+            if not self._matches_source(repo, required=path == "/api/workcopy"):
+                return self._source_changed()
+            if "X-Layaider-Boot" in self.headers:
+                if body.get("expectedRepo", repo) != repo:
+                    return self._source_changed()
+                if path.startswith(("/api/files/", "/api/git/")) or path in (
+                        "/api/sync/identity", "/api/sync/target-delete", "/api/sync/target-save"):
+                    body.setdefault("expectedRepo", repo)
+            return self._post_response(path, body)
+
+    def _post_response(self, path, body):
         if path in ("/api/update/preview", "/api/update/apply"):
             try:
                 return self._json(update.dispatch(path.rsplit("/", 1)[-1], body))
@@ -543,6 +591,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": str(error)}, 400)
         if update.status(config.state_dir()).get("phase") in update.IN_PROGRESS:
             return self._json({"ok": False, "error": "Layaider is installing an update."}, 409)
+        if path == "/api/workcopy":
+            with config.repository_snapshot() as repo:
+                if not repo or body.get("repo") != repo:
+                    return self._source_changed()
+                if session.aider_status()["active"]:
+                    return self._json({"ok": False, "error": "locked", "reason": "aider is running"}, 423)
+                code, payload = workcopy.transfer(repo, body)
+                return self._json(payload, code)
         if path.startswith(("/api/files/", "/api/git/")) or path in (
                 "/api/sync/identity", "/api/sync/target-delete", "/api/sync/target-save"):
             if not isinstance(body, dict) or not body.get("expectedRepo"):

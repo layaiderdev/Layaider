@@ -18,6 +18,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -31,7 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
-/** The launcher stays usable independently of Debian and the dashboard. */
+/** Open the installed interface immediately. Native recovery stays available without WebView. */
 public final class MainActivity extends Activity {
     private static final int INK = 0xff15293c, SEA = 0xff056a68, SLATE = 0xff55697b;
     private static final int WHITE = 0xffffffff, PALE = 0xffdff3ef, WALL = 0xfff2f6fa;
@@ -49,6 +50,13 @@ public final class MainActivity extends Activity {
     private boolean downloaded, busy;
     private int port;
     private String namespace;
+    private WorkspaceBridge bridge;
+    private ShellHost shell;
+    private ShellHost.Palette palette;
+    private FrameLayout stage;
+    private ScrollView recovery;
+    private TextView recoveryMessage;
+    private final java.util.List<Runnable> repaints = new java.util.ArrayList<>();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -60,14 +68,16 @@ public final class MainActivity extends Activity {
         } catch (Exception error) {
             Toast.makeText(this,"Release information is missing. Reinstall from GitHub.",Toast.LENGTH_LONG).show();
         }
-        ScrollView root = new ScrollView(this);
-        root.setBackgroundColor(WALL);
-        root.setFillViewport(true);
-        if (Build.VERSION.SDK_INT >= 30) Modern.insets(root);
+        palette = ShellHost.Palette.read(this);
+        stage = new FrameLayout(this);
+        recovery = new ScrollView(this);
+        recovery.setVisibility(View.GONE);
+        recovery.setFillViewport(true);
+        stage.addView(recovery,-1,-1);
         container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(16),dp(24),dp(16),dp(20));
-        root.addView(container,-1,-2);
+        recovery.addView(container,-1,-2);
         limitWidth();
         LinearLayout title = new LinearLayout(this);
         title.setGravity(Gravity.CENTER_VERTICAL);
@@ -77,6 +87,9 @@ public final class MainActivity extends Activity {
         TextView heading = text(title,"Layaider",28,INK,true);
         heading.setPadding(dp(12),0,0,0);
         container.addView(title,-1,-2);
+
+        recoveryMessage = text(container,"Workspace recovery",16,SLATE,false);
+        button(container,"Return to Layaider",true,v -> openShell());
 
         LinearLayout workspace = card();
         text(workspace,"ON THIS PHONE",12,SEA,true);
@@ -96,7 +109,7 @@ public final class MainActivity extends Activity {
             install = button(android,"Install update",true,v -> beginInstall());
             auto = new CheckBox(this);
             auto.setText("Check daily when I open Layaider");
-            auto.setTextColor(INK);
+            repaints.add(() -> auto.setTextColor(palette.colour("--text",INK)));
             auto.setTextSize(14);
             auto.setMinHeight(dp(48));
             auto.setChecked(preferences.getBoolean("automatic",true));
@@ -112,7 +125,7 @@ public final class MainActivity extends Activity {
         LinearLayout server = card();
         text(server,"OPTIONAL TOOLS",12,SEA,true);
         text(server,"Service dashboard",19,INK,true);
-        connection = text(server,"For local Git, shell sessions and Aider. Start a separate Layaider service to use these tools.",15,SLATE,false);
+        connection = text(server,"Connect to an optional local service for additional development tools.",15,SLATE,false);
         address = button(server,"",false,v -> settings());
         address.setContentDescription("Change local service port");
         button(server,"Check service",false,v -> probe());
@@ -124,7 +137,99 @@ public final class MainActivity extends Activity {
             button(server,"Save service ZIP",false,v -> saveService());
             button(server,"Setup and update help",false,v -> help());
         }
-        setContentView(root);
+        setContentView(stage);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            Modern.insets(stage);
+        }
+        if (Build.VERSION.SDK_INT >= 33) SystemBack.attach(this);
+        paint();
+        openShell();
+    }
+
+    private void paint() {
+        stage.setBackgroundColor(palette.colour("--bg",WALL));
+        recovery.setBackgroundColor(palette.colour("--bg",WALL));
+        palette.system(this);
+        for (Runnable paint : repaints) paint.run();
+    }
+
+    private void openShell() {
+        try {
+            if (bridge == null) bridge = new WorkspaceBridge(this);
+            if (shell == null) shell = new ShellHost(this,stage);
+            recovery.setVisibility(View.GONE);
+            shell.open(palette.colour("--bg",WALL));
+        } catch (Exception | LinkageError failure) {
+            showRecovery("Could not initialise the Android workspace. Retry or use the tools below.");
+        }
+    }
+    void showRecovery(String message) {
+        if (shell != null && shell.visible()) shell.hide();
+        recoveryMessage.setText(message);
+        recovery.setVisibility(View.VISIBLE);
+        recovery.scrollTo(0,0);
+    }
+
+    private static final class SystemBack {
+        static void attach(MainActivity a) {
+            a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,a::back);
+        }
+    }
+
+    private void back() {
+        if (shell != null && shell.visible()) shell.back();
+        else finish();
+    }
+    @Override public void onBackPressed() { back(); }
+
+    private JSONObject updateState() throws org.json.JSONException {
+        return new JSONObject().put("version",client == null ? "" : client.version)
+                .put("repo",client == null ? "" : client.repo)
+                .put("status",client == null ? "Update information is missing." : updateMessage.getText().toString())
+                .put("available",available == null ? "" : available.version)
+                .put("downloaded",downloaded).put("busy",busy)
+                .put("automatic",preferences.getBoolean("automatic",true)).put("port",port)
+                .put("serviceStatus",serviceMessage == null ? "" : serviceMessage.getText().toString());
+    }
+
+    void request(String operation, JSONObject args, WorkspaceBridge.Reply reply) throws Exception {
+        switch (operation) {
+            case "theme":
+                palette = new ShellHost.Palette(args);
+                palette.save(this);
+                paint();
+                reply.ok(true);
+                return;
+            case "recovery":
+                reply.ok(true);
+                showRecovery("Recovery tools are available while the workspace is hidden.");
+                return;
+            case "advanced":
+                int requested = args.has("port") ? args.getInt("port") : port;
+                if (requested < 1 || requested > 65535) {
+                    reply.error("Use a port from 1 to 65535.");
+                    return;
+                }
+                port = requested;
+                preferences.edit().putInt("port",port).apply();
+                setAddress();
+                startActivity(new Intent(this,DashboardActivity.class).putExtra("port",port));
+                reply.ok(true);
+                return;
+            case "updates": reply.ok(updateState()); return;
+            case "automatic": case "check": case "download": case "install": case "serviceZip":
+                if (client == null) { reply.error("Update information is missing."); return; }
+                if ("automatic".equals(operation)) auto.setChecked(args.getBoolean("enabled"));
+                if ("check".equals(operation)) checkUpdates(true);
+                if ("download".equals(operation)) download();
+                if ("install".equals(operation)) beginInstall();
+                if ("serviceZip".equals(operation)) saveService();
+                reply.ok(updateState());
+                return;
+            default: bridge.request(operation,args,reply);
+        }
     }
 
     private void setAddress() { address.setText("127.0.0.1:" + port + "    ·    Change port"); }
@@ -149,13 +254,23 @@ public final class MainActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         location.setText(getSharedPreferences("workspace", MODE_PRIVATE).getString("label","Choose a folder to get started"));
+        if (shell != null) shell.resume();
         InstallResult.resume(this);
         if (client == null) return;
         controls();
         if (auto.isChecked() && !downloaded) checkUpdates(false);
     }
-    @Override public void onPause() { InstallResult.pause(this); super.onPause(); }
-    @Override protected void onDestroy() { local.shutdownNow(); super.onDestroy(); }
+    @Override public void onPause() {
+        InstallResult.pause(this);
+        if (shell != null) shell.pause();
+        super.onPause();
+    }
+    @Override protected void onDestroy() {
+        if (shell != null) shell.close();
+        if (bridge != null) bridge.close();
+        local.shutdownNow();
+        super.onDestroy();
+    }
 
     private void probe() {
         final int target = port;
@@ -320,7 +435,11 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if (request != SAVE_SERVICE || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request != SAVE_SERVICE) {
+            if (bridge != null) bridge.activityResult(request,result,data);
+            return;
+        }
+        if (client == null || result != RESULT_OK || data == null || data.getData() == null) return;
         final Uri target = data.getData();
         if (!"content".equals(target.getScheme())) return;
         serviceMessage.setText("Saving service ZIP…");
@@ -376,15 +495,20 @@ public final class MainActivity extends Activity {
     private LinearLayout card() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18),dp(14),dp(18),dp(18));
-        GradientDrawable surface = rounded(WHITE,18);
-        surface.setStroke(dp(1),0xffdde5ed); box.setBackground(surface);
+        repaints.add(() -> {
+            GradientDrawable surface = rounded(palette.colour("--card",palette.colour("--surface",WHITE)),18);
+            surface.setStroke(dp(1),palette.colour("--card-edge",0xffdde5ed));
+            box.setBackground(surface);
+        });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
         params.topMargin = dp(16); container.addView(box,params);
         return box;
     }
     private TextView text(LinearLayout parent,String value,int size,int colour,boolean bold) {
         TextView label = new TextView(this);
-        label.setTextSize(size); label.setTextColor(colour); label.setText(value);
+        label.setTextSize(size); label.setText(value);
+        String role = colour == SLATE ? "--muted" : colour == SEA ? "--accent" : "--text";
+        repaints.add(() -> label.setTextColor(palette.colour(role,colour)));
         label.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif",Typeface.NORMAL));
         label.setPadding(0,dp(4),0,dp(4));
         parent.addView(label,-1,-2);
@@ -393,7 +517,10 @@ public final class MainActivity extends Activity {
     private Button button(LinearLayout box,String title,boolean primary,View.OnClickListener onClick) {
         Button button = new Button(this);
         button.setAllCaps(false); button.setText(title); button.setTextSize(15);
-        button.setTextColor(primary ? WHITE : SEA); button.setBackground(rounded(primary ? SEA : PALE,11));
+        repaints.add(() -> {
+            button.setTextColor(palette.colour(primary ? "--primary-text" : "--secondary-text",primary ? WHITE : SEA));
+            button.setBackground(rounded(palette.colour(primary ? "--primary" : "--secondary",primary ? SEA : PALE),11));
+        });
         button.setMinHeight(dp(48)); button.setPadding(dp(10),dp(9),dp(10),dp(9));
         button.setOnClickListener(onClick);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);

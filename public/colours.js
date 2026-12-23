@@ -70,6 +70,7 @@
     }
     root.style.colorScheme = state.preset === 'dark' ? 'dark' : 'light';
     root.dataset.palette = state.preset;
+    if (window.DeskTheme) window.DeskTheme.changed(snapshot('Active'));
     // Keep a visible way back to the editor even after a reload on a phone.
     root.toggleAttribute('data-palette-recovery',ratioFor('--header-text','--header') < 3);
   }
@@ -383,7 +384,7 @@
       ['--surface','--text','--accent','--info'].map(role => '<i style="background:' + resolve(role,empty(k)) + '"></i>').join('') +
       '</span>' + title + '</button>').join('') +
       '</div><p>Choose a palette to start fresh. Undo brings your edits back.</p>' +
-      '<h3>Saved on this Layaider server</h3><div class="hc-save"><input maxlength="60" id="hcName" placeholder="Theme name" ' +
+      '<h3>Saved on this ' + (window.DeskTheme?'device':'Layaider server') + '</h3><div class="hc-save"><input maxlength="60" id="hcName" placeholder="Theme name" ' +
       'aria-label="Theme name"><button id="hcSave">Save theme</button></div><div id="hcFiles">Loading themes…</div>' +
       '<h3>Transfer between devices</h3><div class="hc-transfer"><button id="hcUpload">Import JSON</button>' +
       '<input id="hcImport" type="file" accept=".json,application/json" hidden><button id="hcExport">Export JSON</button></div>' +
@@ -391,6 +392,7 @@
     refreshNamed();
   }
   async function api(url, body) {
+    if (window.DeskTheme) return window.DeskTheme.named(url,body);
     const options = {cache:'no-store'};
     if (body) Object.assign(options, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const r = await fetch('/api/themes' + url, options);
@@ -451,11 +453,12 @@
     if (existing && !window.confirm('Replace the saved theme “' + name + '”?')) return;
     runAction(b, async () => {
       await api('',{...snapshot(name),op:'save',replace:!!existing});
-      return () => {note('Saved “' + name + '” on this server.'); refreshNamed();};
+      return () => {note('Saved “' + name + '” on this ' + (window.DeskTheme?'device.':'server.')); refreshNamed();};
     });
   }
   function exportFile() {
     const name = $('hcName').value.trim().replace(/[^A-Za-z0-9 _-]/g,'') || presets[state.preset];
+    if (window.DeskTheme) {window.DeskTheme.export(snapshot(name)).then(()=>note('Theme exported.'),e=>note(e.message));return;}
     const blob = new Blob([JSON.stringify(snapshot(name),null,2)],{type:'application/json'});
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -515,7 +518,7 @@
       case 'hcPick': beginPick(); break;
       case 'hcSave': saveNamed(b); break;
       case 'hcExport': exportFile(); break;
-      case 'hcUpload': $('hcImport').click(); break;
+      case 'hcUpload': if (window.DeskTheme) runAction(b,async()=>{const d=await window.DeskTheme.import();return ()=>loaded(d);}); else $('hcImport').click(); break;
       case 'hcUndo':
       case 'hcRedo': {
         const previous = b.id === 'hcUndo';
@@ -630,5 +633,5 @@
       if (editor && editor.open) {show(tab);note('Colours changed in another tab.');}
     } catch (_) {}
   });
-  window.HarbourColours = {cardHTML,wire,open};
+  window.HarbourColours = {cardHTML,wire,open,snapshot,apply:d=>commit(decode(d)),check:decode};
 })();

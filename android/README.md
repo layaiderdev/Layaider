@@ -1,12 +1,15 @@
-# Layaider Android release guide
+# Layaider Android release guide · 2026.12.24.1
 
 This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. GitHub Actions runs only when you manually start **Layaider Android release** on the default branch. The published files use the version in `src/update.py`.
 
 ## What runs where
 
-Use **Open repositories** for the standalone Android workspace. Choose **Documents** to create `Documents/Layaider/Repositories` or select your own existing folder. The APK can edit files, import projects and compare and publish changes on GitHub without a background service. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md).
+Harbour opens directly in the signed APK. The installed interface shares **Repositories**, **Files**, **Git**, **Sync** and the palette in **Settings → Colours & themes** across phone and server projects. Check the location label before each operation.
 
-**Open dashboard** is an optional connection to a separate Python service. Full local Git, tmux and Aider use that service, which can run directly in Termux. Existing Debian setups remain available. Installing the APK leaves their files untouched.
+- **Phone** works offline for editing, commits, history, branches, simple merges and named stashes. Choose Documents for the default `Documents/Layaider/Repositories` workspace. Phone sync uses GitHub over HTTPS to exchange selected working files. A push creates new commits on GitHub independently of phone history.
+- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.24.1` service for this release. The existing **Advanced dashboard** remains available for additional development tools. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
+
+**Back up phone projects before clearing data, uninstalling, moving or renaming a folder.** Use **Export ZIP** for working files and, after the first commit, **Export bundle** for the Git history stored privately in the app. Store both outside the project. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md) for recovery commands and transfer limits.
 
 The app reads the public stable releases of the repository that built it. The workflow embeds the GitHub owner and repository name from the checkout. No GitHub account or private token is copied to the APK. If the repository is private, download each APK manually while signed in and install it over the existing app. For automatic discovery, use a public release repository. Keep your code and credentials private unless you intend to publish them.
 
@@ -19,15 +22,17 @@ The app reads the public stable releases of the repository that built it. The wo
 
 ### If the build could not find UpdatePolicy.java
 
-Older copies of the root `.gitignore` had a line containing `DEV`. On a case-insensitive checkout it also hid the entire `android/src/dev/` package. Keep the root-only rule `/DEV` and copy all the Java files from the corrected ZIP. In PowerShell, stage the changes and verify the Git index before committing.
+Older copies of the root `.gitignore` had a line containing `DEV`. On a case-insensitive checkout it also hid the entire `android/src/dev/` package. Keep the root-only rule `/DEV` and copy all the Java files from the corrected ZIP. In PowerShell, check which files changed. Stage the reviewed release files and verify the Git index before committing. Narrow the file patterns below if you have unrelated local changes.
 
 ```powershell
-git add -- .gitignore .github/workflows/mobile.yml android/README.md android/tools/release.py android/tools/test_release.py android/tools/assemble.sh android/AndroidManifest.xml android/tests/WorkspaceFilesTest.java docs/ANDROID_WORKSPACE.md android/src/dev/layaider/app/*.java src/update.py
+git status --short
+git add -- .gitignore .github/workflows/mobile.yml android/README.md android/tools/*.py android/tools/*.sh android/AndroidManifest.xml android/tests/*.java android/src/dev/layaider/app/*.java
+git add -- README.md docs/ANDROID_WORKSPACE.md public/desk* public/colours.js public/harbour.js public/palette.js public/index.html src/update.py src/core.py src/git.py src/workcopy.py tests/test_security.py
 py -3 android/tools/release.py --check-sources
 git diff --cached --stat
 ```
 
-Review the staged files, commit and push to `main`, then start **Run workflow** on the new commit. Re-running the old job uses the original checkout. Keep the existing signing key and GitHub secrets.
+Review the staged files, commit and push to the default branch, then start **Run workflow** on the new commit. Re-running the old job uses the original checkout. Keep the existing signing key and GitHub secrets.
 
 ## Stage 2 · Create the permanent signing identity once
 
@@ -58,20 +63,22 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 2. Wait for **Test, build and sign one release** and **Publish stable GitHub release** to succeed. Check the run summary for direct download links. The short-lived CI artifact is only a transfer between jobs.
 3. In **Releases → Latest**, download `Layaider-Release-vYYYY.MM.DD.N.apk`. The other assets are a matching service ZIP and `SHA256SUMS.txt`. On Windows you can compare `Get-FileHash` for the APK with the published checksum. With Android Build Tools you can also run `apksigner verify --print-certs` against the APK and compare the SHA-256 certificate digest with your private backup's public fingerprint.
 4. Open the APK on the phone. Android may ask you to allow installs from the browser or file manager you used. Review its prompts. Keep existing installations and data if Android reports an identity mismatch.
-5. Leave any optional service stopped. Select **Open repositories**, choose a workspace, create a test project, save a file and reopen it after closing the APK. Confirm the file also appears in Android Files. Export it and import the ZIP into another test project.
-6. Confirm **Check for updates** reports the current release. Test **Open dashboard** separately only if you use the optional service.
+5. With the service stopped, open **Repositories** and choose a phone workspace. Create a test project and save a file. Commit it in **Git**, then reopen the app. Confirm the file appears in Android Files and that the commit appears in the app. Test both export formats outside the project.
+6. Change a colour in **Settings → Colours & themes** and check that it survives reopening. Check for stable updates. If you use the service, connect to the matching build, confirm that the selected repository is labelled **Server**, then check that phone projects remain available with the service stopped.
 
 ## Stage 4 · Subsequent releases
 
-Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.23.2` use `2026.12.23.3` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
+Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.24.1` use `2026.12.24.2` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
 
 Run the workflow again after committing your changes. It rejects a reused tag, an existing draft for this version or a number below a published stable release. Keep published versions intact. If publication failed, check Releases and Tags for a partially created draft before retrying. Pick a fresh number if the tag is occupied.
 
-The launcher checks once a day when opened, with a shorter delay after connectivity errors. You can turn off daily checks or check manually. It performs no background polling. Review **Download release** and then **Install verified update**. If Android asks, allow Layaider as an installation source and return to the launcher. Confirm Android's update prompt. The app checks the expected repository, release tag, exact asset, size, GitHub SHA-256, package, newer build number, Android compatibility and matching signing certificate. It rejects drafts, prereleases and debuggable APKs.
+By default the app checks once a day when opened, with a shorter delay after connectivity errors. You can turn off daily checks or check manually. It performs no background polling. Download the release, review it and choose to install the verified update. If Android asks, allow Layaider as an installation source and return to Layaider. Confirm Android's update prompt. The app checks the expected repository, release tag, exact asset, size, GitHub SHA-256, package, newer build number, Android compatibility and matching signing certificate. It rejects drafts, prereleases and debuggable APKs.
 
 ## Updating the optional service on the phone
 
-The Android launcher labels the running service and the included service separately. To bring the service forward, choose **Save service ZIP** and select a folder you can also access from your service. Finish Aider and back up uncommitted files. In the dashboard, open **Settings → Layaider updates**, enter the absolute service-side path to the saved ZIP, select **Preview local update**, review and confirm **Install and restart**. You can also use the extracted folder. The word *Preview* here refers to reviewing changed files. Only stable APKs are distributed.
+Installing an APK updates the installed workspace. It leaves your separate service installation untouched. If an older service responds but the shared screens cannot connect, choose **Save service ZIP**. Save the archive where your service can read it. Finish Aider and back up local edits.
+
+Open the existing dashboard in a browser at the address printed by the running service. In **Settings → Layaider updates**, enter the absolute service-side path to the saved ZIP or its extracted folder. Select **Preview local update**, review the changes and confirm **Install and restart**. Reconnect the APK after the service restarts. If this update screen is missing, follow [manual update and recovery](../docs/UPDATES.md).
 
 For a first installation, extract the service ZIP in Termux or Debian and follow [the setup guide](../docs/SETUP.md). See [update and recovery](../docs/UPDATES.md) for local backups and Git fast-forwards. GitHub source updates follow your selected Git branch, so use the included ZIP to match a particular APK release.
 
@@ -79,9 +86,10 @@ For a first installation, extract the service ZIP in Termux or Debian and follow
 
 - The workflow uses one Ubuntu build with the installed JDK 21 and Android SDK 36. It installs SDK 36 and Build Tools 36.0.0 only if missing. AAPT2, javac, D8, zipalign and apksigner produce one universal APK. No Gradle, npm, Maven, emulator matrix, scheduled run or debug variant is used.
 - A second job rechecks the archive hashes and tag, then publishes only the three release files at the build commit. Restrict access to the repository and allow GitHub Actions to publish releases. If publishing alone failed, inspect its log and the status of the tag. An unexpired artifact may allow rerunning just the failed job.
-- If the launcher cannot find a release, check repository visibility and **Releases → Latest**. A branch, Git tag, draft, prerelease or CI artifact alone cannot provide an update. After a repository rename, install a release built in the new repository with the same package and signing key.
+- If the app cannot find a release, check repository visibility and **Releases → Latest**. A branch, Git tag, draft, prerelease or CI artifact alone cannot provide an update. After a repository rename, install a release built in the new repository with the same package and signing key.
 - If Android declines the installation, check Android compatibility, storage and installation permissions. Device, organisation and regional verification policies can also affect sideloading. Do not uninstall to bypass a signature warning.
-- If the local service cannot be reached, start the service and verify its port in the browser. The APK uses only loopback for cleartext service traffic. The release client uses HTTPS.
+- If Harbour fails to open, update Android System WebView and try again. Native recovery tools provide a basic folder editor and release controls. Avoid clearing app data because that removes phone Git history.
+- If the service cannot be reached, verify its port and version in a browser on the phone. The APK connects to loopback only for service traffic. The release client uses HTTPS.
 
 ## Reference documentation
 

@@ -42,7 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.UUID;
 
-/** A single-origin window onto the existing local Debian service. */
+/** A separate, unprivileged view of the optional loopback dashboard. */
 public final class DashboardActivity extends Activity {
     private static final int IMPORT = 61, EXPORT = 62;
     private static final int THEME_LIMIT = 256 * 1024;
@@ -51,6 +51,7 @@ public final class DashboardActivity extends Activity {
     private String authority;
     private String base;
     private LinearLayout root;
+    private ShellHost.Palette palette;
     private WebView web;
     private TextView offline;
     private ValueCallback<Uri[]> importCallback;
@@ -67,13 +68,14 @@ public final class DashboardActivity extends Activity {
         // Chromium serialises the default HTTP port without a port suffix.
         authority = port == 80 ? "127.0.0.1" : "127.0.0.1:" + port;
         base = "http://" + authority + "/";
+        palette = ShellHost.Palette.read(this);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xfff2f6fa);
+        root.setBackgroundColor(palette.colour("--bg",0xfff2f6fa));
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(0xffdff3ef);
-        bar.addView(action("‹  Launcher", new View.OnClickListener() {
+        bar.setBackgroundColor(palette.colour("--header",0xffdff3ef));
+        bar.addView(action("‹  Layaider", new View.OnClickListener() {
             @Override public void onClick(View v) { finish(); }
         }), new LinearLayout.LayoutParams(0, WRAP, 1.2f));
         bar.addView(action("Reload", new View.OnClickListener() {
@@ -85,7 +87,7 @@ public final class DashboardActivity extends Activity {
         root.addView(bar, FILL, WRAP);
 
         offline = new TextView(this);
-        offline.setTextColor(0xff15293c);
+        offline.setTextColor(palette.colour("--text",0xff15293c));
         offline.setTextSize(17);
         offline.setPadding(dp(24), dp(24), dp(24), dp(24));
         offline.setGravity(Gravity.CENTER);
@@ -95,6 +97,7 @@ public final class DashboardActivity extends Activity {
         // PhoneWindow installs its decor in setContentView. Set up insets only afterwards.
         setContentView(root);
         configureInsets(root);
+        palette.system(this);
         if (Build.VERSION.SDK_INT >= 33) ModernBack.register(this);
         loadDashboard();
     }
@@ -105,12 +108,12 @@ public final class DashboardActivity extends Activity {
 
     private Button action(String title, View.OnClickListener click) {
         Button button = new Button(this);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x28056a68),
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.colour("--header-text",0xff056a68) & 0x00ffffff | 0x28000000),
                 null, new ColorDrawable(0xffffffff)));
         button.setStateListAnimator(null);
         button.setText(title);
         button.setAllCaps(false);
-        button.setTextColor(0xff056a68);
+        button.setTextColor(palette.colour("--header-text",0xff056a68));
         button.setTextSize(14);
         button.setMinWidth(dp(44));
         button.setMinHeight(dp(44));
@@ -125,11 +128,6 @@ public final class DashboardActivity extends Activity {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (Build.VERSION.SDK_INT >= 30) {
             ModernInsets.apply(window, root);
-        } else {
-            window.setStatusBarColor(0xffdff3ef);
-            window.setNavigationBarColor(0xfff2f6fa);
-            window.getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
     }
 
@@ -201,6 +199,7 @@ public final class DashboardActivity extends Activity {
         try {
             if (web == null) {
                 web = new WebView(this);
+                web.setBackgroundColor(palette.colour("--bg",0xfff2f6fa));
                 configureWebView();
                 root.addView(web, new LinearLayout.LayoutParams(FILL, 0, 1));
             }
@@ -297,6 +296,10 @@ public final class DashboardActivity extends Activity {
             }
         }
 
+        @Override public void onPageFinished(WebView view, String url) {
+            if (view == web && dashboardPage(url) && dashboardPage(view.getUrl())) palette.applyDashboard(view);
+        }
+
         @Override public void onReceivedError(WebView view, WebResourceRequest request,
                                               WebResourceError error) {
             if (view == web && request.isForMainFrame()) showOffline();
@@ -317,7 +320,7 @@ public final class DashboardActivity extends Activity {
     private void showOffline() {
         if (web != null) web.setVisibility(View.GONE);
         offline.setText("Cannot reach Layaider at " + authority
-                + ".\n\nStart the optional service in Termux or Debian and tap Reload, or return to Launcher to check the port.");
+                + ".\n\nStart the optional service in Termux or Debian and tap Reload, or return to Layaider to check the port.");
         offline.setVisibility(View.VISIBLE);
     }
 

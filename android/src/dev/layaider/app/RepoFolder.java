@@ -256,6 +256,45 @@ final class RepoFolder {
         return new IOException("Files changed since review. Refresh the repository and review again.");
     }
 
+    // Only an explicitly reviewed Git checkout may remove files. Imports,
+    // GitHub and cross-device copies always use the additive apply() path.
+    void checkout(String name, Map<String,byte[]> expected, Map<String,byte[]> next) throws IOException {
+        WorkspaceFiles.validateAll(next);
+        Index index=new Index();
+        Node folder=project(name);
+        index.put("",folder);
+        scan(folder,"",index,expected,true);
+        if(index.count!=expected.size()) throw stale();
+        List<Undo> journal=new ArrayList<>();
+        List<String> removed=new ArrayList<>();
+        try {
+            writeChanges(index,expected,next,journal);
+            for(String path:expected.keySet()) if(!next.containsKey(path)) {
+                Node file=index.paths.get(path);
+                if(WorkspaceFiles.privatePath(path)||file==null||file.dir()||
+                        !Arrays.equals(expected.get(path),bytes(file,PER_FILE))) throw stale();
+                if(!DocumentsContract.deleteDocument(resolver,uri(file.id)))
+                    throw new IOException("Could not remove "+path);
+                removed.add(path);
+            }
+        } catch(IOException | RuntimeException problem) {
+            IOException error=recover(journal,problem);
+            for(String path:removed) {
+                int i=path.lastIndexOf('/');
+                Node parent=index.paths.get(path.substring(0,i<0?0:i));
+                String file=path.substring(i+1);
+                try {
+                    if(child(parent,file)!=null) throw stale();
+                    Node n=add(parent,file,false,expected.get(path),new ArrayList<>(),null);
+                    write(n,expected.get(path));
+                } catch(Exception partial) {
+                    error=new IOException("Incomplete checkout. Recover "+path+" from Git history. "+error.getMessage(),error);
+                }
+            }
+            throw error;
+        }
+    }
+
     private void writeChanges(Index index, Map<String,byte[]> expected, Map<String,byte[]> changes,
                               List<Undo> journal) throws IOException {
         for (Map.Entry<String,byte[]> entry : new TreeMap<>(changes).entrySet()) {

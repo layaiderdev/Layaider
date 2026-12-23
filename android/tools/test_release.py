@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 import datetime
+import json
+import re
+from html.parser import HTMLParser
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
+import zipfile
 
 import release
 
@@ -39,6 +43,74 @@ class ReleaseTests(unittest.TestCase):
         for name in release.APP_SOURCES:
             self.assertIn(name, str(error.exception))
         self.assertIn("/DEV", str(error.exception))
+
+    def test_harbour_dependencies_and_release_sources(self):
+        assets = {"desk.html"}
+
+        class Dependencies(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag in ("script", "link"):
+                    assets.add(dict(attrs)["src" if tag == "script" else "href"])
+
+        Dependencies().feed((release.ROOT / "public/desk.html").read_text(encoding="utf-8"))
+        self.assertEqual(assets, release.HARBOUR_ASSETS)
+        self.assertTrue({"public/" + asset for asset in assets} <= release.REQUIRED_FILES)
+        self.assertIn("src/workcopy.py", release.REQUIRED_FILES)
+        for tree in ("android/src", "android/tests"):
+            for path in (release.ROOT / tree).rglob("*.java"):
+                self.assertIn(path.relative_to(release.ROOT).as_posix(), release.REQUIRED_FILES)
+
+    def test_signed_workspace_has_matching_scripts_and_palette(self):
+        # A mixed checkout can contain every filename and still lack the
+        # shared renderer or the roles required before the first paint.
+        public = release.ROOT / "public"
+        def read(name):
+            return (public / name).read_text(encoding="utf-8")
+
+        self.assertIn("window.HarbourArt", read("harbour.js"))
+        self.assertIn("window.HarbourColours", read("colours.js"))
+        self.assertIn("window.ServiceDesk", read("desk-service.js"))
+        self.assertIn("layaider-port", read("desk.js"))
+        css = read("desk.css")
+        palette = json.JSONDecoder().raw_decode(read("palette.js").split("=", 1)[1].lstrip())[0]
+        declared = set(re.findall(r"(--[a-z0-9-]+)\s*:", css))
+        required = set(re.findall(r"var\((--[a-z0-9-]+)\)", css))
+        self.assertEqual(required.difference(palette, declared), set())
+
+    def test_only_packaged_shell_receives_harbour_assets(self):
+        # A separate dashboard script belongs in the service ZIP only.
+        def snapshot(path):
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in release.HARBOUR_ASSETS | {"app.js"}:
+                    archive.writestr("Layaider/public/" + name, name)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(release, "bundle", snapshot):
+            dest = Path(tmp) / "assets"
+            release.stage_assets(dest, "owner/repo")
+            self.assertEqual({p.name for p in (dest / "harbour").iterdir()}, release.HARBOUR_ASSETS)
+            apk = Path(tmp) / "test.apk"
+
+            def pack():
+                with zipfile.ZipFile(apk, "w") as archive:
+                    for path in dest.rglob("*"):
+                        if path.is_file():
+                            archive.write(path, path.relative_to(tmp).as_posix())
+                release.verify_apk(apk)
+
+            pack()
+            script = dest / "harbour/desk-service.js"
+            script.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "desk-service.js"):
+                pack()
+            script.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing"):
+                pack()
+            release.stage_assets(dest, "owner/repo")
+            (dest / "harbour/app.js").write_bytes(b"extra")
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                pack()
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                release.stage_assets(dest, "owner/repo")
 
     def test_order_and_limits(self):
         self.assertEqual(release.number("2026.12.23.2"),261223002)

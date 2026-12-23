@@ -6,6 +6,7 @@ are validated by valid_file (argv-isolated, repo-confined by git itself).
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from pathlib import Path
 
 import config
 import session
+import workcopy
 from core import (safe_path, PathValidationError, sh, sh_full, sh_raw,
                   read_json, write_json_secure)
 
@@ -172,12 +174,22 @@ def stub_scan():
     return flagged
 
 
+def _commit_review():
+    # A different staged blob can have exactly the same +/- line counts.
+    index = sh(["git", "ls-files", "--stage", "-z"])
+    if index is None:
+        return None
+    fields = [index, _branch(), sh(["git", "rev-parse", "--verify", "HEAD"]),
+              sh(["git", "config", "user.name"]), sh(["git", "config", "user.email"])]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
 def _numstat(extra):
-    out = sh(["git", "diff", "--numstat"] + extra)
+    out = sh(["git", "diff", "--numstat", "--no-renames", "-z"] + extra)
     rows = []
     if out:
-        for ln in out.splitlines():
-            p = ln.split("\t")
+        for ln in out.split("\0"):
+            p = ln.split("\t", 2)
             if len(p) >= 3:
                 rows.append({
                     "file": p[2],
@@ -196,7 +208,7 @@ def git_changes():
         can_init = bool(active) and os.path.isdir(active) and not config.is_git_repo(active)
         return {"repo": False, "path": active, "can_init": can_init}
     branch = _branch()
-    untracked = [f for f in (sh(["git", "ls-files", "--others", "--exclude-standard"]) or "").splitlines() if f]
+    untracked = [f for f in (sh(["git", "ls-files", "--others", "--exclude-standard", "-z"]) or "").split("\0") if f]
     ahead = behind = None
     ab = sh(["git", "rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
     if ab:
@@ -205,7 +217,7 @@ def git_changes():
             behind, ahead = int(parts[0]), int(parts[1])
     return {
         "repo": True, "branch": branch,
-        "staged": _numstat(["--cached"]),
+        "staged": _numstat(["--cached"]), "commitReview": _commit_review(),
         "modified": _numstat([]),
         "untracked": untracked,
         "ahead": ahead, "behind": behind,
@@ -213,7 +225,7 @@ def git_changes():
 
 
 def git_diff(file, staged):
-    args = ["git", "diff"] + (["--cached"] if staged else []) + ["--", file]
+    args = ["git", "--literal-pathspecs", "diff"] + (["--cached"] if staged else []) + ["--", file]
     return sh(args) or ""
 
 
@@ -835,6 +847,8 @@ def files_read(rel, cap=600000):
         data = data[:cap]
     text = "" if binary else data.decode("utf-8", errors="replace")
     return {"file": rel, "binary": binary, "truncated": truncated, "content": text,
+            "revision": hashlib.sha256(data).hexdigest()
+                        if not (truncated or binary) and text.encode() == data else None,
             "lines": (text.count("\n") + 1) if (text and not binary) else 0}
 
 
@@ -934,6 +948,8 @@ def do_files(action, body):
     if not valid_file(rel) or safe_fs(rel) is None:
         return 400, {"ok": False, "error": "bad path"}
     p = safe_fs(rel)
+    if action == "save":
+        return workcopy.save_text(config.active_repo(), rel, body.get("content"), body.get("revision"))
     if action == "rename":
         to = body.get("to")
         if not valid_file(to) or safe_fs(to) is None:
@@ -1841,12 +1857,15 @@ def do_write(action, body):
         if reason:
             return 200, {"ok": False, "error": "protected", "file": f,
                          "reason": reason, "protected": [{"file": f, "reason": reason}]}
-        return 200, {"ok": sh(["git", "add", "--", f]) is not None}
+        return 200, {"ok": sh(["git", "--literal-pathspecs", "add", "--", f]) is not None}
 
     if action == "unstage":
         if not valid_file(f):
             return 400, {"ok": False, "error": "bad file"}
-        return 200, {"ok": sh(["git", "restore", "--staged", "--", f]) is not None}
+        # A path-limited reset only updates the index. It also works before
+        # the first commit, when restore --staged has no HEAD to read.
+        ok, output = sh_full(["git", "--literal-pathspecs", "reset", "--", f])
+        return 200, {"ok": ok, "output": output}
 
     if action == "commit":
         msg = (body.get("message") or "").strip()
@@ -1855,7 +1874,12 @@ def do_write(action, body):
         # Final guard: refuse if anything currently staged is on the never-commit
         # list (e.g. force-added or already-tracked-by-accident). Lists the
         # offenders so the UI can show which to unstage.
-        staged = [ln for ln in (sh(["git", "diff", "--cached", "--name-only"]) or "").splitlines() if ln.strip()]
+        if "commitReview" in body and (not body["commitReview"] or body["commitReview"] != _commit_review()):
+            return 409, {"ok": False, "error": "Staged files, branch or author changed. Review again."}
+        names = sh(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"])
+        if names is None:
+            return 409, {"ok": False, "error": "Unable to verify the staged paths."}
+        staged = [name for name in names.split("\0") if name]
         blocked = _protected_in(staged)
         if blocked:
             names = ", ".join(b["file"] for b in blocked)

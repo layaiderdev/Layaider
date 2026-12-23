@@ -1,64 +1,79 @@
 # Layaider
 
-The [signed Android app](android/README.md) manages project folders, edits files and
-syncs working files with GitHub directly on your phone. Choose **Open repositories**
-and select **Documents** for the default `Documents/Layaider/Repositories` location.
-Follow [the workspace guide](docs/ANDROID_WORKSPACE.md) to copy projects from a laptop
-or migrate from Debian. No separate server is needed for this mode.
+## Harbour · 2026.12.24.1
+
+The [signed Android app](android/README.md) opens straight into Harbour.
+Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
+**Phone** or **Server** label before editing, committing or publishing.
+
+| Where you work | Where your changes go |
+| --- | --- |
+| **Phone** | Edit files in Android storage and commit offline to Git history stored in the app. Sync can exchange selected working files with GitHub. |
+| **Server** | Work in a separate checkout managed by the optional Python service. Use its Git history, remotes and saved connections. |
+
+Start with **Repositories** and choose Documents for the default
+`Documents/Layaider/Repositories` folder. No Debian, Termux or running
+service is required for phone projects. GitHub transfers need internet access.
+The server and Aider have separate status indicators. Change the app palette
+in **Settings → Colours & themes**.
+
+**Keep two backups for phone projects.** Before renaming or moving a project,
+clearing app data or uninstalling, use **Export ZIP** for working files and
+**Export bundle** for Git history after the first commit. A phone GitHub push
+creates new commits on GitHub from selected files. Your local branches and
+stashes stay on the device.
+
+The [Android workspace guide](docs/ANDROID_WORKSPACE.md) covers setup, copying
+files from a laptop, moving from Debian, backups and transferring work between
+phone and server.
 
 ## Optional development dashboard
 
-For local Git history, shell sessions and AI-assisted coding, the Python
-dashboard runs directly in Termux, in an existing Debian installation or on
-a Linux computer. Choose your own AI engine for assisted coding.
+The Android app connects to a compatible service on the same device at
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.24.1` service
+ZIP for this release. You can run it directly in Termux or keep an existing
+Debian setup. Installing the APK leaves the service and its projects in place.
 
-Layaider gives you, over a phone-friendly web UI on `127.0.0.1`:
+**Advanced dashboard** opens the existing service interface. You can also
+run the service independently on Linux and use its dashboard in a browser
+on that machine. The dashboard includes the following tools.
 
-- a git tool (status, history, diff, commit, branch) plus a **Sync** tab, with
-  reusable **Connections** (host credentials + commit identity) and per-repo
-  targets, and a **Repository** manager (switch / add / create / de-init repos);
-- a files browser confined to the active repository;
-- an AI coding session (aider) hosted in a background `tmux` session that keeps
-  running when the browser tab is suspended, with a resumable live log;
-- a native **server manager** (discover / watch / manage internal servers with
-  live status + health) and host/process monitoring;
-- a **bashrc manager** (edit `~/.bashrc` with rolling backups + `bash -n`-checked
-  saves) and, in developer mode, a read-only diagnostics panel;
-- a **security scanner** (Security tab) that scans a repository for your own
-  personal details and generic secret/key patterns before you publish it —
-  configurable, per-repo authorized, and run entirely on-device;
-- a global quick switcher (Ctrl/Cmd-K) for pages and repos.
+- Git status, history, diffs, commits, branches, remote sync and per-repository targets
+- A repository manager and file browser
+- AI-assisted coding with Aider in a background `tmux` session and a resumable log
+- Server and process monitoring, a `.bashrc` editor with backups and developer diagnostics
+- A configurable, on-device scanner for personal details and common secret patterns
+- A quick switcher for pages and projects with Ctrl+K or Cmd+K
 
-Stack: Python 3 standard library only (server, routing, git, sessions, storage)
-plus a dependency-free vanilla JS/CSS frontend. No frameworks to install.
+The service uses the Python 3 standard library and a JavaScript and CSS frontend.
 
 ## Start the optional service
 
+After [setting up the service in Termux](docs/SETUP.md), start it from its
+installation directory. Adjust the path if you chose a different location.
+
 ```sh
-cd ~/layaider
-python3 main.py          # first run: answer the setup prompts, then it exits
-python3 main.py          # starts the server
+cd ~/layaider-service
+python3 main.py
 ```
 
-Open `http://127.0.0.1:7070` in your device browser.
+Enable the connection under **Connections** in the APK or open
+`http://127.0.0.1:7070` in your device browser.
 
-Full instructions: [`docs/SETUP.md`](docs/SETUP.md).
-Local model endpoints: [`docs/LOCAL_MODELS.md`](docs/LOCAL_MODELS.md).
+See [local model endpoints](docs/LOCAL_MODELS.md) for AI configuration.
+The [dashboard guide](docs/HARBOUR.md) covers navigation,
+notifications and colours in the service interface. For Git remotes and
+connections, see [server GitHub setup and sync](docs/GIT_SYNC.md).
 
 ## Signed Android releases
 
-The app checks GitHub for stable APKs. A matching service ZIP is available for
-people running the optional dashboard. See [Android signing, release and installation](android/README.md).
+The app checks GitHub for stable APK releases. The optional service has a
+separate [update procedure](docs/UPDATES.md). Use **Save service ZIP** to
+get the service version included with the app.
 
-Use the full source tree including the hidden `.github` folder for the first
-workflow setup. Releases run manually from the default branch.
-
-## Harbour update · 2026.12.23.1
-
-Use [the Android update guide](docs/UPDATES.md) to install a complete ZIP or folder.
-The [Harbour guide](docs/HARBOUR.md) covers navigation, notifications and colours.
-For accounts, empty repositories and moving between devices, see
-[GitHub setup and sync](docs/GIT_SYNC.md).
+For a release build, use the full source tree including the hidden `.github`
+folder. Start the workflow manually on the default branch. See [Android
+signing, release and installation](android/README.md).
 
 ## Layout
 
@@ -67,8 +82,9 @@ layaider/
 ├── main.py              entry point (config check, first-run init, server)
 ├── config.example.json  config template (copied to config.json on first run)
 ├── LICENSE              Apache-2.0
-├── src/                 core, git, session, storage, servers, bashrc, api, config
-├── public/              frontend assets (index.html, ui-kit.js, app.js, style.css)
+├── android/             Android app, phone Git, release tools and tests
+├── src/                 Python service, Git, sessions and storage
+├── public/              packaged Android workspace and browser dashboard assets
 ├── scripts/             validate.sh, public_check.sh (release-readiness scanner)
 └── tests/               run.sh (full runner), test_security.py (stdlib unittest)
 ```
@@ -86,19 +102,18 @@ stdlib `unittest`, no install required. git-dependent and tmux-dependent tests
 skip automatically when those tools are absent. `bash scripts/public_check.sh`
 scans for personal data / secrets before publishing a fork.
 
-## Security model
+## Service security model
 
-- Binds to `127.0.0.1` only — never `0.0.0.0`. A Host-allowlist + Origin/Referer
-  check on every request blocks DNS-rebinding and cross-site requests; reverse-proxy
-  hosts are added to `server.allowed_hosts` in `config.json`.
-- All filesystem access is confined to the active repository (or `/public` for
-  static assets) by a strict `safe_path` boundary check; path traversal,
-  absolute paths, and symlink escapes are rejected.
-- All process execution uses `subprocess` argument arrays with `shell=False`; git
-  remote URLs are scheme-validated (no `ext::` transport-helper command execution).
-- API keys are stored in `~/.layaider/aider/keys.list` at mode `0600` and are never
-  written to `config.json` or passed on a command line; a never-commit denylist
-  refuses credential files (`.env`, `*.pem`/`*.key`, `id_rsa`, `.netrc`, …).
+- The service binds to `127.0.0.1`. It checks the Host, Origin and Referer
+  headers. Configure any reverse-proxy hosts in `server.allowed_hosts`.
+- Repository file access uses path checks to reject traversal, absolute
+  paths and symlink escapes. The APK also checks the server session and
+  active repository before changing a server checkout.
+- Git subprocesses use argument arrays. Remote URLs are checked to exclude
+  unsupported transport helpers.
+- Keep `~/.layaider/aider/keys.list` private. The service uses mode `0600`
+  for this file. Review files before committing even when the service
+  excludes common credentials.
 
 ## License
 

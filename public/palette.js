@@ -880,5 +880,117 @@ window.HARBOUR_PALETTE = {
     "#dc593b",
     "#e07e63",
     "#ae5635"
+  ],
+  "--phone": [
+    "App and services",
+    "Phone label",
+    "--accent",
+    "--accent",
+    "--accent"
+  ],
+  "--phone-bg": [
+    "App and services",
+    "Phone background",
+    "--tint",
+    "--tint",
+    "--tint"
+  ],
+  "--server": [
+    "App and services",
+    "Server label",
+    "--info",
+    "--info",
+    "--info"
+  ],
+  "--server-bg": [
+    "App and services",
+    "Server background",
+    "--info-bg",
+    "--info-bg",
+    "--info-bg"
+  ],
+  "--source-off": [
+    "App and services",
+    "Unavailable label",
+    "--muted",
+    "--muted",
+    "--muted"
+  ],
+  "--editor": [
+    "App and services",
+    "Editor background",
+    "--code-bg",
+    "--code-bg",
+    "--code-bg"
+  ],
+  "--editor-text": [
+    "App and services",
+    "Editor text",
+    "--code-text",
+    "--code-text",
+    "--code-text"
+  ],
+  "--caret": [
+    "App and services",
+    "Text cursor",
+    "--accent",
+    "--accent",
+    "--accent"
+  ],
+  "--active-ref": [
+    "App and services",
+    "Branch label",
+    "--muted",
+    "--muted",
+    "--muted"
+  ],
+  "--star": [
+    "App and services",
+    "Favourite",
+    "--warn",
+    "--warn",
+    "--warn"
+  ],
+  "--progress": [
+    "App and services",
+    "Operation progress",
+    "--accent",
+    "--accent",
+    "--accent"
+  ],
+  "--history-dot": [
+    "App and services",
+    "Commit marker",
+    "--accent",
+    "--accent",
+    "--accent"
+  ],
+  "--offline": [
+    "App and services",
+    "Unavailable tools",
+    "--surface-2",
+    "--surface-2",
+    "--surface-2"
+  ],
+  "--indicator-on": [
+    "App and services",
+    "Connected",
+    "--ok",
+    "--ok",
+    "--ok"
+  ],
+  "--indicator-off": [
+    "App and services",
+    "Disconnected",
+    "--muted",
+    "--muted",
+    "--muted"
+  ],
+  "--indicator-warn": [
+    "App and services",
+    "Attention",
+    "--warn",
+    "--warn",
+    "--warn"
   ]
 };

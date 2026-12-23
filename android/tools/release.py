@@ -2,6 +2,7 @@
 """Read the single release version and stage only the tracked public source."""
 import argparse
 import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -19,12 +20,19 @@ VERSION = update.VERSION
 APP_ID = "dev.layaider.app"
 APP_SOURCES = {
     "android/src/dev/layaider/app/" + name + ".java"
-    for name in ("DashboardActivity", "InstallResult", "MainActivity", "ReleaseClient", "UpdatePolicy",
-                 "WorkspaceActivity", "WorkspaceFiles", "RepoFolder", "Hub")
+    for name in ("DashboardActivity", "Hub", "InstallResult", "MainActivity", "PhoneGit", "ReleaseClient",
+                 "RepoFolder", "ServiceLink", "ShellHost", "UpdatePolicy", "WorkspaceActivity",
+                 "WorkspaceBridge", "WorkspaceFiles")
 }
-REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {
-    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "public/palette.js", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
+# Only these files may be served on the WebView origin with the native message port.
+HARBOUR_ASSETS = {
+    "desk.html", "desk.css", "desk.js", "desk-service.js", "type.css",
+    "palette.js", "colours.css", "colours.js", "harbour.js",
+}
+REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {"public/" + name for name in HARBOUR_ASSETS} | {
+    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "src/workcopy.py", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
     "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java", "android/tests/WorkspaceFilesTest.java",
+    "android/tests/PhoneGitTest.java",
     "android/res/drawable/ic_layaider.xml", "android/res/values/styles.xml",
     "android/res/xml/network_security_config.xml", "android/tools/assemble.sh", "android/tools/sign.sh",
     "android/tools/release.py", "android/tools/signing_key.py", "android/tools/test_release.py",
@@ -90,6 +98,41 @@ def bundle(dest):
     print("Validated",len(files),"public source files in",dest.name)
 
 
+def stage_assets(dest, repo):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", repo):
+        raise ValueError("Invalid release repository")
+    allowed = {"service.zip", "repository.txt", "harbour"} | {"harbour/" + name for name in HARBOUR_ASSETS}
+    if dest.is_symlink() or any(p.is_symlink() or p.relative_to(dest).as_posix() not in allowed
+                                for p in dest.rglob("*")):
+        raise ValueError("Use a clean assets directory without links or unexpected files.")
+    harbour = dest / "harbour"
+    harbour.mkdir(parents=True, exist_ok=True)
+    bundle(dest / "service.zip")
+    (dest / "repository.txt").write_text(repo + "\n", encoding="ascii")
+    # Stage from the validated snapshot to keep both copies byte-identical.
+    with zipfile.ZipFile(dest / "service.zip") as service:
+        for name in sorted(HARBOUR_ASSETS):
+            data = service.read("Layaider/public/" + name)
+            if not data.strip():
+                raise ValueError("Empty Harbour asset: " + name)
+            (harbour / name).write_bytes(data)
+
+
+def verify_apk(path):
+    expected = {"assets/service.zip", "assets/repository.txt"} | {"assets/harbour/" + name for name in HARBOUR_ASSETS}
+    with zipfile.ZipFile(path) as apk:
+        assets = [entry.filename for entry in apk.infolist()
+                  if entry.filename.startswith("assets/") and not entry.is_dir()]
+        if sorted(assets) != sorted(expected):
+            raise ValueError("Missing, duplicate or unexpected APK assets: " + ", ".join(sorted(assets)))
+        with zipfile.ZipFile(io.BytesIO(apk.read("assets/service.zip"))) as service:
+            for name in sorted(HARBOUR_ASSETS):
+                data = apk.read("assets/harbour/" + name)
+                if not data.strip() or data != service.read("Layaider/public/" + name):
+                    raise ValueError("APK asset differs from the service source: " + name)
+    print("Verified", len(HARBOUR_ASSETS), "Harbour assets in", path.name)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--code", action="store_true")
@@ -97,6 +140,7 @@ def main():
     parser.add_argument("--check-previous", action="store_true")
     parser.add_argument("--zip", type=Path)
     parser.add_argument("--stage", type=Path)
+    parser.add_argument("--verify-apk", type=Path)
     args = parser.parse_args()
     code = number(VERSION)
     if args.check_sources:
@@ -110,12 +154,9 @@ def main():
     elif args.zip:
         bundle(args.zip)
     elif args.stage:
-        repo = os.environ["GITHUB_REPOSITORY"]
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}",repo):
-            raise ValueError("Invalid release repository")
-        args.stage.mkdir(parents=True,exist_ok=True)
-        bundle(args.stage / "service.zip")
-        (args.stage/"repository.txt").write_text(repo+"\n",encoding="ascii")
+        stage_assets(args.stage, os.environ["GITHUB_REPOSITORY"])
+    elif args.verify_apk:
+        verify_apk(args.verify_apk)
     else:
         print(code if args.code else VERSION)
 

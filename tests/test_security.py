@@ -778,6 +778,191 @@ class StaticServerTests(unittest.TestCase):
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
+    def _guard(self, repo, **headers):
+        return {"X-Layaider-Boot": str(core.START_TS),
+                "X-Layaider-Repo": urllib.parse.quote(str(repo), safe=""), **headers}
+
+    def _api(self, endpoint, headers, body=None):
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/api/%s" % (self.port, endpoint),
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_unified_guard_and_unicode_repository(self):
+        repo = self.tmp / "A + B % café"
+        _init_repo(repo)
+        ping = self._api("ping", {})[1]
+        self.assertEqual(ping["unifiedVersion"], 1)
+        self.assertEqual(ping["activeRepo"], "")
+        self.assertEqual(self._api("repo", self._guard(""), {"path": str(repo)})[0], 200)
+        again = self._api("ping", {})[1]
+        self.assertEqual(again["boot"], ping["boot"])
+        self.assertEqual(again["activeRepo"], str(repo))
+        good = self._guard(repo)
+        for endpoint in ("repo", "repo/deinit", "git/stage", "files/delete",
+                         "sync/identity", "themes", "aider/kill", "update/apply", "system/kill"):
+            for bad in (self._guard(""), self._guard(self.tmp),
+                        {**good, "X-Layaider-Boot": "old"}, {"X-Layaider-Repo": good["X-Layaider-Repo"]},
+                        {"X-Layaider-Boot": str(ping["boot"])}):
+                self.assertEqual(self._api(endpoint, bad, {"path": str(repo)})[0], 409)
+        self.assertEqual(self._api("files/read?path=README.md", self._guard(""))[0], 409)
+        self.assertEqual(self._api("files/new", good, {"path": "safe.txt"})[0], 200)
+        self.assertEqual(self._api("files/delete", good,
+                                   {"path": "safe.txt", "expectedRepo": str(self.tmp)})[0], 409)
+        self.assertTrue((repo / "safe.txt").exists())
+        self.assertEqual(self._api("git/stage", good, {"file": "safe.txt"})[0], 200)
+        self.assertEqual(core.sh(["git", "diff", "--cached", "--name-only"]), "safe.txt")
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_unified_guard_serializes_concurrent_browser_selection(self):
+        a, b = self.tmp / "a", self.tmp / "b"
+        for path in (a, b):
+            _init_repo(path)
+        config.set_active(str(a))
+        entered, release, switch_started = threading.Event(), threading.Event(), threading.Event()
+        replies = {}
+        def slow_mutation(action, body):
+            entered.set()
+            release.wait(3)
+            return 200, {"ok": True, "repo": config.active_repo()}
+        def write():
+            replies["first"] = self._api("system/probe", self._guard(a), {})[1]
+        def switch():
+            switch_started.set()
+            replies["second"] = self._post("repo", path=str(b))[1]
+        with mock.patch.object(api, "do_system", slow_mutation):
+            one = threading.Thread(target=write)
+            two = threading.Thread(target=switch)
+            one.start()
+            self.assertTrue(entered.wait(2))
+            two.start()
+            try:
+                self.assertTrue(switch_started.wait(2))
+                two.join(0.15)
+                self.assertTrue(two.is_alive())
+            finally:
+                release.set()
+                one.join(3)
+                two.join(3)
+        self.assertEqual(replies["first"]["repo"], str(a))
+        self.assertEqual(replies["second"]["active"], str(b))
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_unified_snapshot_and_overlay(self):
+        repo = self.tmp / "repo"
+        _init_repo(repo)
+        config.set_active(str(repo))
+        (repo / ".gitignore").write_text("private/\n")
+        (repo / "ignored.env").write_text("omit")
+        (repo / ".env.local").write_text("omit")
+        (repo / "config.json").write_text("omit")
+        (repo / "release.jks").write_text("omit")
+        (repo / "private").mkdir()
+        (repo / "private" / "other").write_text("omit")
+        (repo / "README.md").chmod(0o755)
+        (repo / "picture").write_bytes(b"\0\xff")
+        (repo / "folder").mkdir()
+        (repo / "folder" / "unchanged").write_bytes(b"")
+        if os.name != "nt":
+            (repo / "link").symlink_to(repo / "picture")
+            (repo / "outside").symlink_to(self.tmp, target_is_directory=True)
+        headers = self._guard(repo)
+        path = "workcopy?" + urllib.parse.urlencode({"repo": repo})
+        code, snapshot = self._api(path, headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(set(snapshot["files"]), {"README.md", "picture", ".gitignore", "folder/unchanged"})
+        self.assertEqual(snapshot["files"]["picture"], "AP8=")
+        self.assertEqual(self._api("workcopy", headers)[0], 409)
+        self.assertEqual(self._api(path, self._guard(self.tmp))[0], 409)
+        self.assertEqual(self._api(path, {})[1], snapshot)
+        body = {"repo": str(repo), "revision": snapshot["revision"],
+                "files": {"README.md": "YQ==", "nested/a/b": "AAE=", "empty": ""}}
+        self.assertEqual(self._api("workcopy", {}, body)[0], 409)
+        self.assertEqual(self._api("workcopy", headers, {**body, "repo": ""})[0], 409)
+        with mock.patch.object(session, "aider_status", return_value={"active": True}):
+            self.assertEqual(self._api("workcopy", headers, body)[0], 423)
+        with mock.patch.object(session, "aider_status", return_value={"active": False}):
+            code, saved = self._api("workcopy", headers, body)
+            self.assertEqual(code, 200, saved)
+            self.assertEqual(saved["written"], 3)
+            self.assertEqual((repo / "README.md").read_bytes(), b"a")
+            if os.name != "nt":
+                self.assertTrue(os.access(repo / "README.md", os.X_OK))
+            self.assertEqual((repo / "nested/a/b").read_bytes(), b"\0\1")
+            self.assertEqual((repo / "folder/unchanged").read_bytes(), b"")
+            self.assertEqual((repo / "empty").read_bytes(), b"")
+            self.assertEqual((repo / "private/other").read_text(), "omit")
+            self.assertEqual(saved["revision"], self._api(path, headers)[1]["revision"])
+            self.assertEqual(self._api("workcopy", headers, body)[0], 409)
+            _git(["checkout", "-qb", "other-branch"], repo)
+            body["revision"] = saved["revision"]
+            self.assertEqual(self._api("workcopy", headers, body)[0], 409)
+        self.assertEqual(core.sh(["git", "diff", "--cached", "--name-only"]), "")
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_unified_reject_unsafe_partial_and_excess_transfers(self):
+        repo = self.tmp / "repo"
+        _init_repo(repo)
+        config.set_active(str(repo))
+        (repo / ".gitignore").write_text("private/\n")
+        if os.name != "nt":
+            (repo / "via").symlink_to(self.tmp, target_is_directory=True)
+            (repo / "filelink").symlink_to(repo / "README.md")
+        headers = self._guard(repo)
+        path = "workcopy?" + urllib.parse.urlencode({"repo": repo})
+        body = {"repo": str(repo), "revision": self._api(path, headers)[1]["revision"]}
+        bad = ["../escape", "a/../escape", "/escape", "a\\b", ".git/config", "x/.GiT/config",
+               "config.json", "credentials", ".env", "id_ed25519", "private/omit", "node_modules/x",
+               "a//b", "folder/a\0", "README.md/nested", "readme.MD"]
+        if os.name != "nt":
+            bad.extend(["filelink", "via/escape"])
+        with mock.patch.object(session, "aider_status", return_value={"active": False}):
+            for filename in bad:
+                with self.subTest(filename=filename):
+                    data = {**body, "files": {"A-first": "eg==", filename: "YQ=="}}
+                    self.assertIn(self._api("workcopy", headers, data)[0], (400, 409))
+                    self.assertFalse((repo / "A-first").exists())
+                    self.assertEqual((repo / "README.md").read_text(), "hello\n")
+            self.assertFalse((self.tmp / "escape").exists())
+            for files in ([], {}, {"x": 1}, {"x": "!"}, {"a": "YQ==", "A": "YQ=="}):
+                self.assertEqual(self._api("workcopy", headers, {**body, "files": files})[0], 400)
+            with mock.patch.object(core.workcopy, "MAX_BODY", 8):
+                self.assertEqual(self._api("workcopy", headers, body)[0], 413)
+            with mock.patch.object(core.workcopy, "MAX_FILE", 5):
+                self.assertEqual(self._api(path, headers)[0], 400)
+            with mock.patch.object(core.workcopy, "MAX_COUNT", 1):
+                self.assertEqual(self._api(path, headers)[0], 400)
+            with mock.patch.object(core.workcopy, "MAX_BYTES", 2):
+                self.assertEqual(self._api(path, headers)[0], 400)
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_unified_server_text_edit(self):
+        repo = self.tmp / "repo"
+        _init_repo(repo)
+        config.set_active(str(repo))
+        headers = self._guard(repo)
+        initial = self._api("files/read?path=README.md", headers)[1]
+        self.assertTrue(initial["revision"])
+        body = {"path": "README.md", "revision": initial["revision"], "content": "café 🎉"}
+        with mock.patch.object(session, "aider_status", return_value={"active": False}):
+            code, result = self._api("files/save", headers, body)
+            self.assertEqual(code, 200)
+            self.assertEqual((repo / "README.md").read_text(), body["content"])
+            self.assertEqual(self._api("files/save", headers, body)[0], 409)
+            self.assertEqual(self._api("files/save", headers, {**body, "revision": ""})[0], 409)
+            self.assertEqual(self._api("files/save", headers, {**body, "revision": "", "path": "src/note"})[0], 200)
+            self.assertEqual(self._api("files/save", headers, {**body, "revision": "", "path": ".env"})[0], 400)
+            self.assertEqual(self._api("files/save", headers, {**body, "content": "x" * 262145})[0], 400)
+            self.assertNotEqual(result["revision"], initial["revision"])
+        with mock.patch.object(session, "aider_status", return_value={"active": True}):
+            self.assertEqual(self._api("files/save", headers, body)[0], 423)
+
     @unittest.skipUnless(HAVE_GIT, "git not available")
     def test_termux_repository_names_resolve_in_workspace(self):
         base = self.tmp / "workspace"
@@ -2344,6 +2529,41 @@ class ProtectedStageCommitTests(unittest.TestCase):
         code, r = gitmod.do_write("stage", {"file": "ok.txt"})
         self.assertEqual(code, 200)
         self.assertTrue(r["ok"])
+
+    def test_review_rejects_same_size_staged_replacement_and_changed_identity(self):
+        name = "café + one.txt"
+        file = self.repo / name
+        file.write_text("first\n")
+        _git(["add", "--", name], self.repo)
+        before = gitmod.git_changes()
+        self.assertEqual(before["staged"][0]["file"], name)
+        file.write_text("other\n")
+        _git(["add", "--", name], self.repo)
+        after = gitmod.git_changes()
+        self.assertEqual(before["staged"], after["staged"])
+        for state in (before, after):
+            if state is after:
+                _git(["config", "user.email", "changed@example.org"], self.repo)
+            code, result = gitmod.do_write("commit", {"message":"stale", "commitReview":state["commitReview"]})
+            self.assertEqual(code, 409)
+            self.assertFalse(result["ok"])
+        self.assertEqual(gitmod.git_changes()["staged"], before["staged"])
+
+    def test_unstage_before_first_commit_preserves_working_files(self):
+        fresh = self.tmp / "empty"
+        fresh.mkdir()
+        _git(["init"], fresh)
+        config.set_active(str(fresh))
+        (fresh / "first.txt").write_text("staged\n")
+        (fresh / "second.txt").write_text("other\n")
+        _git(["add", "first.txt", "second.txt"], fresh)
+        (fresh / "first.txt").write_text("newer edit\n")
+        code, result = gitmod.do_write("unstage", {"file": "first.txt", "expectedRepo": str(fresh)})
+        self.assertEqual(code, 200)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((fresh / "first.txt").read_text(), "newer edit\n")
+        self.assertEqual((fresh / "second.txt").read_text(), "other\n")
+        self.assertEqual([item["file"] for item in gitmod.git_changes()["staged"]], ["second.txt"])
 
     def test_force_added_protected_blocks_commit(self):
         (self.repo / ".env").write_text("SECRET=1\n")
