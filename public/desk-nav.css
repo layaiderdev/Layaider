@@ -1,0 +1,93 @@
+/* One menu for the signed workspace and its isolated server views. */
+.nav-group{display:grid;gap:3px}
+.nav-label{padding:16px 14px 5px;font-size:.7rem;letter-spacing:.115em;text-transform:uppercase;color:var(--muted);font-weight:700}
+#rail .access-nav,.panel-menu .access-nav{display:flex;align-items:center;justify-content:flex-start;font-size:.91rem;font-weight:600;padding:9px 13px;text-align:left;min-height:44px;gap:12px;border-radius:11px;color:var(--nav-text);text-decoration:none;line-height:1.45}
+#rail .nav-group:last-of-type{padding-bottom:12px}
+#tabs .access-nav,#dock .access-nav{flex:1 1 0;flex-direction:column;justify-content:center;font:600 .72rem/1.45 var(--sans);min-width:0;gap:4px;padding:7px 0;color:var(--nav-text);text-decoration:none;border-radius:10px;align-items:center}
+#tabs .access-nav.current,#dock .access-nav.current,.panel-menu .access-nav.current{background:var(--nav-selection);color:var(--nav-active)}
+.panel-menu .access-nav:hover{background:var(--hover)}
+.access-nav svg,.access-tile svg{flex:none}
+.access-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}
+.access-tile{min-width:0;justify-content:flex-start;text-align:left;gap:11px;background:var(--card);border-color:var(--card-edge);padding:14px 13px;color:var(--text);min-height:68px}
+.access-tile span{min-width:0}.access-tile svg{color:var(--accent)}
+.access-tile b{display:block;font-size:.935rem;line-height:1.26}
+.access-tile small{font-size:.79rem;font-weight:500;line-height:1.3;margin-top:4px}
+.access-tile.unavailable{background:var(--offline);border-color:transparent}
+.access-tile.unavailable:is(:active,:hover){border-color:var(--input-line)}
+#tabs .access-nav.unavailable,#rail .access-nav.unavailable,.panel-menu .access-nav.unavailable,
+.access-tile.unavailable,.access-tile.unavailable :is(svg,small){color:var(--source-off)}
+.access-tile i,.access-nav i{display:flex;border:1px solid currentColor;font:600 .72rem/1 var(--sans);align-items:center;justify-content:center;border-radius:50%;width:16px;height:16px;flex:none;margin-left:auto}
+.access-detail{line-height:1.48;font-size:.92rem;color:var(--text)}
+.access-detail p{margin:6px 0 9px;color:var(--muted)}
+.access-detail .access-reason{color:var(--text);background:var(--offline);border-radius:10px;padding:12px}
+.access-plan{background:var(--surface-2);padding:13px;border-radius:12px;margin-top:12px}
+.access-plan p:last-child{margin-bottom:0}
+.access-list{margin:14px 0;display:grid;font-size:.88rem}
+.access-list>div{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.access-list dd{text-align:right;margin:0;color:var(--muted);font-weight:600}
+.access-list .seen{color:var(--ok)}
+#page .access-section .head{margin-bottom:10px}
+.access-section .head small{margin-top:4px}
+.access-section .head button{min-height:36px}
+#page .access-section .actions{margin-top:12px}
+.access-browser{justify-self:start}
+#bar #menu:focus-visible{outline:2px solid var(--focus)}
+@media(max-width:550px){
+  .access-tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .access-tile{gap:8px;padding:12px 10px}
+  .access-tile b{font-size:.86rem}.access-tile small{font-size:.76rem}
+  .access-tile i{display:none}
+}
+@media(max-width:350px){
+  .access-tile svg{display:none}
+  #tabs .access-nav,#dock .access-nav{font-size:.65rem}
+}
+/* Keep the service view in its own origin, with a return path on every page. */
+body.in-panel .hla-nav:not(.panel-menu),body.in-panel #dock>:not(.access-nav),body.in-panel #qsBtn,body.in-panel .panel-exit-old{display:none!important}
+body.in-panel .panel-menu{overflow:visible}
+body.in-panel .drawer{overflow-y:auto;overscroll-behavior:contain}
+body.in-panel #drawer .hla-brand a{color:var(--brand)}
+body.in-panel #drawer .panel-menu a{display:flex}
+body.in-panel .panel-back,body.in-panel .panel-help{display:inline-flex;justify-content:center;align-items:center;flex:none;text-decoration:none;color:var(--link);min-width:40px;min-height:44px;border:0;background:none;cursor:pointer}
+body.in-panel .panel-back svg{transform:rotate(180deg)}
+body.in-panel .panel-help{font-size:1rem;font-weight:700}
+body.in-panel .bar{column-gap:4px}
+body.in-panel .bar .title{min-width:0;flex:1;font-size:1.05rem}
+body.in-panel #panelNote{background:var(--warn-bg);color:var(--warn);padding:12px;border-radius:10px;margin-bottom:12px}
+body.in-panel #panelNote a{color:inherit;text-decoration:underline}
+body.in-panel #panelInfo{background:var(--surface);color:var(--text);max-width:min(94vw,540px);max-height:88dvh;overflow:auto;border:1px solid var(--line);padding:18px;border-radius:16px;font-family:var(--sans)}
+#panelInfo::backdrop{background:var(--scrim)}
+#panelInfo h2{margin:0 0 12px;color:var(--heading);font-size:1.18rem}
+#panelInfo footer{position:sticky;bottom:-18px;background:var(--surface);display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;padding-block:12px}
+#panelInfo footer :is(a,button){border:0;background:var(--secondary);color:var(--secondary-text);display:inline-flex;min-height:44px;align-items:center;padding:8px 14px;border-radius:10px;font-weight:600;text-decoration:none;font-size:.92rem}
+body.panel-loading .page{display:none!important}
+body.panel-loading .content:before{content:"Checking access…";display:block;padding:16px;color:var(--muted)}
+@media(min-width:761px) and (max-width:1150px){
+  body.in-panel .panel-menu .access-nav{justify-content:center;padding-inline:6px}
+  body.in-panel .panel-menu .access-nav :is(span,i){display:none}
+  body.in-panel .panel-menu .nav-label{font-size:0;border-top:1px solid var(--line);padding:0;margin:9px}
+}
+@media(max-width:760px){
+  body.in-panel .bar #accountBadge,body.in-panel .bar #devToggle{display:none!important}
+  body.in-panel #dock{padding-inline:7px}
+}
+@media(max-width:390px){
+  body.in-panel .bar #colourBtn{display:none}
+  body.in-panel .bar{padding-inline:6px;gap:0}
+}
+button.link.access-off{color:var(--source-off)}
+
+body.in-panel .panel-state{display:flex;gap:19px;align-items:center;justify-content:flex-end;color:var(--muted)}
+body.in-panel .panel-state :is(a,button){margin:0;display:inline-flex;align-items:center;gap:6px;font-size:.76rem;min-height:40px;padding:0;background:none;border:none;color:inherit;text-decoration:none;cursor:pointer;font-weight:600}
+body.in-panel .panel-state button{color:var(--link)}
+body.in-panel .panel-state i{display:inline-block;border-radius:50%;width:8px;height:8px;background:var(--indicator-off)}
+body.in-panel .panel-state i.up{background:var(--indicator-on)}
+body.live-zen .panel-state{display:none}
+#serverReadings .readings{margin-top:10px;display:flex;width:100%;gap:10px;justify-content:space-between;text-align:left;background:var(--card);border-color:var(--card-edge)}
+.readings small{font-size:.75rem;line-height:1.25;margin-bottom:3px;font-weight:500}
+.readings b{color:var(--heading)}
+@media(max-width:550px){
+body.in-panel .panel-state{justify-content:space-between;gap:4px}
+body.in-panel .panel-state :is(a,button){font-size:.71rem;min-height:42px}
+#serverReadings .readings{padding:10px}
+}
