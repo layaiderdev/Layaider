@@ -310,6 +310,7 @@ if(window.ResizeObserver){
  const reflow=new ResizeObserver(()=>{if(typeof setStickyOffsets==='function')setStickyOffsets()});
  reflow.observe(document.querySelector('.bar'));reflow.observe(switcher)
 }
+window.HarbourArt={icon:I,landscape:harbour};
 window.Harbour={status,onPage,syncReady,requestSummary};
 })();
 

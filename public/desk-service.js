@@ -3,7 +3,7 @@
 window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
                        notify,reload,head,select,advanced,ctx}) => {
   const source = () => JSON.stringify([ctx.port, ctx.boot, ctx.active]);
-  const more = () => btn('svc-advanced', 'Advanced tools', 'link');
+  const more = (key='serverRepos',label='Server repositories') => btn('svc-advanced',label,'link',key);
   const server = () => badge('Server', 'server');
   const button = (name, label, arg = '') => btn('svc-' + name, label, 'primary', arg);
   const path = () => ctx.active || '';
@@ -66,7 +66,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       destination + field('svc-url','GitHub repository','','text','owner/repo or https://github.com/owner/repo') +
       picker + field('svc-ref','Branch (optional)','','text','GitHub default') +
       field('svc-remote','Remote name','origin') +
-      hint('Manage profiles or create a GitHub repository in Advanced tools.'),
+      hint('Manage server profiles in GitHub accounts. Use Sync tools to create a GitHub repository.'),
       clone ? 'Review clone' : 'Check access', async () => {
         const slug = required('svc-url','a GitHub repository')
           .replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/i,'');
@@ -98,7 +98,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
             if (clone) return opened(result);
             await finish(result.warning || result.message || 'Connected to GitHub.');
           });
-      }, more());
+      }, more('accounts','GitHub accounts'));
   }
 
   function change(item, staged = false, untracked = false) {
@@ -118,7 +118,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       join(changes.untracked,file => change(file,false,true));
     return head('Git',path(),server()) +
       card(changes.branch, hint(count(changes)) + actions(btn('svc-branches','Branches'),
-        btn('svc-identity','Commit identity'),more())) +
+        btn('svc-identity','Commit identity'),more('serverGit','Git tools'))) +
       '<div class="grid"><div class="stack">' +
       card('Changes',working || hint('No unstaged changes.'),badge(changes.modified.length + changes.untracked.length)) +
       card('Staged',staged ? staged + actions(button('commit','Review commit')) : hint('Stage a file to include it in the next commit.'),
@@ -183,7 +183,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
     const s = await api('sync/status');
     if (!s.repo) return empty('Sync');
     const setup = actions(btn('svc-setup',s.remote ? 'Set up GitHub' : 'Connect GitHub',s.remote ? '' : 'primary'),
-      btn('svc-clone','Clone GitHub'),more());
+      btn('svc-clone','Clone GitHub'),more('serverSync','Sync tools'));
     const destination = s.remote ? row(s.remote, s.url || '', badge(s.state,'server')) +
       row(s.branch, s.tracking || s.targetBranch || 'No upstream') +
       row('Server connection', s.connectionLabel || (s.target?.anonymous ? 'Public access · read only' : 'Git credentials')) :
@@ -243,7 +243,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       case 'svc-new': return init();
       case 'svc-clone': return github(true);
       case 'svc-setup': return github(false);
-      case 'svc-advanced': close(); return advanced();
+      case 'svc-advanced': close(); return advanced(arg);
       case 'svc-identity': return identity(await api('sync/status'));
       case 'svc-branches': return branches();
       case 'svc-switch': return switchBranch(arg,false);

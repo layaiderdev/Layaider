@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.24.1"
+VERSION = "2026.12.24.2"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}

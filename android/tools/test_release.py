@@ -112,6 +112,36 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected"):
                 release.stage_assets(dest, "owner/repo")
 
+    def test_dashboard_access_decisions(self):
+        # Exercise the exact script shipped on both sides of the Android boundary.
+        subprocess.run(["node", "-e", r"""
+          const assert = require('node:assert/strict');
+          global.window = global;
+          global.document = {documentElement:{hasAttribute:()=>true}};
+          global.HarbourArt = {icon:()=>''};
+          require('./public/desk-nav.js');
+          const s={enabled:false,online:false,working:true,serverCopy:false,active:''};
+          const access=k=>DeskNav.state(k,s).open;
+          for(const k of DeskNav.toolKeys){
+            assert.equal(access(k),false,k);
+            assert(DeskNav.details(k,s).includes('Planned setup'));
+            assert(DeskNav.sidebar(s,'home').includes('data-go="'+k+'"'));
+          }
+          for(const k of ['files','git','sync'])assert(access(k));
+          s.enabled=s.online=s.compatible=true;
+          s.status={aider:{active:false}};
+          assert(!access('live')&&!access('aider'));
+          const caps=s.status.capabilities={panelVersion:1,tmux:false,repo:true,git:true,shell:true,aider:true,blueprintReady:false};
+          assert(access('aider')&&access('system')&&!access('live')&&!access('chathistory'));
+          s.serverCopy=true;s.active='/sample';
+          assert(access('chathistory')&&!access('live')&&!access('dev'));
+          caps.tmux=true;assert(!access('live'));
+          caps.blueprintReady=true;assert(access('live'));
+          s.serverCopy=false;s.status.aider.active=true;assert(access('live'));
+          s.online=false;assert(!access('live')&&access('git'));
+          assert(DeskNav.dock(s,'tools',true).includes('/desk.html#tools'));
+        """], cwd=release.ROOT, check=True)
+
     def test_order_and_limits(self):
         self.assertEqual(release.number("2026.12.23.2"),261223002)
         self.assertLess(release.number("2099.12.31.999"),2100000000)

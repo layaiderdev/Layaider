@@ -49,7 +49,9 @@ public final class DashboardActivity extends Activity {
     private static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private String authority;
-    private String base;
+    private String base, start;
+    private boolean panel;
+    private LinearLayout bar;
     private LinearLayout root;
     private ShellHost.Palette palette;
     private WebView web;
@@ -58,21 +60,33 @@ public final class DashboardActivity extends Activity {
     private byte[] exportBytes;
     private String exportKey;
 
+    static boolean serverTab(String tab) {
+        return tab != null && tab.matches("status|git|sync|repos|connections|files|aider|live|chathistory"
+                + "|servers|security|system|bashrc|dev|settings");
+    }
+
+    static String origin(int port) {
+        // Chromium omits the port suffix for the default HTTP port.
+        return port == 80 ? "http://127.0.0.1/" : "http://127.0.0.1:" + port + "/";
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         int port = getIntent().getIntExtra("port", 7070);
-        if (port < 1 || port > 65535) {
+        String tab = getIntent().getStringExtra("tab");
+        if (port < 1 || port > 65535 || (tab != null && !serverTab(tab))) {
             finish();
             return;
         }
-        // Chromium serialises the default HTTP port without a port suffix.
-        authority = port == 80 ? "127.0.0.1" : "127.0.0.1:" + port;
-        base = "http://" + authority + "/";
+        panel = getIntent().getBooleanExtra("panel",false);
+        base = origin(port);
+        authority = Uri.parse(base).getEncodedAuthority();
+        start = base + (panel ? "?panel=1" : "") + (tab == null ? "" : "#" + tab);
         palette = ShellHost.Palette.read(this);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(palette.colour("--bg",0xfff2f6fa));
-        LinearLayout bar = new LinearLayout(this);
+        bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(palette.colour("--header",0xffdff3ef));
         bar.addView(action("‹  Layaider", new View.OnClickListener() {
@@ -81,9 +95,6 @@ public final class DashboardActivity extends Activity {
         bar.addView(action("Reload", new View.OnClickListener() {
             @Override public void onClick(View v) { loadDashboard(); }
         }), new LinearLayout.LayoutParams(0, WRAP, 0.9f));
-        bar.addView(action("Browser ↗", new View.OnClickListener() {
-            @Override public void onClick(View v) { openBrowser(Uri.parse(base)); }
-        }), new LinearLayout.LayoutParams(0, WRAP, 1.1f));
         root.addView(bar, FILL, WRAP);
 
         offline = new TextView(this);
@@ -164,7 +175,7 @@ public final class DashboardActivity extends Activity {
             return;
         }
         // Delegate overlay dismissal to Layaider's own Escape handlers before
-        // navigating the page's hash history. Never activate a confirmation.
+        // leaving the panel. Never activate a confirmation.
         final WebView current = web;
         current.evaluateJavascript("(function(){"
                 + "var d=document.querySelector('dialog[open]');if(d){d.close();return true;}"
@@ -177,7 +188,7 @@ public final class DashboardActivity extends Activity {
                 new ValueCallback<String>() {
                     @Override public void onReceiveValue(String result) {
                         if (web != current || "true".equals(result)) return;
-                        if (web.canGoBack()) web.goBack();
+                        if (!panel && web.canGoBack()) web.goBack();
                         else finish();
                     }
                 });
@@ -204,8 +215,9 @@ public final class DashboardActivity extends Activity {
                 root.addView(web, new LinearLayout.LayoutParams(FILL, 0, 1));
             }
             offline.setVisibility(View.GONE);
+            bar.setVisibility(panel ? View.GONE : View.VISIBLE);
             web.setVisibility(View.VISIBLE);
-            web.loadUrl(base);
+            web.loadUrl(start);
         } catch (RuntimeException | LinkageError failure) {
             showWebViewFailure("Android System WebView could not open the dashboard ("
                     + failure.getClass().getSimpleName() + ").");
@@ -214,7 +226,8 @@ public final class DashboardActivity extends Activity {
 
     private void showWebViewFailure(String reason) {
         releaseWebView();
-        offline.setText(reason + "\n\nTap Reload to try again, or tap Browser to open " + authority + ".");
+        bar.setVisibility(View.VISIBLE);
+        offline.setText(reason + "\n\nTap Reload to try again, or return to Home for the browser option.");
         offline.setVisibility(View.VISIBLE);
     }
 
@@ -270,8 +283,22 @@ public final class DashboardActivity extends Activity {
     private final class LocalClient extends WebViewClient {
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri url = request.getUrl();
-            if (request.isForMainFrame() && dashboardPage(url.toString())) return false;
-            if (request.isForMainFrame() && request.hasGesture() && !local(url)
+            if (view != web || view.getVisibility() != View.VISIBLE
+                    || !request.isForMainFrame() || isFinishing() || isDestroyed()) return true;
+            // This unprivileged surface can return only a known screen name
+            // following a tap. No URL, parameters or JavaScript cross over.
+            String prefix = base + "desk.html#";
+            if (panel && url.toString().startsWith(prefix)) {
+                String route = url.toString().substring(prefix.length());
+                if (request.hasGesture() && "GET".equals(request.getMethod()) && dashboardPage(view.getUrl())
+                        && ShellHost.workspaceRoute(route)) {
+                    setResult(RESULT_OK, new Intent().putExtra("route", route));
+                    finish();
+                }
+                return true;
+            }
+            if (dashboardPage(url.toString())) return false;
+            if (request.hasGesture() && !local(url)
                     && "https".equals(url.getScheme()) && url.getHost() != null
                     && url.getEncodedUserInfo() == null) openBrowser(url);
             return true;
@@ -319,6 +346,7 @@ public final class DashboardActivity extends Activity {
 
     private void showOffline() {
         if (web != null) web.setVisibility(View.GONE);
+        bar.setVisibility(View.VISIBLE);
         offline.setText("Cannot reach Layaider at " + authority
                 + ".\n\nStart the optional service in Termux or Debian and tap Reload, or return to Layaider to check the port.");
         offline.setVisibility(View.VISIBLE);

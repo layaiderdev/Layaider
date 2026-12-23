@@ -26,7 +26,7 @@ APP_SOURCES = {
 }
 # Only these files may be served on the WebView origin with the native message port.
 HARBOUR_ASSETS = {
-    "desk.html", "desk.css", "desk.js", "desk-service.js", "type.css",
+    "desk.html", "desk.css", "desk.js", "desk-service.js", "desk-nav.js", "desk-nav.css", "type.css",
     "palette.js", "colours.css", "colours.js", "harbour.js",
 }
 REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {"public/" + name for name in HARBOUR_ASSETS} | {

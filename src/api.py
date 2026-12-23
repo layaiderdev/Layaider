@@ -18,6 +18,7 @@ import config
 import git
 import session
 import servers
+import storage
 from core import read_text, sh, safe_path
 import core
 
@@ -251,6 +252,93 @@ def read_doc(rel):
         return None
 
 
+def _check(probe):
+    """A broken optional check must not take the whole dashboard offline."""
+    try:
+        return probe()
+    except (OSError, ValueError, RuntimeError, IndexError, KeyError, TypeError):
+        return None
+
+
+def _debian_host():
+    # Report the running service's environment only. Debian-derived systems
+    # also ship /etc/debian_version, so that file alone is not sufficient.
+    with open("/etc/os-release", encoding="utf-8") as release:
+        for line in release:
+            if line.startswith("ID="):
+                return line[3:].strip().strip("\"'") == "debian"
+    return None
+
+
+def _blueprint_checks():
+    """Read the three launcher lists once. Never create or migrate state on a poll.
+
+    Return booleans only, including for keys. A configured provider is not
+    necessarily reachable and the checks make no provider requests.
+    """
+    root = Path(config._expand(config.get_config()["paths"]["state_dir"]) or Path.home() / ".layaider")
+    folder = root / "aider"
+    if not folder.exists() and (root / "orchestrator").is_dir():
+        folder = root / "orchestrator"
+
+    def rows(name, fields):
+        path = folder / (name + ".list")
+        if not path.exists():
+            return
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Unable to inspect this list")
+        with path.open("rb") as stream:
+            data = stream.read(512 * 1024 + 1)
+        if len(data) > 512 * 1024:
+            raise ValueError("List too large for automatic checks")
+        for line in data.decode("utf-8").splitlines():
+            if line.strip():
+                yield dict(zip(fields, line.split("|") + [""] * len(fields)))
+
+    presets = [b for b in rows("blueprints", storage.BLUEPRINT_FIELDS) if b["name"].strip()]
+    if not presets:
+        return False, False, None, False
+    models = {}
+    for m in rows("models", ("id", "model")):
+        if m["id"]:
+            models.setdefault(m["id"], m["model"])
+    keys = {k["nick"]: k["var"] if k["token"].strip() else None
+            for k in rows("keys", storage.KEYS_FIELDS) if k["nick"]}
+    has_model = False
+    for b in presets:
+        # Same rule as storage._blueprint_readiness. A provider key may serve
+        # several roles, but it may not come from a different blueprint.
+        needed, supplied = set(), set()
+        for role, field in storage._BP_ROLE_KEYS:
+            model = models.get(storage._bp_role_model(b, role))
+            if model:
+                var = storage.provider_env_var(model)
+                needed.add(var)
+                if keys.get(b[field].strip()) == var:
+                    supplied.add(var)
+        if needed:
+            has_model = True
+            if supplied == needed:
+                return True, True, True, True
+    return True, has_model, False if has_model else None, False
+
+
+def _capabilities(repo):
+    # The native session adapter executes "aider" under the configured login
+    # shell. Its PATH may differ from this process's. Do not run shell startup
+    # scripts or probe a provider to guess whether a session will succeed.
+    caps = {cmd: _check(lambda: shutil.which(cmd) is not None)
+            for cmd in ("git", "tmux", "aider", "bash")}
+    caps.update(panelVersion=1, repo=repo,
+                shell=_check(lambda: shutil.which(config.session_shell()[0]) is not None),
+                bashrc=_check(lambda: (Path.home() / ".bashrc").is_file()),
+                termux=_check(config.native_termux))
+    caps["debian"] = False if caps["termux"] else _check(_debian_host)
+    flags = _check(_blueprint_checks) or (None,) * 4
+    caps.update(zip(("blueprint", "model", "providerKeys", "blueprintReady"), flags))
+    return caps
+
+
 def build_status():
     # serverPills come from the native server manager (servers.py).
     st = {
@@ -262,6 +350,7 @@ def build_status():
         "aider": session.aider_status(),
         "servers": _native_services(), "git": git.git_status(), "stubs": git.stub_scan(),
     }
+    st["capabilities"] = _capabilities(st["git"].get("repo"))
     try:
         st["serverPills"] = servers.pill_summary()   # native server-manager pills
     except Exception:

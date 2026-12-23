@@ -1,4 +1,4 @@
-# Layaider on Android · 2026.12.24.1
+# Layaider on Android · 2026.12.24.2
 
 The signed APK opens directly into Harbour. Use **Repositories** to choose a project, **Files** to edit it, **Git** to record changes and **Sync** to exchange them. The location label tells you which copy you are using.
 
@@ -73,13 +73,33 @@ Use GitHub **Contents** read access for private downloads and write access to pu
 
 ## Connect the optional server
 
-Use the matching **2026.12.24.1** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
+Use the matching **2026.12.24.2** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
 
-**Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** means the service lacks the interface needed for the shared screens. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
+**Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 
 - In **Repositories**, check the **Server** label and the active checkout. Other dashboard sessions share this server selection. If the service restarts or the active repository changes, reconnect and review again.
 - Termux normally stores projects in `~/Layaider/Repositories`. This is separate from Android Documents even if project names match. To copy work between them, review the source, destination and selected files. Transfers add or replace working files, leaving both Git histories and files missing from the source alone. Commit at the destination separately.
-- Open **Advanced dashboard** or **Advanced tools** for the full service interface, including [server GitHub setup](GIT_SYNC.md) and Aider tools. If the service is older, use **Save service ZIP** and [update the service](UPDATES.md) through its existing dashboard. APK and service updates are separate.
+- If a tab says **Update server**, use **Updates → Save service ZIP**. Choose **Home → Open server in browser**, then **Settings → Layaider updates** to [update the service](UPDATES.md). When a previous server responds, **Requirements → Existing server controls** provides another way to reach its settings. APK and service updates are separate.
+
+## One dashboard
+
+**Home** contains frequently used tools and a summary of the connected host. On a phone tap **Tools** in the bottom bar for every tool. The menu and desktop sidebar also list the sections. Grey entries remain interactive. Tap one for the missing requirements, then recheck after making changes. Inside a service tab, use **Requirements** to inspect its checks or return through the same menu and bottom tabs. The separate browser option is on Home.
+
+| Tool | What it needs |
+| --- | --- |
+| Files, Git, Sync | A working copy. Phone folders work with the service off. Network operations still need their destination. |
+| Aider | A connected service for editing models, keys and blueprints. A running session can lock writes. |
+| Live | An existing managed session, or a selected server Git checkout, shell, tmux, Aider and a ready blueprint. Check the target before confirming a launch. |
+| Chat history | A selected server checkout. Aider may be stopped. |
+| GitHub accounts | A connected service. Phone GitHub tokens remain separate. |
+| Servers, System, Security, Bashrc, Server settings | A connected service. Some operations have further checks such as Bash for syntax checking or authorisation for a scan. |
+| Developer | A service with developer mode enabled. |
+
+**Connections** shows the latest checks. Host detection describes the service environment and cannot enumerate apps installed on the phone. The session shell may see different executables from the server process. A configured key or blueprint does not establish provider connectivity or validate credentials. See [server GitHub setup](GIT_SYNC.md) for the server account workflow.
+
+### Planned setup work
+
+The Tools page and requirement sheets describe future steps. Guided installation and download links, reusable configuration files for Termux, optional Debian, Layaider and Aider, and opt-in service startup are planned. No installer runs or shell profile changes occur during these checks.
 
 ## Colours, updates and limits
 

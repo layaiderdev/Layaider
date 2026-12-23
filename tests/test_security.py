@@ -805,6 +805,11 @@ class StaticServerTests(unittest.TestCase):
         self.assertEqual(again["boot"], ping["boot"])
         self.assertEqual(again["activeRepo"], str(repo))
         good = self._guard(repo)
+        status, snapshot = self._api("status", good)
+        self.assertEqual(status, 200)
+        self.assertTrue(snapshot["capabilities"]["repo"])
+        self.assertEqual(snapshot["capabilities"]["panelVersion"], 1)
+        self.assertEqual(self._api("status", self._guard(""))[0], 409)
         for endpoint in ("repo", "repo/deinit", "git/stage", "files/delete",
                          "sync/identity", "themes", "aider/kill", "update/apply", "system/kill"):
             for bad in (self._guard(""), self._guard(self.tmp),
@@ -2027,6 +2032,66 @@ class ApiStatusShapeTests(unittest.TestCase):
                   "servers", "stubs", "serverPills"):
             self.assertIn(k, st)
         self.assertIsInstance(st["serverPills"], list)
+
+    def test_capabilities_check_without_launching_or_creating_state(self):
+        config.get_config()["session"]["shell"] = "my-shell -lic"
+        (self.tmp / ".bashrc").write_text("echo ignored")
+        before = set((self.tmp / "state").iterdir())
+        known = {"my-shell", "tmux", "git"}
+        with mock.patch.object(Path, "home", return_value=self.tmp), \
+                mock.patch.object(config, "native_termux", return_value=True), \
+                mock.patch.object(shutil, "which", side_effect=lambda n: n if n in known else None), \
+                mock.patch.object(subprocess, "Popen") as spawn:
+            caps = api._capabilities(False)
+        spawn.assert_not_called()
+        for key in ("termux", "tmux", "shell", "git", "bashrc"):
+            self.assertIs(caps[key], True, key)
+        for key in ("debian", "aider", "repo", "bash", "blueprint", "model", "blueprintReady"):
+            self.assertIs(caps[key], False, key)
+        self.assertIsNone(caps["providerKeys"])
+        self.assertEqual(set((self.tmp / "state").iterdir()), before)
+
+    def test_capabilities_handle_unknowns_separately(self):
+        config.get_config()["session"]["shell"] = "  "
+        folder = self.tmp / "state" / "aider"
+        folder.mkdir()
+        (folder / "blueprints.list").write_bytes(b"unreadable-\xff")
+        with mock.patch.object(api, "_debian_host", side_effect=PermissionError), \
+                mock.patch.object(config, "native_termux", return_value=False):
+            caps = api.build_status()["capabilities"]
+        self.assertEqual(caps["panelVersion"], 1)
+        for key in ("shell", "debian", "blueprint", "model", "providerKeys", "blueprintReady"):
+            self.assertIsNone(caps[key], key)
+        self.assertIs(caps["repo"], False)
+
+    def test_capabilities_match_launch_readiness_without_exposing_values(self):
+        b = dict.fromkeys(storage.BLUEPRINT_FIELDS, "")
+        b.update(name="private-name", arch="m1", arch_key="nick1", editor="m2", editor_key="nick2")
+        storage.write_blueprints([b])
+        self.assertEqual(api._blueprint_checks(), (True, False, None, False))
+        storage.write_list("models", [["m1", "provider/first"], ["m2", "second/editor"]])
+        storage.set_key("nick1", "PROVIDER_API_KEY", "private-secret", "private-description")
+        for var, ready in (("PROVIDER_API_KEY", False), ("SECOND_API_KEY", True)):
+            storage.set_key("nick2", var, "another-secret", "private-description")
+            needs = storage._blueprint_readiness(b, storage.keys_info_index())
+            self.assertEqual(all(item["present"] for item in needs), ready)
+            caps = api._capabilities(True)
+            self.assertTrue(caps["model"])
+            self.assertIs(caps["providerKeys"], ready)
+            self.assertIs(caps["blueprintReady"], ready)
+            for k, v in caps.items():
+                if k != "panelVersion":
+                    self.assertTrue(v is None or type(v) is bool, k)
+        root = self.tmp / "state"
+        (root / "aider").rename(root / "orchestrator")
+        self.assertTrue(api._capabilities(False)["blueprintReady"])
+        self.assertFalse((root / "aider").exists())
+
+    def test_debian_host_matches_distribution_not_derivatives(self):
+        for data, expected in (('ID="debian"\n', True), ('ID=ubuntu\nID_LIKE=debian\n', False),
+                               ('NAME=Debian\n', None)):
+            with mock.patch("builtins.open", mock.mock_open(read_data=data)):
+                self.assertIs(api._debian_host(), expected)
 
     def test_settings_info_shape(self):
         info = api.settings_info()

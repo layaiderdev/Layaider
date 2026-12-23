@@ -36,7 +36,7 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
     private static final int INK = 0xff15293c, SEA = 0xff056a68, SLATE = 0xff55697b;
     private static final int WHITE = 0xffffffff, PALE = 0xffdff3ef, WALL = 0xfff2f6fa;
-    private static final int SAVE_SERVICE = 102;
+    private static final int SAVE_SERVICE = 102, SERVICE_PANEL = 103;
     private static final long DAY = 86400000L;
     private static final ExecutorService updates = Executors.newSingleThreadExecutor();
     private final ExecutorService local = Executors.newSingleThreadExecutor();
@@ -130,7 +130,6 @@ public final class MainActivity extends Activity {
         address.setContentDescription("Change local service port");
         button(server,"Check service",false,v -> probe());
         button(server,"Open dashboard",false,v -> startActivity(new Intent(this, DashboardActivity.class).putExtra("port",port)));
-        button(server,"Open in browser",false,v -> browser("http://127.0.0.1:"+port+"/"));
         setAddress();
         if (client != null) {
             serviceMessage = text(server,"Optional service   v" + client.version,15,SLATE,false);
@@ -206,16 +205,35 @@ public final class MainActivity extends Activity {
                 reply.ok(true);
                 showRecovery("Recovery tools are available while the workspace is hidden.");
                 return;
-            case "advanced":
+            case "advanced": case "browser":
                 int requested = args.has("port") ? args.getInt("port") : port;
                 if (requested < 1 || requested > 65535) {
                     reply.error("Use a port from 1 to 65535.");
                     return;
                 }
+                if ("browser".equals(operation)) {
+                    // Home opens only the root of the local service. The shell
+                    // cannot pass through a URL, path or external intent.
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(DashboardActivity.origin(requested)))
+                                .addCategory(Intent.CATEGORY_BROWSABLE));
+                        reply.ok(true);
+                    } catch (RuntimeException missing) {
+                        reply.error("No browser is available.");
+                    }
+                    return;
+                }
+                String tab = args.optString("tab", "status");
+                if (!DashboardActivity.serverTab(tab)) {
+                    reply.error("Unknown service screen.");
+                    return;
+                }
                 port = requested;
                 preferences.edit().putInt("port",port).apply();
                 setAddress();
-                startActivity(new Intent(this,DashboardActivity.class).putExtra("port",port));
+                startActivityForResult(new Intent(this,DashboardActivity.class)
+                        .putExtra("port",port).putExtra("tab",tab)
+                        .putExtra("panel",args.optBoolean("panel",false)), SERVICE_PANEL);
                 reply.ok(true);
                 return;
             case "updates": reply.ok(updateState()); return;
@@ -435,6 +453,11 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (request == SERVICE_PANEL) {
+            if (result == RESULT_OK && data != null && shell != null)
+                shell.panelResult(data.getStringExtra("route"));
+            return;
+        }
         if (request != SAVE_SERVICE) {
             if (bridge != null) bridge.activityResult(request,result,data);
             return;

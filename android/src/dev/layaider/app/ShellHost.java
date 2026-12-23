@@ -43,6 +43,7 @@ final class ShellHost {
     private WebView web;
     private WebMessagePort channel;
     private boolean ready;
+    private String pendingRoute;
 
     ShellHost(MainActivity activity, ViewGroup stage) {
         this.activity = activity;
@@ -92,8 +93,29 @@ final class ShellHost {
         }
     }
     void resume() {
-        try { if (visible()) web.onResume(); }
+        try {
+            if (visible()) {
+                web.onResume();
+                deliverRoute();
+            }
+        }
         catch (RuntimeException | LinkageError failure) { broken("Unable to resume the workspace."); }
+    }
+    static boolean workspaceRoute(String route) {
+        return route != null && route.matches("home|repos|files|git|sync|tools|services|inbox|settings|updates"
+                + "|aider|live|chathistory|servers|security|system|bashrc|dev|accounts|serviceSettings"
+                + "|serverGit|serverSync|serverFiles|serverRepos");
+    }
+    void panelResult(String route) {
+        // A result can arrive before onResume or before the new shell has
+        // established its port after Android reclaimed the previous activity.
+        if (workspaceRoute(route)) pendingRoute = route;
+    }
+    private void deliverRoute() {
+        if (pendingRoute == null || !ready || !visible() || !trusted(web.getUrl())) return;
+        String route = pendingRoute;
+        pendingRoute = null;
+        web.evaluateJavascript("if(window.deskReturn)window.deskReturn(" + JSONObject.quote(route) + ")", null);
     }
     void pause() {
         try { if (web != null) web.onPause(); }
@@ -121,6 +143,7 @@ final class ShellHost {
     void close() {
         WebView old = web;
         web = null;
+        pendingRoute = null;
         disconnect();
         if (old == null) return;
         try {
@@ -236,6 +259,7 @@ final class ShellHost {
         try {
             if (!visible()) { reply.error("Return to the workspace to continue."); return; }
             activity.request(operation,args,reply);
+            deliverRoute();
         } catch (Exception invalid) { reply.error("This action is unavailable. Please try again."); }
     }
 

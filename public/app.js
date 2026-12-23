@@ -77,6 +77,7 @@ function route(){
   document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('current', a.getAttribute('href') === '#' + page));
   document.getElementById('pageTitle').textContent = TITLES[page];
   Harbour.onPage(page);
+  window.DeskPanel?.page();
   if (page === 'git') gitEnter();
   if (page === 'repos') reposEnter();
   if (page === 'connections') connectionsEnter();
@@ -271,6 +272,7 @@ async function poll(){
     document.getElementById('updated').textContent = 'Server unreachable';
     document.getElementById('hostLabel').textContent = 'Reconnecting…';
     document.body.classList.add('offline');
+    window.DeskPanel?.status(null);
     if (!plannedRestart && !outageWarned) {
       outageWarned = true;
       notify({ msg: 'Server unreachable. Reconnecting…', level: 'warn', source: 'app' });
@@ -299,6 +301,7 @@ async function poll(){
   window._lastStatus = d;
   Harbour.status(d);
   window._devState = { available: !!d.devAvailable, suppressed: !!d.devSuppressed, mode: d.mode };
+  window.DeskPanel?.status(d);
   var devT = document.getElementById('devToggle');
   if (devT) {
     devT.hidden = !d.devAvailable;
@@ -445,6 +448,7 @@ var LIVEUI = { font: 14, lastInput: 'liveInput', kbdExpanded: false };
 try { var _f = parseInt(localStorage.getItem('layaider_live_font') || '14', 10); if (_f >= 10 && _f <= 24) LIVEUI.font = _f; } catch (e) { }
 function liveSaveFont() { try { localStorage.setItem('layaider_live_font', String(LIVEUI.font)); } catch (e) { } }
 
+// DeskPanel retains the requested tool until status and repository initialisation complete.
 // A full page load boots on the base page. Deep routes (#chathistory, #git, …)
 // are only entered via in-app navigation, which sets up their data correctly;
 // reaching them via a cold reload left the dashboard without context. This does
@@ -1584,6 +1588,7 @@ async function loadRepos(openIfEmpty) {
   var active = d.active || '';
   if (REPO_CACHE.active !== active) { repoChanged(active); poll(); }
   REPO_CACHE = { repos: d.repos || [], active: active, loaded: true };  // cached for the quick switcher
+  window.DeskPanel?.repos(active);
   ENV_STATE = { env: d.env || '', label: d.envLabel || '', environments: d.environments || [] };
   maybeEnvHint();
   updateEnvChip();
@@ -5473,9 +5478,23 @@ function renderBlocks(blocks, opts) {
 }
 
 var CH = {
-  blocks: [], src: '', hideReasoning: true, inspect: false, query: '', hidden: {},
+  blocks: [], src: '', request: 0, hideReasoning: true, inspect: false, query: '', hidden: {},
   typeOpen: { user: true, assistant: true, command: false, edit: false, reasoning: false, unmatched: false }
 };
+
+function clearChatHistory() {
+  CH.blocks = []; CH.src = '';
+  document.getElementById('chMeta').textContent = '';
+  document.getElementById('chatHistory').textContent = '';
+  chRenderTypeChips();
+}
+
+document.addEventListener('layaider:repochange', function () {
+  CH.query = '';
+  document.getElementById('chSearch').value = '';
+  clearChatHistory();
+  if (location.hash === '#chathistory') chatHistoryLoad();
+});
 
 function chatHistoryEnter() {
   chatHistoryLoad();
@@ -5538,15 +5557,21 @@ function chatHistoryEnter() {
 }
 
 async function chatHistoryLoad() {
+  var epoch = repoEpoch, request = ++CH.request;
+  function current() { return epoch === repoEpoch && request === CH.request && location.hash === '#chathistory'; }
   var c = document.getElementById('chatHistory');
+  clearChatHistory();
+  if (!REPO_CACHE.active) {
+    c.innerHTML = '<div class="ch-empty">Choose a server repository to view its chat history.</div>';
+    return;
+  }
   c.innerHTML = '<div class="gmuted">loading\u2026</div>';
   try {
-    var d = await fetch('/api/aider/history', { cache: 'no-store' }).then(function (r) { return r.json(); });
+    var d = await repoFetch('/api/aider/history').then(function (r) { return r.json(); });
+    if (!current()) return;
     if (!d.ok) { c.innerHTML = '<div class="ch-empty">couldn\u2019t read history: ' + esc(d.error || '') + '</div>'; return; }
     if (!d.exists || !(d.text || '').trim()) {
       c.innerHTML = '<div class="ch-empty">No aider chat history yet in this repo.</div>';
-      document.getElementById('chMeta').textContent = '';
-      CH.blocks = []; CH.src = '';
       return;
     }
     CH.src = (d.text || '').replace(/\r\n/g, '\n');
@@ -5560,6 +5585,7 @@ async function chatHistoryLoad() {
       + (unmatched ? '  \u00b7  \u26a0 ' + unmatched + ' unparsed' : '');
     chatHistoryRender();
   } catch (e) {
+    if (!current()) return;
     c.innerHTML = '<div class="ch-empty">error loading history</div>';
   }
 }
@@ -6322,8 +6348,8 @@ function syncLive(aider) {
   var sel = document.getElementById('launchSelect');
   var btn = document.getElementById('launchBtn');
   if (sel && btn) {
-    sel.disabled = aider.active;
-    btn.disabled = aider.active || !sel.value;
+    sel.disabled = !!(aider.active || LIVE.launching);
+    btn.disabled = sel.disabled || !sel.value;
   }
   var sp = document.getElementById('liveSession');
   if (sp) {
@@ -7189,36 +7215,68 @@ function wireLive(scope) {
   var btn = scope.querySelector('#launchBtn');
   if (!sel || !btn) return;
   sel.addEventListener('change', function () {
-    btn.disabled = document.body.classList.contains('aider-active') || !sel.value;
+    btn.disabled = LIVE.launching || document.body.classList.contains('aider-active') || !sel.value;
   });
-  // Own fetch (not aiderPost) so both success and error surface in #liveToast — the
-  // shared aiderToast lives inside the hidden aider section and wouldn't render here.
-  btn.addEventListener('click', async function () {
-    if (btn.disabled) return;
-    var name = sel.value;
-    if (!name) return;
-    btn.disabled = true;
+  btn.addEventListener('click', function () {
+    if (btn.disabled || LIVE.launching || !sel.value) return;
+    var status = window._lastStatus || {}, repo = REPO_CACHE.active;
+    if (!repo) { liveToast('Select a server repository before launching Aider.', false); return; }
+    if (!status.boot || status.activeRepo !== repo || document.body.classList.contains('offline')) {
+      liveToast('Refresh the server connection and check the repository before launching.', false);
+      poll();
+      return;
+    }
+    var name = sel.value, epoch = repoEpoch, boot = status.boot;
+    function current() {
+      return epoch === repoEpoch && repo === REPO_CACHE.active && window._lastStatus &&
+        window._lastStatus.boot === boot && window._lastStatus.activeRepo === repo;
+    }
+    repoDialogClose = lkConfirm({
+      heading: 'Launch Aider on the server?',
+      op: repo,
+      detail: 'Blueprint “' + name + '” will write .aider.conf.yml in this repository and start a session.',
+      confirmLabel: 'Launch',
+      onConfirm: function () {
+        repoDialogClose = null;
+        if (!current() || btn.disabled || LIVE.launching || !btn.isConnected ||
+            location.hash !== '#live' || sel.value !== name || document.body.classList.contains('offline')) {
+          liveToast('Server or selection changed. Review the launch again.', false);
+          return;
+        }
+        launch(name, repo, boot, current);
+      }
+    });
+  });
+  async function launch(name, repo, boot, current) {
+    LIVE.launching = sel.disabled = btn.disabled = true;
     try {
       var res = await fetch('/api/aider/launch', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blueprint: name }),
+        method: 'POST', headers: { 'Content-Type': 'application/json',
+          'X-Layaider-Boot': String(boot), 'X-Layaider-Repo': encodeURIComponent(repo) },
+        body: JSON.stringify({ blueprint: name, expectedRepo: repo }),
       });
       var j = await res.json().catch(function () { return {}; });
+      if (!current() || res.status === 409) {
+        liveToast('Server or selection changed. Check the session before retrying.', false);
+        return;
+      }
       if (res.status === 423) { liveToast('aider already running', false); syncLive(window._lastAider); return; }
-      if (!res.ok || j.ok === false) { liveToast(j.error || ('error ' + res.status), false); btn.disabled = !sel.value; return; }
+      if (!res.ok || j.ok !== true) { liveToast(j.error || ('Could not confirm launch. Check the session before retrying.'), false); return; }
       liveToast('launched ' + name, true);
       // Heads-ups (e.g. Defaults forcing dry-run/git-off) that would otherwise make the
       // run silently save or commit nothing — surface them as persistent notifications.
       (j.warnings || []).forEach(function (w) { notify({ msg: '⚠ ' + w, level: 'warn', source: 'aider' }); });
       liveStreamReset(); // fresh session: clear old transcript/offset before the new stream
       document.body.classList.add('aider-active'); // optimistic; next poll confirms
-      syncLive({ active: true, session: j.session, blueprint: j.blueprint, started: Math.floor(Date.now() / 1000), pids: [] });
-      poll();
+      window._lastAider = { active: true, session: j.session, blueprint: j.blueprint, started: Math.floor(Date.now() / 1000), pids: [] };
     } catch (e) {
-      liveToast('server error', false);
-      btn.disabled = !sel.value;
+      liveToast('Could not confirm launch. Check the session before retrying.', false);
+    } finally {
+      LIVE.launching = false;
+      syncLive(window._lastAider);
+      poll();
     }
-  });
+  }
 }
 
 function blueprintsCardHTML() {

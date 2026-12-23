@@ -435,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(themes.read_theme(q.get("name", [""])[0]))
         if path == "/api/status":
             try:
-                self._json({**api.build_status(), "activeRepo": config.active_repo()})
+                self._json({**api.build_status(), "boot": START_TS, "activeRepo": config.active_repo()})
             except Exception as e:
                 self._json({"error": str(e)}, 500)
             return

@@ -1,4 +1,4 @@
-# Layaider Android release guide · 2026.12.24.1
+# Layaider Android release guide · 2026.12.24.2
 
 This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. GitHub Actions runs only when you manually start **Layaider Android release** on the default branch. The published files use the version in `src/update.py`.
 
@@ -7,7 +7,7 @@ This folder builds a single signed APK for Android 9 or later. Its package is `d
 Harbour opens directly in the signed APK. The installed interface shares **Repositories**, **Files**, **Git**, **Sync** and the palette in **Settings → Colours & themes** across phone and server projects. Check the location label before each operation.
 
 - **Phone** works offline for editing, commits, history, branches, simple merges and named stashes. Choose Documents for the default `Documents/Layaider/Repositories` workspace. Phone sync uses GitHub over HTTPS to exchange selected working files. A push creates new commits on GitHub independently of phone history.
-- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.24.1` service for this release. The existing **Advanced dashboard** remains available for additional development tools. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
+- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.24.2` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
 
 **Back up phone projects before clearing data, uninstalling, moving or renaming a folder.** Use **Export ZIP** for working files and, after the first commit, **Export bundle** for the Git history stored privately in the app. Store both outside the project. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md) for recovery commands and transfer limits.
 
@@ -27,7 +27,7 @@ Older copies of the root `.gitignore` had a line containing `DEV`. On a case-ins
 ```powershell
 git status --short
 git add -- .gitignore .github/workflows/mobile.yml android/README.md android/tools/*.py android/tools/*.sh android/AndroidManifest.xml android/tests/*.java android/src/dev/layaider/app/*.java
-git add -- README.md docs/ANDROID_WORKSPACE.md public/desk* public/colours.js public/harbour.js public/palette.js public/index.html src/update.py src/core.py src/git.py src/workcopy.py tests/test_security.py
+git add -- README.md docs/ANDROID_WORKSPACE.md public/desk* public/app.js public/colours.js public/harbour.js public/palette.js public/index.html src/update.py src/api.py src/core.py src/git.py src/workcopy.py tests/test_security.py
 py -3 android/tools/release.py --check-sources
 git diff --cached --stat
 ```
@@ -68,7 +68,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 4 · Subsequent releases
 
-Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.24.1` use `2026.12.24.2` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
+Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.24.2` use `2026.12.24.2` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
 
 Run the workflow again after committing your changes. It rejects a reused tag, an existing draft for this version or a number below a published stable release. Keep published versions intact. If publication failed, check Releases and Tags for a partially created draft before retrying. Pick a fresh number if the tag is occupied.
 
@@ -76,9 +76,9 @@ By default the app checks once a day when opened, with a shorter delay after con
 
 ## Updating the optional service on the phone
 
-Installing an APK updates the installed workspace. It leaves your separate service installation untouched. If an older service responds but the shared screens cannot connect, choose **Save service ZIP**. Save the archive where your service can read it. Finish Aider and back up local edits.
+Direct tabs and requirement checks need the matching service. Installing an APK updates the installed workspace. It leaves your separate service installation untouched. If an older service responds but the shared screens cannot connect, choose **Save service ZIP**. Save the archive where your service can read it. Finish Aider and back up local edits.
 
-Open the existing dashboard in a browser at the address printed by the running service. In **Settings → Layaider updates**, enter the absolute service-side path to the saved ZIP or its extracted folder. Select **Preview local update**, review the changes and confirm **Install and restart**. Reconnect the APK after the service restarts. If this update screen is missing, follow [manual update and recovery](../docs/UPDATES.md).
+Choose **Home → Open server in browser** or open the address printed by the running service. In **Settings → Layaider updates**, enter the absolute service-side path to the saved ZIP or its extracted folder. Select **Preview local update**, review the changes and confirm **Install and restart**. Reconnect the APK after the service restarts. If this update screen is missing, follow [manual update and recovery](../docs/UPDATES.md).
 
 For a first installation, extract the service ZIP in Termux or Debian and follow [the setup guide](../docs/SETUP.md). See [update and recovery](../docs/UPDATES.md) for local backups and Git fast-forwards. GitHub source updates follow your selected Git branch, so use the included ZIP to match a particular APK release.
 
