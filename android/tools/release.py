@@ -17,6 +17,17 @@ import update
 
 VERSION = update.VERSION
 APP_ID = "dev.layaider.app"
+APP_SOURCES = {
+    "android/src/dev/layaider/app/" + name + ".java"
+    for name in ("DashboardActivity", "InstallResult", "MainActivity", "ReleaseClient", "UpdatePolicy")
+}
+REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {
+    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "public/palette.js", "docs/SETUP.md",
+    "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java",
+    "android/res/drawable/ic_layaider.xml", "android/res/values/styles.xml",
+    "android/res/xml/network_security_config.xml", "android/tools/assemble.sh", "android/tools/sign.sh",
+    "android/tools/release.py", "android/tools/signing_key.py", "android/tools/test_release.py",
+}
 RELEASE = re.compile(r"20[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,2}")
 
 
@@ -46,13 +57,22 @@ def tracked():
     return sorted(n for n in names if update.managed(n))
 
 
-def bundle(dest):
+def checked_sources():
+    # GitHub builds the commit. Files present only on the laptop cannot satisfy this check.
     files = tracked()
-    required = update.REQUIRED | {"src/update.py", "public/palette.js", ".github/workflows/mobile.yml",
-            "android/AndroidManifest.xml", "android/README.md", "android/tools/signing_key.py",
-            "android/src/dev/layaider/app/DashboardActivity.java", "docs/SETUP.md"}
-    if not required.issubset(files):
-        raise ValueError("Missing release files in Git: " + ", ".join(sorted(required.difference(files))))
+    missing = REQUIRED_FILES.difference(files)
+    missing.update(name for name in REQUIRED_FILES if not (ROOT / name).is_file())
+    if missing:
+        message = "Missing release files in the Git index or checkout:\n  " + "\n  ".join(sorted(missing))
+        if missing & APP_SOURCES:
+            message += ("\nUse /DEV in the root .gitignore. Restore android/src/dev/layaider/app/ "
+                        "from the source ZIP, then stage the Java files and commit them.")
+        raise ValueError(message)
+    return files
+
+
+def bundle(dest):
+    files = checked_sources()
     dest.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(dest,"w") as z:
         for name in files:
@@ -72,12 +92,19 @@ def bundle(dest):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--code", action="store_true")
+    parser.add_argument("--check-sources", action="store_true")
     parser.add_argument("--check-previous", action="store_true")
     parser.add_argument("--zip", type=Path)
     parser.add_argument("--stage", type=Path)
     args = parser.parse_args()
     code = number(VERSION)
-    if args.check_previous:
+    if args.check_sources:
+        try:
+            checked_sources()
+        except ValueError as exc:
+            parser.exit(1, str(exc) + "\n")
+        print(f"Release sources verified, including {len(APP_SOURCES)} Android app Java files.")
+    elif args.check_previous:
         check_previous([json.loads(line) for line in sys.stdin if line.strip()])
     elif args.zip:
         bundle(args.zip)

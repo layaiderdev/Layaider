@@ -15,6 +15,18 @@ The app reads the public stable releases of the repository that built it. The wo
 3. Review your diff and new files. If another workflow already builds Android, check for duplicate triggers. Commit and push to the default branch using credentials allowed to update Actions workflows. Keep signing files outside the checkout.
 4. Open **Actions**. Confirm that **Layaider Android release** is listed. Pushing the source does not run a build.
 
+### If the build could not find UpdatePolicy.java
+
+Older copies of the root `.gitignore` had a line containing `DEV`. On a case-insensitive checkout it also hid the entire `android/src/dev/` package. Keep the root-only rule `/DEV` and copy all five Java files from the corrected ZIP. In PowerShell, stage the changes and verify the Git index before committing.
+
+```powershell
+git add -- .gitignore .github/workflows/mobile.yml android/README.md android/tools/release.py android/tools/test_release.py android/src/dev/layaider/app/*.java src/update.py
+py -3 android/tools/release.py --check-sources
+git diff --cached --stat
+```
+
+Review the staged files, commit and push to `main`, then start **Run workflow** on the new commit. Re-running the old job uses the original checkout. Keep the existing signing key and GitHub secrets.
+
 ## Stage 2 · Create the permanent signing identity once
 
 Choose a dedicated Layaider key. Keep Jabbity's signing material separate. Installing a future update over this first signed APK requires the same key. If you already have a production key for this package, preserve it and check its alias, password and fingerprint before proceeding.

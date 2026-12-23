@@ -1,0 +1,395 @@
+package dev.layaider.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
+
+/** The launcher stays usable independently of Debian and the dashboard. */
+public final class MainActivity extends Activity {
+    private static final int INK = 0xff15293c, SEA = 0xff056a68, SLATE = 0xff55697b;
+    private static final int WHITE = 0xffffffff, PALE = 0xffdff3ef, WALL = 0xfff2f6fa;
+    private static final int SAVE_SERVICE = 102;
+    private static final long DAY = 86400000L;
+    private static final ExecutorService updates = Executors.newSingleThreadExecutor();
+    private final ExecutorService local = Executors.newSingleThreadExecutor();
+    private SharedPreferences preferences;
+    private TextView connection, updateMessage, serviceMessage;
+    private Button address, check, fetch, install;
+    private CheckBox auto;
+    private LinearLayout container;
+    private ReleaseClient client;
+    private UpdatePolicy.Asset available;
+    private boolean downloaded, busy;
+    private int port;
+    private String namespace;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        preferences = getSharedPreferences("launcher", MODE_PRIVATE);
+        port = preferences.getInt("port",7070);
+        try {
+            client = new ReleaseClient(this);
+            namespace = client.repo + "/" + client.version + "/";
+        } catch (Exception error) {
+            Toast.makeText(this,"Release information is missing. Reinstall from GitHub.",Toast.LENGTH_LONG).show();
+        }
+        ScrollView root = new ScrollView(this);
+        root.setBackgroundColor(WALL);
+        root.setFillViewport(true);
+        if (Build.VERSION.SDK_INT >= 30) Modern.insets(root);
+        container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(16),dp(24),dp(16),dp(20));
+        root.addView(container,-1,-2);
+        limitWidth();
+        LinearLayout title = new LinearLayout(this);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        mark.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        title.addView(mark,dp(44),dp(44));
+        TextView heading = text(title,"Layaider",28,INK,true);
+        heading.setPadding(dp(12),0,0,0);
+        container.addView(title,-1,-2);
+
+        LinearLayout server = card();
+        text(server,"ON THIS PHONE",12,SEA,true);
+        connection = text(server,"Checking the local service…",18,INK,true);
+        address = button(server,"",false,v -> settings());
+        address.setContentDescription("Change local service port");
+        button(server,"Open dashboard",true,v -> startActivity(new Intent(this, DashboardActivity.class).putExtra("port",port)));
+        button(server,"Open in browser",false,v -> browser("http://127.0.0.1:"+port+"/"));
+        setAddress();
+
+        if (client != null) {
+            LinearLayout android = card();
+            text(android,"ANDROID APP",12,SEA,true);
+            text(android,"Installed   v" + client.version,19,INK,true);
+            text(android,"Stable releases from " + client.repo,14,SLATE,false);
+            updateMessage = text(android,"",15,INK,false);
+            check = button(android,"Check for updates",false,v -> checkUpdates(true));
+            fetch = button(android,"Download release",true,v -> download());
+            install = button(android,"Install update",true,v -> beginInstall());
+            auto = new CheckBox(this);
+            auto.setText("Check daily when I open Layaider");
+            auto.setTextColor(INK);
+            auto.setTextSize(14);
+            auto.setMinHeight(dp(48));
+            auto.setChecked(preferences.getBoolean("automatic",true));
+            auto.setOnCheckedChangeListener((b,on) -> {
+                preferences.edit().putBoolean("automatic",on).apply();
+                if (on) checkUpdates(false);
+            });
+            android.addView(auto,-1,-2);
+            button(android,"GitHub releases ↗",false,v -> browser("https://github.com/"+client.repo+"/releases"));
+            restoreCheck();
+            LinearLayout service = card();
+            text(service,"TERMUX / DEBIAN",12,SEA,true);
+            text(service,"Included service   v" + client.version,19,INK,true);
+            serviceMessage = text(service,"The service runs separately. Save the included ZIP for setup or to update an existing installation.",15,SLATE,false);
+            button(service,"Save service ZIP",false,v -> saveService());
+            button(service,"Setup and update help",false,v -> help());
+        }
+        setContentView(root);
+    }
+
+    private void setAddress() { address.setText("127.0.0.1:" + port + "    ·    Change port"); }
+    private void settings() {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(port));
+        input.setSelectAllOnFocus(true);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Local service port")
+                .setMessage("Use the port shown when Layaider starts in Debian. The default is 7070.")
+                .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                int value = Integer.parseInt(input.getText().toString().trim());
+                if (value < 1 || value > 65535) throw new NumberFormatException();
+                preferences.edit().putInt("port",value).apply();
+                port = value; setAddress(); dialog.dismiss(); probe();
+            } catch (NumberFormatException invalid) { input.setError("Use a port from 1 to 65535."); }
+        });
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        probe();
+        InstallResult.resume(this);
+        if (client == null) return;
+        controls();
+        if (auto.isChecked() && !downloaded) checkUpdates(false);
+    }
+    @Override public void onPause() { InstallResult.pause(this); super.onPause(); }
+    @Override protected void onDestroy() { local.shutdownNow(); super.onDestroy(); }
+
+    private void probe() {
+        final int target = port;
+        local.execute(() -> {
+            HttpURLConnection c = null;
+            String status = "Start Layaider in Debian";
+            try {
+                c = (HttpURLConnection)new URL("http://127.0.0.1:" + target + "/api/ping").openConnection();
+                c.setConnectTimeout(1800); c.setReadTimeout(2500);
+                c.setInstanceFollowRedirects(false);
+                c.setUseCaches(false);
+                try (InputStream in = c.getInputStream()) {
+                    JSONObject info = new JSONObject(ReleaseClient.readText(in,4096));
+                    if (info.getBoolean("ok") && info.has("pid") && info.has("boot")) {
+                        String build = info.optString("version","");
+                        status = "Service online" + (build.matches("[0-9.]{1,22}") ? "   ·   v"+build : "");
+                    } else status = "Check the service port";
+                }
+            } catch (Exception ignored) { /* Independent of the Android updater. */ }
+            finally { if (c != null) c.disconnect(); }
+            final String label = status;
+            runOnUiThread(() -> {
+                if (!isDestroyed() && target == port) connection.setText(label);
+            });
+        });
+    }
+
+    private void restoreCheck() {
+        try {
+            String previous = preferences.getString(namespace+"version","");
+            if (!previous.isEmpty() && UpdatePolicy.code(previous) > UpdatePolicy.code(client.version)) {
+                available = new UpdatePolicy.Asset(client.repo,previous,UpdatePolicy.download(client.repo,previous),
+                        "uploaded",preferences.getString(namespace+"hash",""),preferences.getLong(namespace+"size",0));
+            }
+        } catch (Exception invalid) { available = null; }
+        updateMessage.setText(available == null ? preferences.getString(namespace+"status","Check for a newer release.") : "Available   v"+available.version);
+        if (available != null) {
+            final UpdatePolicy.Asset asset = available;
+            busy = true;
+            updates.execute(() -> {
+                boolean valid = client.cached(asset);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    downloaded = valid;
+                    complete((valid ? "Verified download   v" : "Available   v") + asset.version);
+                    if (auto.isChecked()) checkUpdates(false);
+                });
+            });
+        }
+        controls();
+    }
+
+    private void controls() {
+        check.setEnabled(!busy);
+        fetch.setEnabled(!busy);
+        install.setEnabled(!busy);
+        fetch.setVisibility(available != null && !downloaded ? View.VISIBLE : View.GONE);
+        install.setVisibility(downloaded ? View.VISIBLE : View.GONE);
+        if (downloaded) install.setText(getPackageManager().canRequestPackageInstalls() ? "Install verified update" : "Allow installs from Layaider");
+    }
+
+    private void checkUpdates(boolean manual) {
+        if (busy) return;
+        long now = System.currentTimeMillis(), last = preferences.getLong(namespace+"checked",0);
+        long elapsed = now - last;
+        long backoff = preferences.getBoolean(namespace+"failed",false) ? 15 * 60 * 1000L : DAY;
+        if (elapsed >= 0 && elapsed < (manual ? 30000L : backoff)) {
+            if (manual) toast("Recently checked. Try again in a few seconds.");
+            return;
+        }
+        preferences.edit().putLong(namespace+"checked",now).putBoolean(namespace+"failed",true).apply();
+        updateMessage.setText("Checking GitHub…");
+        busy = true; controls();
+        updates.execute(() -> {
+            try {
+                UpdatePolicy.Asset result = client.check();
+                String status = result == null ? "Up to date at last check." : "Available   v"+result.version;
+                boolean cached = result != null && client.cached(result);
+                preferences.edit().putBoolean(namespace+"failed",false).putString(namespace+"version",result==null?"":result.version)
+                        .putString(namespace+"hash",result==null?"":"sha256:"+result.digest)
+                        .putLong(namespace+"size",result==null?0:result.size).putString(namespace+"status",status).apply();
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    available = result;
+                    downloaded = cached;
+                    complete(cached ? "Verified download   v"+result.version : status);
+                });
+            } catch (Exception error) {
+                String status = failure(error);
+                preferences.edit().putString(namespace+"status",status).apply();
+                runOnUiThread(() -> complete(status));
+            }
+        });
+    }
+
+    private void download() {
+        final UpdatePolicy.Asset asset = available;
+        if (busy || asset == null) return;
+        busy = true; controls();
+        updateMessage.setText("Downloading and checking v" + asset.version + "…");
+        updates.execute(() -> {
+            try {
+                client.download(asset);
+                runOnUiThread(() -> {
+                    downloaded = true;
+                    complete("Verified v" + asset.version + " against GitHub and this app’s signing certificate.");
+                });
+            } catch (Exception error) { runOnUiThread(() -> complete(failure(error))); }
+        });
+    }
+
+    private void beginInstall() {
+        if (busy || !downloaded) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:"+getPackageName())));
+            } catch (RuntimeException missing) { toast("Allow Layaider under Install unknown apps in Android settings."); }
+            return;
+        }
+        final UpdatePolicy.Asset asset = available;
+        busy = true; controls();
+        updateMessage.setText("Sending the verified APK to Android…");
+        updates.execute(() -> {
+            try {
+                client.install(asset);
+                runOnUiThread(() -> {
+                    if (busy) {
+                        downloaded = false;
+                        complete("Waiting for Android to confirm installation.");
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> { downloaded = false; complete(failure(error)); });
+            }
+        });
+    }
+    void installResult(Intent prompt,String status) {
+        downloaded = false;
+        if (client != null) complete(status);
+        if (prompt != null) {
+            try { startActivity(prompt); }
+            catch (RuntimeException blocked) { toast("Android could not open the installer. Try again."); }
+        }
+    }
+    private String failure(Exception problem) {
+        if (problem.getClass() == IOException.class && problem.getMessage() != null) return problem.getMessage();
+        return "Could not verify this update. Check connectivity and storage, then try again.";
+    }
+    private void complete(String text) {
+        if (isDestroyed()) return;
+        busy = false;
+        updateMessage.setText(text);
+        controls();
+    }
+
+    private void saveService() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/zip").putExtra(Intent.EXTRA_TITLE,"Layaider-Service-v"+client.version+".zip"),SAVE_SERVICE);
+        } catch (RuntimeException missing) { toast("Open GitHub releases to download the service ZIP."); }
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if (request != SAVE_SERVICE || result != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri target = data.getData();
+        if (!"content".equals(target.getScheme())) return;
+        serviceMessage.setText("Saving service ZIP…");
+        local.execute(() -> {
+            try {
+                try (InputStream in = getAssets().open("service.zip");
+                     OutputStream out = getContentResolver().openOutputStream(target,"wt")) {
+                    if (out == null) throw new IOException();
+                    byte[] block = new byte[32768]; int n;
+                    while ((n=in.read(block)) != -1) out.write(block,0,n);
+                    out.flush();
+                }
+                runOnUiThread(() -> serviceMessage.setText("ZIP saved. Use its Debian path in Settings → Layaider updates."));
+            } catch (Exception failed) {
+                runOnUiThread(() -> serviceMessage.setText("The ZIP could not be saved. Try another folder."));
+            }
+        });
+    }
+    private void help() {
+        new AlertDialog.Builder(this).setTitle("Layaider service")
+                .setMessage("Already installed? Start Layaider in Termux / Debian. Use the port it prints, then open the dashboard. Browser uses your existing Chrome settings.\n\nTo update, save the ZIP outside the installation. In the dashboard open Settings → Layaider updates. Enter its absolute Debian path, review changes and confirm the restart. Back up edited files first.\n\nFor a new setup, extract the ZIP in Debian. Read docs/SETUP.md, then run python3 main.py in the Layaider folder for setup and again to start.")
+                .setPositiveButton("Done",null).show();
+    }
+    private void browser(String url) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url))); }
+        catch (RuntimeException absent) { toast("No browser is available."); }
+    }
+    private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_LONG).show(); }
+
+    private static final class Modern {
+        static void insets(View root) {
+            root.setOnApplyWindowInsetsListener((view,w) -> {
+                android.graphics.Insets i = w.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(i.left,i.top,i.right,i.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        }
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        limitWidth();
+    }
+    private void limitWidth() {
+        int space = dp(Math.max(16,(getResources().getConfiguration().screenWidthDp - 560)/2));
+        container.setPadding(space,dp(24),space,dp(24));
+    }
+    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+    private GradientDrawable rounded(int colour,int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(radius)); shape.setColor(colour);
+        return shape;
+    }
+    private LinearLayout card() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18),dp(14),dp(18),dp(18));
+        GradientDrawable surface = rounded(WHITE,18);
+        surface.setStroke(dp(1),0xffdde5ed); box.setBackground(surface);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin = dp(16); container.addView(box,params);
+        return box;
+    }
+    private TextView text(LinearLayout parent,String value,int size,int colour,boolean bold) {
+        TextView label = new TextView(this);
+        label.setTextSize(size); label.setTextColor(colour); label.setText(value);
+        label.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif",Typeface.NORMAL));
+        label.setPadding(0,dp(4),0,dp(4));
+        parent.addView(label,-1,-2);
+        return label;
+    }
+    private Button button(LinearLayout box,String title,boolean primary,View.OnClickListener onClick) {
+        Button button = new Button(this);
+        button.setAllCaps(false); button.setText(title); button.setTextSize(15);
+        button.setTextColor(primary ? WHITE : SEA); button.setBackground(rounded(primary ? SEA : PALE,11));
+        button.setMinHeight(dp(48)); button.setPadding(dp(10),dp(9),dp(10),dp(9));
+        button.setOnClickListener(onClick);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin = dp(9);
+        box.addView(button,params);
+        return button;
+    }
+}

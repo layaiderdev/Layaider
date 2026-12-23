@@ -1,12 +1,45 @@
 #!/usr/bin/env python3
 import datetime
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_fresh_git_add_in_both_case_modes(self):
+        # Already tracked files bypass ignore rules. Stage a fresh copy as a new user would.
+        for mode in ("true", "false"):
+            with self.subTest(ignorecase=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                subprocess.run(["git", "config", "core.ignorecase", mode], cwd=root, check=True)
+                for name in release.REQUIRED_FILES:
+                    target = root / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if name == ".gitignore":
+                        shutil.copyfile(release.ROOT / name, target)
+                    else:
+                        target.touch()
+                (root / "DEV").touch()
+                (root / "android" / "signing.p12").touch()
+                subprocess.run(["git", "add", "--all"], cwd=root, check=True)
+                indexed = subprocess.check_output(["git", "ls-files"], cwd=root, text=True)
+                self.assertEqual(set(indexed.splitlines()), release.REQUIRED_FILES)
+
+    def test_reports_all_missing_app_files_before_build(self):
+        with patch.object(release, "tracked", return_value=release.REQUIRED_FILES - release.APP_SOURCES):
+            with self.assertRaises(ValueError) as error:
+                release.checked_sources()
+        for name in release.APP_SOURCES:
+            self.assertIn(name, str(error.exception))
+        self.assertIn("/DEV", str(error.exception))
+
     def test_order_and_limits(self):
         self.assertEqual(release.number("2026.12.23.2"),261223002)
         self.assertLess(release.number("2099.12.31.999"),2100000000)
@@ -54,6 +87,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("secrets.",publish)
         self.assertNotIn("--prerelease",workflow)
         self.assertEqual(workflow.count("contents: write"),1)
+        self.assertLess(workflow.index("release.py --check-sources"), workflow.index("sdkmanager"))
         for path in ("config.json",".git/config","android/app.jks","android/tools/key.p12",
                      "android/tools/LAYAIDER_KEYSTORE_PASSWORD.txt","android/release.apk"):
             self.assertFalse(release.update.managed(path),path)

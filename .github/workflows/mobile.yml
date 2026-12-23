@@ -40,6 +40,7 @@ jobs:
           PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
+          python3 android/tools/release.py --check-sources
           if [[ "$HAS_STORE" != true || "$HAS_PASSWORD" != true || ! "$PIN" =~ ^[a-f0-9]{64}$ ]]; then
             echo "::error::Set both Android secrets and the public LAYAIDER_SIGNER_SHA256 variable. See android/README.md."
             exit 1

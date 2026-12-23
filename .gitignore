@@ -33,7 +33,8 @@ scripts/.public_check_ref
 *.swp
 
 # Developer-mode sentinel (never commit; users must not inherit dev mode).
-DEV
+# Anchor at the root so Windows Git keeps android/src/dev/ in the release.
+/DEV
 
 # Internal dev/working docs are TRACKED in the dev repo (DevLayaider) now, and kept
 # out of PUBLIC releases by scripts/release.manifest ([no-ship] internal/**) + the

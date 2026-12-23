@@ -1,0 +1,440 @@
+package dev.layaider.app;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.DocumentsContract;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.UUID;
+
+/** A single-origin window onto the existing local Debian service. */
+public final class DashboardActivity extends Activity {
+    private static final int IMPORT = 61, EXPORT = 62;
+    private static final int THEME_LIMIT = 256 * 1024;
+    private static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private String authority;
+    private String base;
+    private WebView web;
+    private TextView offline;
+    private ValueCallback<Uri[]> importCallback;
+    private byte[] exportBytes;
+    private String exportKey;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        int port = getIntent().getIntExtra("port", 7070);
+        if (port < 1 || port > 65535) {
+            finish();
+            return;
+        }
+        // Chromium serialises the default HTTP port without a port suffix.
+        authority = port == 80 ? "127.0.0.1" : "127.0.0.1:" + port;
+        base = "http://" + authority + "/";
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xfff2f6fa);
+        configureInsets(root);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(0xffdff3ef);
+        bar.addView(action("‹  Launcher", new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        }), new LinearLayout.LayoutParams(0, WRAP, 1.2f));
+        bar.addView(action("Reload", new View.OnClickListener() {
+            @Override public void onClick(View v) { loadDashboard(); }
+        }), new LinearLayout.LayoutParams(0, WRAP, 0.9f));
+        bar.addView(action("Browser ↗", new View.OnClickListener() {
+            @Override public void onClick(View v) { openBrowser(Uri.parse(base)); }
+        }), new LinearLayout.LayoutParams(0, WRAP, 1.1f));
+        root.addView(bar, FILL, WRAP);
+
+        offline = new TextView(this);
+        offline.setTextColor(0xff15293c);
+        offline.setTextSize(17);
+        offline.setPadding(dp(24), dp(24), dp(24), dp(24));
+        offline.setGravity(Gravity.CENTER);
+        offline.setText("Cannot reach Layaider at " + authority
+                + ".\n\nStart the service in Debian and tap Reload, or return to Launcher to check the port.");
+        offline.setVisibility(View.GONE);
+        root.addView(offline, new LinearLayout.LayoutParams(FILL, 0, 1));
+        setContentView(root);
+
+        try {
+            web = new WebView(this);
+        } catch (RuntimeException missing) {
+            offline.setText("Android System WebView is unavailable. Use Browser to open the dashboard.");
+            offline.setVisibility(View.VISIBLE);
+            return;
+        }
+        root.addView(web, new LinearLayout.LayoutParams(FILL, 0, 1));
+        configureWebView();
+        if (Build.VERSION.SDK_INT >= 33) ModernBack.register(this);
+        loadDashboard();
+    }
+
+    private int dp(int n) {
+        return Math.round(n * getResources().getDisplayMetrics().density);
+    }
+
+    private Button action(String title, View.OnClickListener click) {
+        Button button = new Button(this);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x28056a68),
+                null, new ColorDrawable(0xffffffff)));
+        button.setStateListAnimator(null);
+        button.setText(title);
+        button.setAllCaps(false);
+        button.setTextColor(0xff056a68);
+        button.setTextSize(14);
+        button.setMinWidth(dp(44));
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(4), dp(5), dp(4), dp(5));
+        button.setOnClickListener(click);
+        return button;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void configureInsets(View root) {
+        Window window = getWindow();
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (Build.VERSION.SDK_INT >= 30) {
+            ModernInsets.apply(window, root);
+        } else {
+            window.setStatusBarColor(0xffdff3ef);
+            window.setNavigationBarColor(0xfff2f6fa);
+            window.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+    }
+
+    private static final class ModernInsets {
+        static void apply(Window window, View root) {
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = window.getInsetsController();
+            int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            if (controller != null) controller.setSystemBarsAppearance(flags, flags);
+            root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars()
+                            | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                    v.setPadding(i.left, i.top, i.right, i.bottom);
+                    return WindowInsets.CONSUMED;
+                }
+            });
+        }
+    }
+
+    private static final class ModernBack {
+        static void register(final DashboardActivity activity) {
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new android.window.OnBackInvokedCallback() {
+                        @Override public void onBackInvoked() { activity.handleBack(); }
+                    });
+        }
+    }
+
+    @Override public void onBackPressed() { handleBack(); }
+
+    private void handleBack() {
+        if (web == null || web.getVisibility() != View.VISIBLE || !dashboardPage(web.getUrl())) {
+            finish();
+            return;
+        }
+        // Delegate overlay dismissal to Layaider's own Escape handlers before
+        // navigating the page's hash history. Never activate a confirmation.
+        web.evaluateJavascript("(function(){"
+                + "var d=document.querySelector('dialog[open]');if(d){d.close();return true;}"
+                + "if(!document.querySelector('#hcPickShield,.lk-confirm-ov,#repoList:not([hidden]),"
+                + "#qsOverlay:not([hidden]),body.live-zen,#docsOverlay:not([hidden]),"
+                + "#gitBackdrop:not([hidden]),#notifPanel:not([hidden]),.layer:not([hidden]),"
+                + "#drawer.open'))return false;"
+                + "(document.activeElement||document).dispatchEvent(new KeyboardEvent('keydown',"
+                + "{key:'Escape',bubbles:true,cancelable:true}));return true;})()",
+                new ValueCallback<String>() {
+                    @Override public void onReceiveValue(String result) {
+                        if (web == null || "true".equals(result)) return;
+                        if (web.canGoBack()) web.goBack();
+                        else finish();
+                    }
+                });
+    }
+
+    private boolean local(Uri uri) {
+        // Check the full encoded authority, including the literal port.
+        return "http".equals(uri.getScheme()) && authority.equals(uri.getEncodedAuthority());
+    }
+
+    private boolean dashboardPage(String url) {
+        if (url == null) return false;
+        Uri uri = Uri.parse(url);
+        return local(uri) && ("/".equals(uri.getEncodedPath()) || "/index.html".equals(uri.getEncodedPath()));
+    }
+
+    private void loadDashboard() {
+        if (web == null) { openBrowser(Uri.parse(base)); return; }
+        offline.setVisibility(View.GONE);
+        web.setVisibility(View.VISIBLE);
+        web.loadUrl(base);
+    }
+
+    private void openBrowser(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException noBrowser) {
+            message("No browser is available.");
+        }
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private void configureWebView() {
+        final WebSettings settings = web.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setGeolocationEnabled(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setDomStorageEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setJavaScriptEnabled(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        web.setWebViewClient(new LocalClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                      FileChooserParams params) {
+                if (!dashboardPage(view.getUrl()) || params.getMode() != FileChooserParams.MODE_OPEN
+                        || importCallback != null || exportBytes != null) {
+                    callback.onReceiveValue(null);
+                    return true;
+                }
+                importCallback = callback;
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/json");
+                try { startActivityForResult(picker, IMPORT); }
+                catch (ActivityNotFoundException e) {
+                    finishImport(null);
+                    message("Open the dashboard in Browser to import a theme.");
+                }
+                return true;
+            }
+        });
+        web.setDownloadListener(new DownloadListener() {
+            @Override public void onDownloadStart(String url, String agent, String disposition,
+                                                   String type, long length) {
+                exportTheme(url);
+            }
+        });
+    }
+
+    private final class LocalClient extends WebViewClient {
+        @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            Uri url = request.getUrl();
+            if (request.isForMainFrame() && dashboardPage(url.toString())) return false;
+            if (request.isForMainFrame() && request.hasGesture() && !local(url)
+                    && "https".equals(url.getScheme()) && url.getHost() != null
+                    && url.getEncodedUserInfo() == null) openBrowser(url);
+            return true;
+        }
+
+        @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            Uri url = request.getUrl();
+            if (request.isForMainFrame()) {
+                if ("GET".equals(request.getMethod()) && dashboardPage(url.toString())) return null;
+            } else if (local(url) || url.toString().startsWith("data:font/woff;base64,")) return null;
+            return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
+                    Collections.<String,String>emptyMap(), new ByteArrayInputStream(new byte[0]));
+        }
+
+        @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+            finishImport(null);
+            exportKey = null;
+            if (!dashboardPage(url)) {
+                view.stopLoading();
+                showOffline();
+            }
+        }
+
+        @Override public void onReceivedError(WebView view, WebResourceRequest request,
+                                              WebResourceError error) {
+            if (request.isForMainFrame()) showOffline();
+        }
+
+        @Override public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                                                  WebResourceResponse error) {
+            if (request.isForMainFrame()) showOffline();
+        }
+
+        @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            releaseWebView();
+            message("The dashboard closed. Reopen it from Launcher.");
+            finish();
+            return true;
+        }
+    }
+
+    private void showOffline() {
+        if (web != null) web.setVisibility(View.GONE);
+        offline.setVisibility(View.VISIBLE);
+    }
+
+    private void message(String text) {
+        if (!isFinishing() && !isDestroyed()) Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
+    private void finishImport(Uri uri) {
+        ValueCallback<Uri[]> callback = importCallback;
+        importCallback = null;
+        if (callback != null) callback.onReceiveValue(uri == null ? null : new Uri[]{uri});
+    }
+
+    // A blob URL only exists inside its WebView. Read just the current page's
+    // bounded theme JSON as a value, without exposing an Android JS interface.
+    private void exportTheme(String url) {
+        String prefix = "blob:" + base;
+        if (url == null || !url.startsWith(prefix) || !url.substring(prefix.length()).matches("[0-9a-fA-F-]{36}")
+                || web == null || !dashboardPage(web.getUrl()) || importCallback != null
+                || exportKey != null || exportBytes != null) {
+            message("Use Browser for this download.");
+            return;
+        }
+        final String key = "__theme_" + UUID.randomUUID().toString().replace("-", "");
+        exportKey = key;
+        web.evaluateJavascript("(function(){var k='" + key + "';window[k]=null;"
+                + "fetch(" + JSONObject.quote(url) + ").then(function(r){return r.blob()})"
+                + ".then(function(b){if(b.type!=='application/json'||b.size>" + THEME_LIMIT
+                + ")throw Error();return b.text()})"
+                + ".then(function(t){window[k]=t}).catch(function(){window[k]=false})})()", null);
+        readExport(key, 40);
+    }
+
+    private void readExport(final String key, final int attempts) {
+        if (web == null || !key.equals(exportKey)) return;
+        web.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (web == null || !key.equals(exportKey)) return;
+                web.evaluateJavascript("(function(){var v=window." + key + ";if(v!==null)delete window."
+                        + key + ";return v})()", new ValueCallback<String>() {
+                    @Override public void onReceiveValue(String value) {
+                        if (web == null || !key.equals(exportKey)) return;
+                        if ("null".equals(value) && attempts > 1) {
+                            readExport(key, attempts - 1);
+                            return;
+                        }
+                        exportKey = null;
+                        try {
+                            Object text = new JSONTokener(value).nextValue();
+                            if (!(text instanceof String) || !dashboardPage(web.getUrl())) throw new IOException();
+                            byte[] bytes = ((String)text).getBytes(StandardCharsets.UTF_8);
+                            if (bytes.length > THEME_LIMIT) throw new IOException();
+                            JSONObject theme = new JSONObject((String)text);
+                            if (theme.getInt("version") != 2 || theme.optJSONObject("tokens") == null)
+                                throw new IOException();
+                            String name = theme.getString("name");
+                            if (!name.matches("[a-zA-Z0-9 _-]{1,60}")) name = "Theme";
+                            exportBytes = bytes;
+                            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                    .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+                                    .putExtra(Intent.EXTRA_TITLE, "Layaider-" + name + ".json"), EXPORT);
+                        } catch (Exception invalid) {
+                            exportBytes = null;
+                            message("Open the dashboard in Browser to export a theme.");
+                        }
+                    }
+                });
+            }
+        }, 75);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        Uri picked = resultCode == RESULT_OK && data != null ? data.getData() : null;
+        if (picked != null && (!"content".equals(picked.getScheme()) || picked.getAuthority() == null
+                || !DocumentsContract.isDocumentUri(this, picked))) picked = null;
+        if (requestCode == IMPORT) {
+            finishImport(web != null && dashboardPage(web.getUrl()) ? picked : null);
+        } else if (requestCode == EXPORT) {
+            final byte[] bytes = exportBytes;
+            exportBytes = null;
+            if (picked == null || bytes == null) return;
+            final Uri destination = picked;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    boolean saved;
+                    try (OutputStream out = getContentResolver().openOutputStream(destination, "wt")) {
+                        if (out == null) throw new IOException();
+                        out.write(bytes);
+                        saved = true;
+                    } catch (IOException | RuntimeException e) { saved = false; }
+                    final boolean done = saved;
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            message(done ? "Theme exported." : "Could not save this theme. Try another folder.");
+                        }
+                    });
+                }
+            }, "Layaider theme export").start();
+        }
+    }
+
+    @Override protected void onPause() {
+        if (web != null) web.onPause();
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
+    }
+
+    private void releaseWebView() {
+        finishImport(null);
+        exportKey = null;
+        if (web == null) return;
+        ((ViewGroup) web.getParent()).removeView(web);
+        web.destroy();
+        web = null;
+    }
+
+    @Override protected void onDestroy() {
+        releaseWebView();
+        super.onDestroy();
+    }
+}
