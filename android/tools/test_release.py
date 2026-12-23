@@ -79,6 +79,16 @@ class ReleaseTests(unittest.TestCase):
         for path in (root / "res").rglob("*.xml"):
             ET.parse(path)
 
+    def test_dashboard_installs_content_before_using_window_insets(self):
+        # Cheap source guard for the SDK-only release runner. PhoneWindow's decor
+        # can still be null during onCreate until the content view is installed.
+        source = (release.ROOT / "android/src/dev/layaider/app/DashboardActivity.java").read_text(encoding="utf-8")
+        startup = source.split("void onCreate(Bundle state)", 1)[1].split("\n    }", 1)[0]
+        calls = [line.strip() for line in startup.splitlines()]
+        self.assertLess(calls.index("setContentView(root);"), calls.index("configureInsets(root);"))
+        self.assertLess(calls.index("configureInsets(root);"), calls.index("loadDashboard();"))
+        self.assertNotIn("getInsetsController()", startup)
+
     def test_release_workflow_and_signing_boundaries(self):
         workflow = (release.ROOT / ".github/workflows/mobile.yml").read_text()
         self.assertEqual(workflow.split("\non:\n")[1].split("\n\n")[0].strip(),"workflow_dispatch:")

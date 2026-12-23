@@ -15,7 +15,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -51,6 +50,7 @@ public final class DashboardActivity extends Activity {
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private String authority;
     private String base;
+    private LinearLayout root;
     private WebView web;
     private TextView offline;
     private ValueCallback<Uri[]> importCallback;
@@ -67,10 +67,9 @@ public final class DashboardActivity extends Activity {
         // Chromium serialises the default HTTP port without a port suffix.
         authority = port == 80 ? "127.0.0.1" : "127.0.0.1:" + port;
         base = "http://" + authority + "/";
-        LinearLayout root = new LinearLayout(this);
+        root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xfff2f6fa);
-        configureInsets(root);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(0xffdff3ef);
@@ -90,21 +89,12 @@ public final class DashboardActivity extends Activity {
         offline.setTextSize(17);
         offline.setPadding(dp(24), dp(24), dp(24), dp(24));
         offline.setGravity(Gravity.CENTER);
-        offline.setText("Cannot reach Layaider at " + authority
-                + ".\n\nStart the service in Debian and tap Reload, or return to Launcher to check the port.");
         offline.setVisibility(View.GONE);
         root.addView(offline, new LinearLayout.LayoutParams(FILL, 0, 1));
-        setContentView(root);
 
-        try {
-            web = new WebView(this);
-        } catch (RuntimeException missing) {
-            offline.setText("Android System WebView is unavailable. Use Browser to open the dashboard.");
-            offline.setVisibility(View.VISIBLE);
-            return;
-        }
-        root.addView(web, new LinearLayout.LayoutParams(FILL, 0, 1));
-        configureWebView();
+        // PhoneWindow installs its decor in setContentView. Set up insets only afterwards.
+        setContentView(root);
+        configureInsets(root);
         if (Build.VERSION.SDK_INT >= 33) ModernBack.register(this);
         loadDashboard();
     }
@@ -146,10 +136,7 @@ public final class DashboardActivity extends Activity {
     private static final class ModernInsets {
         static void apply(Window window, View root) {
             window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = window.getInsetsController();
-            int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            if (controller != null) controller.setSystemBarsAppearance(flags, flags);
+            // The Harbour theme already sets the appearance of both system bars.
             root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
                 @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                     android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars()
@@ -180,7 +167,8 @@ public final class DashboardActivity extends Activity {
         }
         // Delegate overlay dismissal to Layaider's own Escape handlers before
         // navigating the page's hash history. Never activate a confirmation.
-        web.evaluateJavascript("(function(){"
+        final WebView current = web;
+        current.evaluateJavascript("(function(){"
                 + "var d=document.querySelector('dialog[open]');if(d){d.close();return true;}"
                 + "if(!document.querySelector('#hcPickShield,.lk-confirm-ov,#repoList:not([hidden]),"
                 + "#qsOverlay:not([hidden]),body.live-zen,#docsOverlay:not([hidden]),"
@@ -190,7 +178,7 @@ public final class DashboardActivity extends Activity {
                 + "{key:'Escape',bubbles:true,cancelable:true}));return true;})()",
                 new ValueCallback<String>() {
                     @Override public void onReceiveValue(String result) {
-                        if (web == null || "true".equals(result)) return;
+                        if (web != current || "true".equals(result)) return;
                         if (web.canGoBack()) web.goBack();
                         else finish();
                     }
@@ -209,10 +197,26 @@ public final class DashboardActivity extends Activity {
     }
 
     private void loadDashboard() {
-        if (web == null) { openBrowser(Uri.parse(base)); return; }
-        offline.setVisibility(View.GONE);
-        web.setVisibility(View.VISIBLE);
-        web.loadUrl(base);
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            if (web == null) {
+                web = new WebView(this);
+                configureWebView();
+                root.addView(web, new LinearLayout.LayoutParams(FILL, 0, 1));
+            }
+            offline.setVisibility(View.GONE);
+            web.setVisibility(View.VISIBLE);
+            web.loadUrl(base);
+        } catch (RuntimeException | LinkageError failure) {
+            showWebViewFailure("Android System WebView could not open the dashboard ("
+                    + failure.getClass().getSimpleName() + ").");
+        }
+    }
+
+    private void showWebViewFailure(String reason) {
+        releaseWebView();
+        offline.setText(reason + "\n\nTap Reload to try again, or tap Browser to open " + authority + ".");
+        offline.setVisibility(View.VISIBLE);
     }
 
     private void openBrowser(Uri uri) {
@@ -284,6 +288,7 @@ public final class DashboardActivity extends Activity {
         }
 
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+            if (view != web) return;
             finishImport(null);
             exportKey = null;
             if (!dashboardPage(url)) {
@@ -294,24 +299,25 @@ public final class DashboardActivity extends Activity {
 
         @Override public void onReceivedError(WebView view, WebResourceRequest request,
                                               WebResourceError error) {
-            if (request.isForMainFrame()) showOffline();
+            if (view == web && request.isForMainFrame()) showOffline();
         }
 
         @Override public void onReceivedHttpError(WebView view, WebResourceRequest request,
                                                   WebResourceResponse error) {
-            if (request.isForMainFrame()) showOffline();
+            if (view == web && request.isForMainFrame()) showOffline();
         }
 
         @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-            releaseWebView();
-            message("The dashboard closed. Reopen it from Launcher.");
-            finish();
+            // A dead renderer cannot be reused. Keep the native controls for a manual retry.
+            if (view == web) showWebViewFailure("Android closed the dashboard's web page.");
             return true;
         }
     }
 
     private void showOffline() {
         if (web != null) web.setVisibility(View.GONE);
+        offline.setText("Cannot reach Layaider at " + authority
+                + ".\n\nStart the service in Debian and tap Reload, or return to Launcher to check the port.");
         offline.setVisibility(View.VISIBLE);
     }
 
@@ -425,12 +431,21 @@ public final class DashboardActivity extends Activity {
     }
 
     private void releaseWebView() {
-        finishImport(null);
-        exportKey = null;
-        if (web == null) return;
-        ((ViewGroup) web.getParent()).removeView(web);
-        web.destroy();
+        WebView old = web;
         web = null;
+        exportKey = null;
+        if (old == null) return;
+        try {
+            finishImport(null);
+        } catch (RuntimeException | LinkageError ignored) {
+            // A renderer that has already exited can no longer accept a file result.
+        }
+        if (old.getParent() instanceof ViewGroup) ((ViewGroup) old.getParent()).removeView(old);
+        try {
+            old.destroy();
+        } catch (RuntimeException | LinkageError ignored) {
+            // A broken WebView provider must not take down the native retry controls.
+        }
     }
 
     @Override protected void onDestroy() {
