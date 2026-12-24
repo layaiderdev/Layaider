@@ -182,12 +182,22 @@ final class WorkspaceBridge {
     }
     private JSONObject summary(JSONObject a,String name,Map<String,byte[]> files) throws Exception {
         PhoneGit g=git(a,name);
+        Map<String,byte[]> base=g.tree("HEAD");
+        PhoneIgnore rules=new PhoneIgnore(files);
+        JSONArray normal=new JSONArray(),ignored=new JSONArray();
+        JSONArray rows=changes(base,files,true);
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            String reason=rules.reason(row.getString("path"),base.keySet());
+            if(reason.isEmpty())normal.put(row);
+            else ignored.put(row.put("ignored",reason));
+        }
         JSONObject value=new JSONObject().put("head",g.head()).put("branch",g.branch())
             .put("branches",new JSONArray(g.branches())).put("stashes",new JSONArray(g.stashes()))
-            .put("revision",stamp(files)).put("changes",changes(g.tree("HEAD"),safe(files),true));
+            .put("revision",stamp(files)).put("changes",normal).put("ignored",ignored);
         JSONArray items=new JSONArray(),log=new JSONArray();
         for(String path:files.keySet())items.put(new JSONObject().put("path",path).put("size",files.get(path).length)
-                .put("excluded",WorkspaceFiles.privatePath(path)));
+                .put("excluded",!rules.reason(path,base.keySet()).isEmpty()));
         for(String[] row:g.history(50)) log.put(new JSONArray(Arrays.asList(row)));
         String prefix=key()+name+"|";
         return value.put("files",items).put("history",log).put("remote",settings.getString(prefix+"repo",""))
@@ -234,22 +244,25 @@ final class WorkspaceBridge {
         PhoneGit g=git(a,project);
         if(!g.branch().equals(a.getString("branch"))||!g.head().equals(a.getString("head")))
             throw new IOException("Git branch changed. Check the latest changes.");
-        Map<String,byte[]> base=g.tree("HEAD"),working=safe(files);
+        Map<String,byte[]> base=g.tree("HEAD"),working=new TreeMap<>(files);
+        PhoneIgnore rules=new PhoneIgnore(files);
+        for(String path:files.keySet())if(!base.containsKey(path)&&!rules.reason(path,base.keySet()).isEmpty())working.remove(path);
         String head=g.head(),ref=a.optString("ref",""),author=a.optString("author",""),email=a.optString("email","");
         if("diff".equals(op)){
             String path=a.getString("path");
             return new JSONObject().put("before",WorkspaceFiles.text(base.containsKey(path)?base.get(path):new byte[0]))
-                    .put("after",WorkspaceFiles.text(working.containsKey(path)?working.get(path):new byte[0]));
+                    .put("after",WorkspaceFiles.text(files.containsKey(path)?files.get(path):new byte[0]));
         }
         if("commit".equals(op)){
             JSONArray paths=a.getJSONArray("paths");
             Map<String,byte[]> next=new TreeMap<>(base);
             for(int i=0;i<paths.length();i++){
                 String path=paths.getString(i);WorkspaceFiles.validate(path);
-                if(working.containsKey(path)) next.put(path,working.get(path));
-                else if(!files.containsKey(path)) next.remove(path);
+                requireOverride(a,path,rules.reason(path,base.keySet()));
+                if(files.containsKey(path)) next.put(path,files.get(path));
+                else next.remove(path);
             }
-            return g.commit(next,a.getString("message"),author,email,head);
+            return g.commitReviewed(next,a.getString("message"),author,email,head);
         }
         if("branch".equals(op)){g.createBranch(ref,head);return true;}
         if("checkoutReview".equals(op)){
@@ -266,7 +279,11 @@ final class WorkspaceBridge {
             else if(action.equals("restore")) p.incoming=g.stashTree(ref);
             else throw new IOException("Unknown Git operation.");
             p.incoming=new TreeMap<>(p.incoming);
-            for(String path:files.keySet())if(WorkspaceFiles.privatePath(path))p.incoming.put(path,files.get(path));
+            p.stashFiles=working;
+            for(String path:files.keySet())if(!working.containsKey(path)){
+                if(p.incoming.containsKey(path))throw new IOException("Move the ignored file before checkout: "+path);
+                p.incoming.put(path,files.get(path));
+            }
             p.checkout=true;
             plan=p;
             return p.describe();
@@ -279,11 +296,17 @@ final class WorkspaceBridge {
         String project,workspace,action,branch,ref,head,target,wrapper="",remoteRevision="",service="";
         long created=System.currentTimeMillis();
         boolean checkout;
-        Map<String,byte[]> from,incoming,local;
+        Map<String,byte[]> from,incoming,local,stashFiles;
+        final Map<String,String> ignored=new HashMap<>();
         Hub hub;
         Hub.Snapshot remote;
         JSONObject describe() throws Exception {
             JSONArray rows=changes(from,incoming,checkout);
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.getJSONObject(i);
+                String reason=ignored.get(row.getString("path"));
+                if(reason!=null)row.put("ignored",reason);
+            }
             JSONObject view=new JSONObject().put("ticket",ticket).put("rows",rows).put("wrapper",wrapper).put("action",action);
             if(remote!=null) view.put("remote",remote.repo).put("branch",remote.branch)
                 .put("head",remote.head).put("user",remote.user);
@@ -326,8 +349,11 @@ final class WorkspaceBridge {
             if(action.equals("push")){
                 if(p.remote.user.isEmpty()) throw new IOException("Enter a GitHub token for this push.");
                 p.from=new TreeMap<>();
-                p.incoming=safe(p.local);
+                p.incoming=p.local;
+                PhoneIgnore rules=new PhoneIgnore(p.local);
                 for(String path:p.incoming.keySet()){
+                    String reason=rules.reason(path,p.remote.blobs.keySet());
+                    if(!reason.isEmpty())p.ignored.put(path,reason);
                     String sha=p.remote.blobs.get(path);
                     if(sha!=null){
                         byte[] value=p.incoming.get(path);
@@ -339,6 +365,12 @@ final class WorkspaceBridge {
         } else throw new IOException("Unknown comparison.");
         plan=p;
         return p.describe();
+    }
+    private static void requireOverride(JSONObject args,String path,String reason) throws Exception {
+        if(reason==null||reason.isEmpty())return;
+        JSONArray approved=args.has("overrides")?args.getJSONArray("overrides"):null;
+        if(approved!=null)for(int i=0;i<approved.length();i++)if(path.equals(approved.getString(i)))return;
+        throw new IOException("Confirm the ignore override for "+path);
     }
     private Object finishPlan(String op,JSONObject a) throws Exception {
         Plan p=plan;
@@ -359,7 +391,7 @@ final class WorkspaceBridge {
             PhoneGit g=git(a,name);
             if(!p.head.equals(g.head())||!p.branch.equals(g.branch())) throw new IOException("Branch changed.");
             String author=a.optString("author",""),email=a.optString("email","");
-            if(p.action.equals("stash"))g.stash(p.ref,safe(p.local),author,email,p.head);
+            if(p.action.equals("stash"))g.stash(p.ref,p.stashFiles,author,email,p.head);
             if(p.action.equals("switch")||p.action.equals("merge")){
                 if(!p.target.equals(g.resolve(p.ref)))throw new IOException("Target branch changed.");
             }
@@ -378,6 +410,7 @@ final class WorkspaceBridge {
             String path=paths.getString(i);
             if(!p.incoming.containsKey(path)||Arrays.equals(p.incoming.get(path),p.from.get(path)))
                 throw new IOException("This file was not in the review.");
+            requireOverride(a,path,p.ignored.get(path));
             selected.put(path,p.incoming.get(path));
         }
         if(selected.isEmpty()&&!(name.isEmpty()&&p.incoming.isEmpty())) throw new IOException("Select files to transfer.");
@@ -396,7 +429,7 @@ final class WorkspaceBridge {
         }
         if(p.action.equals("push")){
             if(!WorkspaceFiles.equal(p.local,root.read(name))) throw new IOException("Phone files changed.");
-            String sha=p.hub.push(p.remote,selected,a.getString("message"));remember(name,p.remote,sha);return sha;
+            String sha=p.hub.push(p.remote,selected,a.getString("message"),p.ignored.keySet());remember(name,p.remote,sha);return sha;
         }
         if(p.remote!=null){
             Hub.Snapshot fresh=p.hub.inspect();

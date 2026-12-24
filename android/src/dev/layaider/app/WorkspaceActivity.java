@@ -432,9 +432,10 @@ public final class WorkspaceActivity extends Activity {
             Map<String,byte[]> send=new TreeMap<>();
             Set<String> receive=new TreeSet<>(remote.blobs.keySet());
             List<String> excluded=new ArrayList<>();
+            PhoneIgnore rules=new PhoneIgnore(files);
             for (String path:files.keySet()) {
                 if(Hub.blob(files.get(path)).equals(remote.blobs.get(path))) receive.remove(path);
-                else if(WorkspaceFiles.privatePath(path)) excluded.add(path);
+                else if(!rules.reason(path,remote.blobs.keySet()).isEmpty()) excluded.add(path);
                 else send.put(path,files.get(path));
             }
             return new Comparison(send,receive,excluded);
@@ -455,24 +456,32 @@ public final class WorkspaceActivity extends Activity {
                         remember(remote,remote.head); projectScreen(); toast("Pulled "+done.size()+" files");}))));
             LinearLayout outgoing=card(project+" → GITHUB");
             note(outgoing,diff.send.size()+" new or different local files eligible to push.");
-            if(!diff.excluded.isEmpty()) action(outgoing,"Excluded from push · "+diff.excluded.size(),false,
-                    ()->alert("Private or generated paths",String.join("\n",diff.excluded)));
-            if(diff.send.isEmpty()) return;
+            if(diff.send.isEmpty()&&diff.excluded.isEmpty())return;
             if(remote.user.isEmpty()){
                 note(outgoing,"Enter a token with Contents write access before publishing.");
                 action(outgoing,"Change connection",false,()->github(false)); return;
             }
             EditText message=field(outgoing,"Commit message","Update "+project+" from Layaider");
-            note(outgoing,"Choose files explicitly. Check for secrets and generated files. This mode does not interpret .gitignore.");
-            action(outgoing,"Review push",false,()->{
-                String description=message.getText().toString().trim();
-                if(description.isEmpty()){ message.setError("Add a commit message");return; }
-                review("Publish to GitHub",target(remote)+"\n"+description,diff.send,remote.blobs.keySet(),true,selected->
-                        work("Rechecking and publishing to GitHub…",()->{
-                            if(!WorkspaceFiles.equal(files,storage.read(project))) throw new IOException("Local files changed. Refresh and review again.");
-                            return hub.push(remote,selected,description);
-                        },sha->{remember(remote,sha);projectScreen();toast("Published "+shortHead(sha));}));
-            });
+            if(!diff.send.isEmpty())action(outgoing,"Review push",false,()->
+                reviewOutgoing(remote,hub,diff.send,message,false));
+            if(!diff.excluded.isEmpty()){
+                Map<String,byte[]> ignored=new TreeMap<>();
+                for(String path:diff.excluded)ignored.put(path,files.get(path));
+                action(outgoing,"Ignored files · "+ignored.size(),false,()->
+                    reviewOutgoing(remote,hub,ignored,message,true));
+            }
+        });
+    }
+    private void reviewOutgoing(Hub.Snapshot remote,Hub hub,Map<String,byte[]> options,EditText input,boolean override) {
+        String message=input.getText().toString().trim();
+        if(message.isEmpty()){input.setError("Add a commit message");return;}
+        review(override?"Include ignored files":"Publish to GitHub",target(remote)+"\n"+message,options,remote.blobs.keySet(),true,selected->{
+            Runnable publish=()->work("Rechecking and publishing to GitHub…",()->{
+                if(!WorkspaceFiles.equal(files,storage.read(project)))throw new IOException("Files changed. Review again.");
+                return hub.push(remote,selected,message,override?selected.keySet():Collections.emptySet());
+            },sha->{remember(remote,sha);projectScreen();toast("Published "+shortHead(sha));});
+            if(override)confirm("Publish ignored files?",target(remote)+"\n"+String.join("\n",selected.keySet()),"Confirm push",publish);
+            else publish.run();
         });
     }
     private static final class Comparison {
@@ -496,9 +505,9 @@ public final class WorkspaceActivity extends Activity {
         }
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title)
             .setMultiChoiceItems(labels,checked,(d,index,yes)->checked[index]=yes)
-            .setNeutralButton("Select all",null).setNegativeButton("Cancel",null)
+            .setNeutralButton(title.equals("Include ignored files")?null:"Select all",null).setNegativeButton("Cancel",null)
             .setPositiveButton("Review",null).show();
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+        if(!title.equals("Include ignored files"))dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
             boolean all=true;
             for(boolean b:checked) all &= b;
             for(int i=0;i<checked.length;i++) {checked[i]=!all;dialog.getListView().setItemChecked(i,!all);}

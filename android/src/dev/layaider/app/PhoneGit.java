@@ -254,8 +254,8 @@ final class PhoneGit {
 
     private static void eligible(String path) throws IOException {
         WorkspaceFiles.validate(path);
-        if (!path.equals(text(utf8(path))) || WorkspaceFiles.privatePath(path))
-            throw new IOException("Exclude private or generated files from this commit: "+path);
+        if (!path.equals(text(utf8(path))))
+            throw new IOException("Invalid UTF-8 filename: "+path);
     }
 
     private String snapshot(Map<String,byte[]> files) throws Exception {
@@ -355,6 +355,12 @@ final class PhoneGit {
     }
 
     String commit(Map<String,byte[]> files,String message,String name,String email,String expectedHead) throws Exception {
+        for(String path:files.keySet())if(WorkspaceFiles.privatePath(path))
+            throw new IOException("Explicit override required for "+path);
+        return commitReviewed(files,message,name,email,expectedHead);
+    }
+
+    String commitReviewed(Map<String,byte[]> files,String message,String name,String email,String expectedHead) throws Exception {
         synchronized (LOCK) {
             checkHead(expectedHead);
             String tree=snapshot(files);

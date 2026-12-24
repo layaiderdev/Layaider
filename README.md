@@ -1,6 +1,6 @@
 # Layaider
 
-## Harbour · 2026.12.24.2
+## Harbour · 2026.12.24.3
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -30,7 +30,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.24.2` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.24.3` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

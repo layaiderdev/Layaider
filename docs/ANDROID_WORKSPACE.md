@@ -1,4 +1,4 @@
-# Layaider on Android · 2026.12.24.2
+# Layaider on Android · 2026.12.24.3
 
 The signed APK opens directly into Harbour. Use **Repositories** to choose a project, **Files** to edit it, **Git** to record changes and **Sync** to exchange them. The location label tells you which copy you are using.
 
@@ -69,11 +69,13 @@ Check the files and history before retiring the old copy. Compare your working Z
 3. If another device changed the project, back up your work and review a pull first. A difference can represent edits on either side. Choose only the files to add or replace. Commit the resulting phone changes if you want a local checkpoint.
 4. Review a push and check every selected path and the commit message before confirming. This flow does not delete files, merge conflicting edits or force-push. If the branch changed or a review expired, compare again.
 
-Use GitHub **Contents** read access for private downloads and write access to publish. Workflow changes and creating repositories require additional permissions. Branch rules still apply. Common private and generated filenames are excluded from phone commits and pushes. Phone Git does not interpret `.gitignore` or detect every secret.
+Use GitHub **Contents** read access for private downloads and write access to publish. Workflow changes and creating repositories require additional permissions. Branch rules still apply. Phone Git and GitHub push read root and nested `.gitignore` files in the working folder. Open **Ignored files** to see the matching rule or Layaider’s private-file exclusion. **Select all** skips these files. To include one, select it individually, confirm the listed overrides, then confirm the commit or push. An override lasts for that operation. Published credentials can remain in Git history.
+
+Gitignore patterns apply to untracked files. The phone commit checks the current phone branch, and a push checks the destination GitHub branch. Layaider’s private-file exclusions still require explicit review for subsequent changes. Local repository limits apply when reading the working folder, including ignored files. Laptop-wide Git exclusions and files inside `.git` are outside the phone workspace.
 
 ## Connect the optional server
 
-Use the matching **2026.12.24.2** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
+Use the matching **2026.12.24.3** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
 
 **Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 

@@ -271,7 +271,7 @@ final class RepoFolder {
             writeChanges(index,expected,next,journal);
             for(String path:expected.keySet()) if(!next.containsKey(path)) {
                 Node file=index.paths.get(path);
-                if(WorkspaceFiles.privatePath(path)||file==null||file.dir()||
+                if(file==null||file.dir()||
                         !Arrays.equals(expected.get(path),bytes(file,PER_FILE))) throw stale();
                 if(!DocumentsContract.deleteDocument(resolver,uri(file.id)))
                     throw new IOException("Could not remove "+path);

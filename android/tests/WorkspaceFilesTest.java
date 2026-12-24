@@ -37,6 +37,17 @@ public final class WorkspaceFilesTest {
             check(WorkspaceFiles.privatePath(name));
         check(!WorkspaceFiles.privatePath("android/src/dev/layaider/app/MainActivity.java"));
         check(!WorkspaceFiles.privatePath(".github/workflows/mobile.yml"));
+        Map<String,byte[]> rules=new HashMap<>();
+        rules.put(".gitignore",("*.log\r\n!keep.log\n/cache/\nbuild/**/tmp?.[ch]\nignored/\n!ignored/file\n"
+                +"\\#note\nfile[[:xdigit:]]\n").getBytes("UTF-8"));
+        rules.put("src/.gitignore","!important.log\n/generated/\n".getBytes("UTF-8"));
+        PhoneIgnore ignore=new PhoneIgnore(rules);
+        Set<String> tracked=Collections.singleton("old.log");
+        for(String path:new String[]{"a/b.log","cache/test","build/tmp1.c","build/sub/tmp9.h","ignored/file",
+                "src/generated/file","#note","fileF",".env","src/.env.local"})
+            check(!ignore.reason(path,tracked).isEmpty());
+        for(String path:new String[]{"other/cache/test","keep.log","src/important.log","src/sub/generated/a","fileG","old.log","clean.txt"})
+            check(ignore.reason(path,tracked).isEmpty());
         Map<String,byte[]> first=WorkspaceFiles.unzip(zip("repo/a.txt","repo/src/b.txt","repo/.git/config","repo/.github/test.yml"));
         check(first.size()==3 && WorkspaceFiles.wrapper(first).equals("repo/"));
         Map<String,byte[]> original=WorkspaceFiles.strip(first,"repo/");

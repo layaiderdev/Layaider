@@ -362,6 +362,10 @@ final class Hub {
 
     /** No deletion API. A base tree and the exact reviewed parent are mandatory for existing branches. */
     String push(Snapshot reviewed, Map<String, byte[]> changes, String message) throws Exception {
+        return push(reviewed,changes,message,Collections.emptySet());
+    }
+
+    String push(Snapshot reviewed, Map<String,byte[]> changes, String message, Set<String> overrides) throws Exception {
         requireTarget(reviewed);
         if (token.isEmpty() || reviewed.user.isEmpty()) throw new Problem("Connect a GitHub account before pushing.");
         if (message == null || message.trim().isEmpty()) throw new Problem("Enter a commit message.");
@@ -378,7 +382,7 @@ final class Hub {
             String path = entry.getKey();
             byte[] data = entry.getValue();
             if (blob(data).equals(reviewed.blobs.get(path))) continue;
-            if (WorkspaceFiles.privatePath(path)) throw new Problem("Remove private or generated file from push: " + path);
+            if (WorkspaceFiles.privatePath(path) && !overrides.contains(path)) throw new Problem("Remove private or generated file from push: " + path);
             pending.put(path, data);
             union.put(path, data);
             total += data.length - (reviewed.sizes.containsKey(path) ? reviewed.sizes.get(path) : 0);

@@ -158,3 +158,161 @@ final class WorkspaceFiles {
         return diff;
     }
 }
+
+/** Git working-tree exclusions scoped to the directory containing each .gitignore. */
+final class PhoneIgnore {
+    private final Map<String,List<Rule>> byDirectory=new HashMap<>();
+    private final Map<String,String> directories=new HashMap<>();
+
+    PhoneIgnore(Map<String,byte[]> files) throws IOException {
+        for(Map.Entry<String,byte[]> file:files.entrySet()){
+            String path=file.getKey();
+            if(!path.equals(".gitignore")&&!path.endsWith("/.gitignore"))continue;
+            if(file.getValue().length>1024*1024)throw new IOException("Ignore file exceeds 1 MiB: "+path);
+            // Match UTF-8 filenames bytewise, as native Git does.
+            String rules=new String(file.getValue(),StandardCharsets.ISO_8859_1);
+            if(rules.startsWith("\u00ef\u00bb\u00bf"))rules=rules.substring(3);
+            List<Rule> list=new ArrayList<>();
+            byDirectory.put(path.substring(0,path.length()-10),list);
+            int number=0;
+            for(String raw:rules.split("\n")){
+                number++;
+                String line=raw.endsWith("\r")?raw.substring(0,raw.length()-1):raw;
+                int end=line.length();
+                while(end>0&&line.charAt(end-1)==' '){
+                    int slash=end-1;
+                    while(slash>0&&line.charAt(slash-1)=='\\')slash--;
+                    if((end-1-slash)%2!=0)break;
+                    end--;
+                }
+                line=line.substring(0,end);
+                if(line.isEmpty()||line.startsWith("#")||line.equals("!"))continue;
+                list.add(new Rule(line,path+" · line "+number));
+            }
+        }
+    }
+
+    String reason(String path,Set<String> tracked){
+        if(WorkspaceFiles.privatePath(path))return "Layaider private or generated file";
+        return tracked.contains(path)?"":match(path,false);
+    }
+
+    private String match(String path,boolean directory){
+        if(directory&&directories.containsKey(path))return directories.get(path);
+        int split=path.lastIndexOf('/');
+        String reason=split<0?"":match(path.substring(0,split),true);
+        // An excluded parent cannot be reopened by a rule inside it.
+        if(reason.isEmpty()){
+            int offset=0;
+            while(true){
+                List<Rule> rules=byDirectory.get(path.substring(0,offset));
+                if(rules!=null){
+                    String relative=new String(path.substring(offset).getBytes(StandardCharsets.UTF_8),StandardCharsets.ISO_8859_1);
+                    String[] components=relative.split("/");
+                    for(Rule rule:rules)if(rule.matches(components,directory))reason=rule.reason;
+                }
+                int slash=path.indexOf('/',offset);
+                if(slash<0)break;
+                offset=slash+1;
+            }
+        }
+        if(directory)directories.put(path,reason);
+        return reason;
+    }
+
+    private static final class Rule {
+        final String reason;
+        final boolean folder,basename;
+        final String[] parts;
+        final List<List<String>> tokens=new ArrayList<>();
+        Rule(String pattern,String source){
+            reason=pattern.startsWith("!")?"":source;
+            if(reason.isEmpty())pattern=pattern.substring(1);
+            folder=pattern.endsWith("/");
+            if(folder)pattern=pattern.substring(0,pattern.length()-1);
+            basename=pattern.indexOf('/')<0;
+            if(pattern.startsWith("/"))pattern=pattern.substring(1);
+            parts=pattern.split("/",-1);
+            for(String part:parts)tokens.add(tokenize(part));
+        }
+        boolean matches(String[] path,boolean dir){
+            if(folder&&!dir)return false;
+            if(basename)return component(tokens.get(0),path[path.length-1]);
+            boolean[] seen=new boolean[path.length+1];
+            seen[0]=true;
+            for(int i=0;i<parts.length;i++){
+                boolean[] next=new boolean[seen.length];
+                if(parts[i].equals("**")){
+                    for(int j=0;j<seen.length;j++)
+                        next[j]=(i+1<parts.length&&seen[j])||(j>0&&(next[j-1]||seen[j-1]));
+                }else{
+                    for(int j=0;j<path.length;j++)if(seen[j])next[j+1]=component(tokens.get(i),path[j]);
+                }
+                seen=next;
+            }
+            return seen[path.length];
+        }
+    }
+
+    private static List<String> tokenize(String part){
+        List<String> list=new ArrayList<>();
+        for(int i=0;i<part.length();){
+            int start=i++;
+            char c=part.charAt(start);
+            if(c=='\\'&&i<part.length())i++;
+            if(c=='['){
+                int j=i;
+                if(j<part.length()&&"!^".indexOf(part.charAt(j))>=0)j++;
+                if(j<part.length()&&part.charAt(j)==']')j++;
+                while(j<part.length()&&part.charAt(j)!=']'){
+                    if(part.startsWith("[:",j)&&part.indexOf(":]",j+2)>=0)j=part.indexOf(":]",j+2)+2;
+                    else if(part.charAt(j++)=='\\'&&j<part.length())j++;
+                }
+                if(j<part.length())i=j+1;
+            }
+            String token=part.substring(start,i);
+            if(!token.equals("*")||list.isEmpty()||!list.get(list.size()-1).equals("*"))list.add(token);
+        }
+        return list;
+    }
+
+    // Iterative star backtracking stays bounded by pattern length times filename length.
+    private static boolean component(List<String> tokens,String name){
+        int i=0,j=0,star=-1,retry=0;
+        while(j<name.length()){
+            if(i<tokens.size()&&tokens.get(i).equals("*")){star=i++;retry=j;}
+            else if(i<tokens.size()&&one(tokens.get(i),name.charAt(j))){i++;j++;}
+            else if(star>=0){i=star+1;j=++retry;}
+            else return false;
+        }
+        while(i<tokens.size()&&tokens.get(i).equals("*"))i++;
+        return i==tokens.size();
+    }
+    private static boolean one(String token,char c){
+        if(token.equals("?"))return true;
+        if(token.charAt(0)=='\\')return token.length()==2&&c==token.charAt(1);
+        if(token.charAt(0)!='[')return token.length()==1&&token.charAt(0)==c;
+        if(token.length()<3)return false;
+        boolean inverted="!^".indexOf(token.charAt(1))>=0,found=false;
+        for(int i=inverted?2:1;i<token.length()-1;){
+            if(token.startsWith("[:",i)){
+                int end=token.indexOf(":]",i+2);
+                if(end>i){
+                    String group=token.substring(i+2,end);
+                    if(!Arrays.asList("alnum","alpha","blank","cntrl","digit","graph","lower","print","punct","space","upper","xdigit").contains(group))return false;
+                    found|=String.valueOf(c).matches("\\p{"+(group.equals("xdigit")?"XDigit":Character.toUpperCase(group.charAt(0))+group.substring(1))+"}");
+                    i=end+2;continue;
+                }
+            }
+            char lo=token.charAt(i++);
+            if(lo=='\\'&&i<token.length()-1)lo=token.charAt(i++);
+            char hi=lo;
+            if(i+1<token.length()-1&&token.charAt(i)=='-'){
+                i++;hi=token.charAt(i++);
+                if(hi=='\\'&&i<token.length()-1)hi=token.charAt(i++);
+            }
+            found|=c>=lo&&c<=hi;
+        }
+        return found!=inverted;
+    }
+}

@@ -80,6 +80,7 @@ const phoneRef=(project=selected?.path||'',s=summary)=>({workspace:dir.workspace
 const locationText=()=>selected?keys[selected.kind]+'  ·  '+(isPhone()?dir.label+'/':'')+selected.path:'Choose a working copy';
 const go=(key,label=nav[key][0],style='',img='')=>'<button class="'+style+'" data-go="'+key+'">'+(img?I(img,18):'')+E(label)+'</button>';
 function close(){
+  pendingOverride=null;
   if(modal.open)modal.close();
   modal.replaceChildren();
   tokenForCreate=null;
@@ -400,15 +401,39 @@ function readProfile(){
 function history(list){
   return list.map(([sha,msg,author,seconds])=>'<div class="history"><code>'+E(short(sha))+'</code><h3>'+E(msg)+'</h3>'+small(author+' · '+new Date(+seconds*1000).toLocaleString())+'</div>').join('');
 }
-const choices=(rows,all=false,commit=false)=>'<div class="rows">'+rows.map((r,i)=>
-  '<div class="row"><label class="check grow"><input class="pick" type="checkbox" value="'+i+'" '+(all?'checked':'')+'><span>'+E(r.path)+small(r.kind+' · '+size(r.size))+'</span></label>'+
-  (commit?btn('diff','View','link',i):badge(r.kind,r.kind==='Add'?'':'warn'))+'</div>').join('')+'</div>';
+function choices(rows,all=false,commit=false){
+  const ordinary=[],ignored=[];
+  rows.forEach((r,i)=>{
+    const target=r.ignored?ignored:ordinary;
+    target.push('<div class="row"><label class="check grow"><input class="pick" type="checkbox" value="'+i+'" '+
+      (r.ignored?'data-ignored="true"':all?'checked':'')+'><span>'+E(r.path)+small(r.kind+' · '+size(r.size)+(r.ignored?' · '+r.ignored:''))+'</span></label>'+
+      (commit?btn('diff','View','link',i):badge(r.kind,r.kind==='Add'?'':'warn'))+'</div>');
+  });
+  return '<div class="rows">'+ordinary.join('')+'</div>'+(ignored.length?
+    '<details class="ignore-list"><summary>Ignored files · '+ignored.length+'</summary>'+
+    small('Select individual files to override their rules for this operation.')+ignored.join('')+'</details>':'');
+}
+function changeRows(){return summary.changes.concat(summary.ignored||[]);}
+let pendingOverride=null;
+function confirmIgnored(rows,fields,target,perform){
+  const marked=new Set(fields.paths);
+  const overrides=rows.filter(r=>r.ignored&&marked.has(r.path));
+  if(!overrides.length)return perform(fields);
+  const list=overrides.map(r=>row(r.path,r.ignored)).join('');
+  const review=fields.paths.map(p=>row(p)).join('');
+  pendingOverride=()=>{
+    pendingOverride=()=>{pendingOverride=null;return perform({...fields,overrides:overrides.map(r=>r.path)});};
+    dialog('Confirm '+target,small(fields.message)+review,btn('close','Cancel')+btn('ignoreNext',target,'primary'));
+  };
+  dialog('Include ignored files?',hint('These files may contain credentials or generated data. This override applies once.',true)+list,
+    btn('close','Cancel')+btn('ignoreNext','Include these files'));
+}
 const picks=(root,rows)=>Array.from(root.querySelectorAll('.pick:checked'),n=>rows[n.value].path);
 const pickTools=()=>actions(btn('all','Select all','link'),btn('none','Clear','link'));
 function phoneGit(){
   const s=summary;
-  const changes=card('Changes · '+s.changes.length,s.changes.length?
-    small('Choose files explicitly. Check for secrets, including files ignored by desktop Git.')+pickTools()+choices(s.changes,false,true)+actions(btn('commit','Review commit','primary','','commit')):
+  const changes=card('Changes · '+s.changes.length,changeRows().length?
+    pickTools()+choices(changeRows(),false,true)+actions(btn('commit','Review commit','primary','','commit')):
     small('Working copy is clean.'),go('files','Files','link'));
   const branches=card('Branches',s.branches.map(r=>row(r,r===s.branch?'Current':'',r===s.branch?I('check'):actions(btn('switch','Switch','link',r),btn('merge','Merge','link',r)),'git')).join('')+
     (!s.head?small('Make a first commit on '+s.branch+' to create more branches.'):actions(btn('branch','New branch','','','plus'))));
@@ -444,7 +469,7 @@ async function files(){
   return head('Files',locationText(),actions(btn('file','New file','primary','','plus'),isPhone()?btn('import','Import','','existing','down'):toolLink('serverFiles','File tools')))+
     card('/'+folder,(folder?btn('folder','↑ Parent folder','link',folder.split('/').slice(0,-1).join('/')):'')+
       (entries.map(x=>'<div class="row"><button class="plain grow" data-act="'+(x.dir?'folder':'file')+'" data-arg="'+E(x.path)+'"><span class="marker">'+
-        I(x.dir?'folder':'doc')+'</span><span class="grow"><b>'+E(x.name)+'</b>'+small(x.dir?'Folder':size(x.size||0)+(x.excluded?' · excluded from phone Git and sync':''))+'</span>'+I('right',16)+'</button></div>').join('')||small('This directory is empty.')));
+        I(x.dir?'folder':'doc')+'</span><span class="grow"><b>'+E(x.name)+'</b>'+small(x.dir?'Folder':size(x.size||0)+(x.excluded?' · ignored by phone Git':''))+'</span>'+I('right',16)+'</button></div>').join('')||small('This directory is empty.')));
 }
 async function openFile(path){
   const phone=isPhone(),target=phone?phoneRef():bound;
@@ -515,7 +540,6 @@ function drawPlan(){
       r.rows.map(x=>row(x.path,size(x.size),badge(x.kind,x.kind==='Remove'?'warn':''))).join('');
     if(['stash','merge'].includes(action))body+=profile();
   }else{
-    if(push)body+=hint('Check the selected paths for secrets. This phone uses its own exclusions and does not read .gitignore.',true);
     if(push&&summary.last&&summary.last!==r.head)body+=hint('The remote revision differs from the last check. Review other devices’ work before replacing anything.',true);
     body+=hint(r.rows.length?'Only selected files will change. Replace overwrites the destination file. Other files stay in place.':
         fresh?'This creates an empty phone project.':'No files to add or replace.',r.rows.some(x=>x.kind==='Replace'));
@@ -533,12 +557,15 @@ async function applyPlan(){
   if(!link&&!['switch','merge','stash','restore'].includes(action)&&r.rows.length)required(fields.paths.length,'Select files to transfer.');
   if(!a.project){required(fields.name,'Enter a new folder name.');required(!dir.folders.includes(fields.name),'Choose a new folder name.');}
   if(a.boot)required(active()&&same(a,server),'The server changed. Compare the copies again.');
-  let result;
-  try{result=await rpc(link?'link':'apply',fields);}finally{plan=null;close();}
-  if(!a.project)await choosePhone(result);
-  else await reload();
-  const transferred=a.boot?(' · '+(action==='toPhone'?a.active+' → '+(a.project||result):a.project+' → '+a.active)):'';
-  notify(verbs[action]+' complete'+(action==='push'?' · '+short(result):transferred));
+  const finish=async reviewed=>{
+    let result;
+    try{result=await rpc(link?'link':'apply',reviewed);}finally{plan=null;close();}
+    if(!a.project)await choosePhone(result);
+    else await reload();
+    const transferred=a.boot?(' · '+(action==='toPhone'?a.active+' → '+(a.project||result):a.project+' → '+a.active)):'';
+    notify(verbs[action]+' complete'+(action==='push'?' · '+short(result):transferred));
+  };
+  return action==='push'?confirmIgnored(r.rows,fields,'Push to '+r.remote+' · '+r.branch,finish):finish(fields);
 }
 function compare(){
   required(active(),'Connect to a server first.');
@@ -768,20 +795,25 @@ async function act(name,arg){
       $('editHint').innerHTML=ready()?hint('Same server and repository. Save will check for newer edits.'):hint('The server is unavailable or changed. Copy your draft before leaving.',true);
       return;
     case 'diff':{
-      const path=summary.changes[arg].path;
+      const path=changeRows()[arg].path;
       const d=await rpc('diff',{...phoneRef(),path});
       return dialog(path,small('Changed region · previous and working versions')+diffView(d.before,d.after));
     }
     case 'all':case 'none':
-      (modal.open?modal:page).querySelectorAll('.pick').forEach(c=>{c.checked=name==='all';});return;
+      (modal.open?modal:page).querySelectorAll('.pick').forEach(c=>{if(name==='none'||!c.hasAttribute('data-ignored'))c.checked=name==='all';});return;
     case 'commit':{
-      const paths=picks(page,summary.changes);required(paths.length,'Select files to commit.');
+      const paths=picks(page,changeRows());required(paths.length,'Select files to commit.');
       return dialog('Commit on '+summary.branch,small(locationText())+field('message','Commit message')+profile()+paths.map(p=>row(p)).join(''),
-        btn('makeCommit','Commit '+paths.length+' files','primary'));
+        btn('makeCommit',changeRows().some(r=>r.ignored&&paths.includes(r.path))?'Review ignore override':'Commit '+paths.length+' files','primary'));
     }
+    case 'ignoreNext':return pendingOverride?.();
     case 'makeCommit':{
-      const sha=await rpc('commit',{...phoneRef(),...readProfile(),message:value('message'),paths:picks(page,summary.changes)});
-      close();await reload();return notify('Committed '+short(sha)+' on this phone.');
+      const fields={...phoneRef(),...readProfile(),message:value('message').trim(),paths:picks(page,changeRows())};
+      required(fields.message,'Enter a commit message.');
+      return confirmIgnored(changeRows(),fields,'Commit on '+summary.branch,async reviewed=>{
+        const sha=await rpc('commit',reviewed);
+        close();await reload();return notify('Committed '+short(sha)+' on this phone.');
+      });
     }
     case 'branch':case 'stash':
       return dialog(name==='branch'?'Create branch':'Stash changes',field('ref',name==='branch'?'New branch name':'Stash label')+
