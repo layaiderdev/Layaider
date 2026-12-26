@@ -70,8 +70,6 @@
     }
     root.style.colorScheme = state.preset === 'dark' ? 'dark' : 'light';
     root.dataset.palette = state.preset;
-    if (window.DesktopPalette) window.DesktopPalette.changed(snapshot('Active'));
-    if (window.DesktopFrameTheme) window.DesktopFrameTheme(snapshot('Desktop'));
     if (window.DeskTheme) window.DeskTheme.changed(snapshot('Active'));
     // Keep a visible way back to the editor even after a reload on a phone.
     root.toggleAttribute('data-palette-recovery',ratioFor('--header-text','--header') < 3);
@@ -386,7 +384,7 @@
       ['--surface','--text','--accent','--info'].map(role => '<i style="background:' + resolve(role,empty(k)) + '"></i>').join('') +
       '</span>' + title + '</button>').join('') +
       '</div><p>Choose a palette to start fresh. Undo brings your edits back.</p>' +
-      '<h3>Saved on this ' + ((window.DeskTheme||window.DesktopPalette)?'device':'Layaider server') + '</h3><div class="hc-save"><input maxlength="60" id="hcName" placeholder="Theme name" ' +
+      '<h3>Saved on this ' + (window.DeskTheme?'device':'Layaider server') + '</h3><div class="hc-save"><input maxlength="60" id="hcName" placeholder="Theme name" ' +
       'aria-label="Theme name"><button id="hcSave">Save theme</button></div><div id="hcFiles">Loading themes…</div>' +
       '<h3>Transfer between devices</h3><div class="hc-transfer"><button id="hcUpload">Import JSON</button>' +
       '<input id="hcImport" type="file" accept=".json,application/json" hidden><button id="hcExport">Export JSON</button></div>' +
@@ -394,7 +392,6 @@
     refreshNamed();
   }
   async function api(url, body) {
-    if (window.DesktopPalette) return window.DesktopPalette.named(url,body);
     if (window.DeskTheme) return window.DeskTheme.named(url,body);
     const options = {cache:'no-store'};
     if (body) Object.assign(options, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});

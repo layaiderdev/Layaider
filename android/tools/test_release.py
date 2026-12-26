@@ -193,11 +193,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_release_workflow_and_signing_boundaries(self):
         workflow = (release.ROOT / ".github/workflows/mobile.yml").read_text()
-        triggers = workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0].splitlines()
-        self.assertEqual([line.strip() for line in triggers if line.startswith("  ") and not line.startswith("   ")],
-                         ["workflow_dispatch:"])
-        self.assertIn("      windows:", triggers)
-        self.assertIn("    if: inputs.windows", workflow)
+        self.assertEqual(workflow.split("\non:\n")[1].split("\n\n")[0].strip(),"workflow_dispatch:")
         publish = workflow.split("\n  publish:\n")[1]
         self.assertNotIn("checkout@",publish)
         self.assertNotIn("secrets.",publish)

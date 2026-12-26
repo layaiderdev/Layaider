@@ -25,17 +25,6 @@ LICENSE
 .gitattributes
 config.example.json
 .github/workflows/mobile.yml
-.github/workflows/windows.yml
-.github/workflows/pages.yml
-desktop/*.py
-desktop/*.html
-desktop/*.nsi
-desktop/*.ps1
-site/*.html
-site/*.js
-site/*.css
-site/*.json
-site/*.png
 android/README.md
 android/AndroidManifest.xml
 android/res/*.xml

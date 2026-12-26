@@ -265,10 +265,6 @@ def do_aider_launch(body):
         except Exception:
             pass
 
-    if os.name == "nt":
-        import windows_session
-        return windows_session.launch(name, eff, storage.blueprint_env(bps[idx]), conf_dir, _launch_warnings(opts))
-
     sess = config.session_name()
     # The native aider adapter is the only engine — Layaider launches aider directly.
     inner = _aider_native_inner(idx)
@@ -315,9 +311,6 @@ def do_aider_launch(body):
 
 
 def do_aider_input(body):
-    if os.name == "nt":
-        import windows_session
-        return windows_session.control("input", body)
     # Send a line to the running aider. Two send-keys calls: the text as a *literal*
     # string (-l, so words like "Enter"/"Up"/"C-c" in the text aren't interpreted as
     # keys), then the Enter key to submit. Passed as argv (no shell) -> injection-safe.
@@ -393,9 +386,6 @@ def _aider_pid(sess):
 
 
 def do_aider_interrupt(body):
-    if os.name == "nt":
-        import windows_session
-        return windows_session.control("interrupt", body)
     sess = config.session_name()
     if not _tmux_has_session(sess):
         return 409, {"ok": False, "error": "no live session"}
@@ -406,9 +396,6 @@ def do_aider_interrupt(body):
 
 
 def do_aider_exit(body):
-    if os.name == "nt":
-        import windows_session
-        return windows_session.control("exit", body)
     sess = config.session_name()
     if not _tmux_has_session(sess):
         return 409, {"ok": False, "error": "no live session"}
@@ -420,9 +407,6 @@ def do_aider_exit(body):
 
 
 def do_aider_terminate(body):
-    if os.name == "nt":
-        import windows_session
-        return windows_session.control("terminate", body)
     # SIGTERM the aider process directly; if it's wedged and ignores TERM, escalate to KILL.
     sess = config.session_name()
     if not _tmux_has_session(sess):
@@ -446,9 +430,6 @@ def do_aider_terminate(body):
 
 
 def do_aider_kill(body):
-    if os.name == "nt":
-        import windows_session
-        return windows_session.control("kill", body)
     sess = config.session_name()
     if not _tmux_has_session(sess):
         return 409, {"ok": False, "error": "no live session"}
@@ -459,9 +440,6 @@ def do_aider_kill(body):
 
 
 def _tmux_has_session(sess):
-    if os.name == "nt":
-        import windows_session
-        return windows_session.status()["active"]
     try:
         return subprocess.run(
             ["tmux", "has-session", "-t", sess],
@@ -472,9 +450,6 @@ def _tmux_has_session(sess):
 
 
 def aider_status():
-    if os.name == "nt":
-        import windows_session
-        return windows_session.status()
     # Active iff the dashboard's tmux session exists. This only sees aider that the
     # dashboard launched; an aider run started manually in another pane will not register
     # (accepted tradeoff — has-session is precise where `pgrep -f aider` collided with the

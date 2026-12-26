@@ -1,12 +1,7 @@
-name: Layaider stable release
-run-name: Layaider · stable release · ${{ github.ref_name }}
+name: Layaider Android release
+run-name: Layaider · signed Android release · ${{ github.ref_name }}
 on:
   workflow_dispatch:
-    inputs:
-      windows:
-        description: Include signed Windows x64 installer
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -42,19 +37,12 @@ jobs:
           HAS_STORE: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 != '' }}
           HAS_PASSWORD: ${{ secrets.LAYAIDER_KEYSTORE_PASSWORD != '' }}
           PIN: ${{ vars.LAYAIDER_SIGNER_SHA256 }}
-          INCLUDE_WINDOWS: ${{ inputs.windows }}
-          WINDOWS_READY: ${{ secrets.WINDOWS_PFX_BASE64 != '' && secrets.WINDOWS_PFX_PASSWORD != '' }}
-          WINDOWS_PIN: ${{ vars.WINDOWS_SIGNER_SHA256 }}
           PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           python3 android/tools/release.py --check-sources
           if [[ "$HAS_STORE" != true || "$HAS_PASSWORD" != true || ! "$PIN" =~ ^[a-f0-9]{64}$ ]]; then
             echo "::error::Set both Android secrets and the public LAYAIDER_SIGNER_SHA256 variable. See android/README.md."
-            exit 1
-          fi
-          if [[ "$INCLUDE_WINDOWS" == true && ( "$WINDOWS_READY" != true || ! "$WINDOWS_PIN" =~ ^[[:xdigit:]]{64}$ ) ]]; then
-            echo "::error::Configure Windows signing or uncheck Include signed Windows x64 installer. See docs/DESKTOP.md."
             exit 1
           fi
           if [[ "$PRIVATE_REPO" == true ]]; then
@@ -115,20 +103,12 @@ jobs:
           retention-days: 2
           compression-level: 0
 
-  windows:
-    needs: android
-    if: inputs.windows
-    uses: ./.github/workflows/windows.yml
-    secrets:
-      WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
-      WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
-
   publish:
     name: Publish stable GitHub release
-    needs: [android, windows]
+    needs: android
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: always() && !cancelled() && needs.android.result == 'success' && (needs.windows.result == 'success' || (!inputs.windows && needs.windows.result == 'skipped')) && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
     permissions:
       actions: read
       contents: write
@@ -139,8 +119,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.android.outputs.tag }}
           ARTIFACT: ${{ needs.android.outputs.artifact }}
-          INCLUDE_WINDOWS: ${{ inputs.windows }}
-          WINDOWS_ATTEMPT: ${{ needs.windows.outputs.attempt }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v20[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,2}$ ]]
@@ -159,22 +137,12 @@ jobs:
             echo "::error::A newer or identical release exists. No tags were changed."
             exit 1
           fi
-          extra=()
-          if [[ "$INCLUDE_WINDOWS" == true ]]; then
-            win="Layaider-Windows-x64-$TAG.exe"
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "Layaider-Windows-$GITHUB_RUN_ID-$WINDOWS_ATTEMPT" --dir winfiles
-            test -s "winfiles/$win"
-            mv "winfiles/$win" "$win"
-            sha256sum "$win" >> SHA256SUMS.txt
-            extra+=("$win")
-          fi
-          gh release create "$TAG" "$apk" "$service" "${extra[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" "$apk" "$service" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Layaider $TAG" --latest \
             --notes "Signed Android app for Android 9 or newer. Open shared tabs from Home or Tools. Tap unavailable entries to see requirements. Update the optional service with the matching ZIP for direct tool access. Work offline on your phone and sync with GitHub when connected. The Layaider server is optional. No Debian or Termux required."
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
           {
             echo "### Layaider $TAG"
-            if [[ "$INCLUDE_WINDOWS" == true ]]; then echo "[Download signed Windows installer]($url/$win)"; fi
             echo "[Download signed APK]($url/$apk) · [Service ZIP]($url/$service) · [SHA-256 checksums]($url/SHA256SUMS.txt)"
           } >> "$GITHUB_STEP_SUMMARY"
 
