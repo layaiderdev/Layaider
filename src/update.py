@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.24.3"
+VERSION = "2026.12.24.4"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -26,7 +26,12 @@ ROOT_FILES = REQUIRED | {"LICENSE", ".gitattributes", ".gitignore", "tests/run.s
                          "scripts/release_prep.sh", "scripts/release.manifest",
                          ".github/workflows/mobile.yml", "android/AndroidManifest.xml",
                          "android/README.md"}
-SOURCE_DIRS = {"src", "public", "docs", "tests", "scripts", ".github", "android"}
+DESKTOP_FILES = {"desktop/" + n for n in (
+    "host.py", "service.py", "setup.html", "installer.nsi", "build.py", "check.py", "sign.ps1")}
+SITE_FILES = {"site/" + n for n in (
+    "index.html", "desktop.js", "desktop.css", "manifest.json", "sw.js", "icon-192.png", "icon-512.png")}
+ROOT_FILES.update(DESKTOP_FILES | SITE_FILES | {".github/workflows/windows.yml", ".github/workflows/pages.yml"})
+SOURCE_DIRS = {"site", "desktop","src", "public", "docs", "tests", "scripts", ".github", "android"}
 EXCLUDED_DIRS = {"__pycache__", "node_modules", "internal", "results"}
 ANDROID_SOURCES = {"res": {".xml"}, "src": {".java"}, "tests": {".java"}, "tools": {".py", ".sh"}}
 ANDROID_OUTPUTS = {"build", "bin", "out", "generated", "dist"}

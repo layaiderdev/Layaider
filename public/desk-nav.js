@@ -63,8 +63,8 @@ function state(key,s){
   }
   if(key==='live'){
     if(c.git===false)return blocked('Git missing','The server could not find Git. Make it available in the environment running Layaider.');
-    if(c.tmux===false)return blocked('tmux missing','The server needs tmux to run an Aider session in the background.');
-    if(c.shell===false)return blocked('Shell missing','The session shell configured on this server is unavailable.');
+    if(!c.windowsSession&&c.tmux===false)return blocked('tmux missing','The server needs tmux to run an Aider session in the background.');
+    if(!c.windowsSession&&c.shell===false)return blocked('Shell missing','The session shell configured on this server is unavailable.');
     if(c.blueprintReady===false)return blocked('Set up Aider','Open Aider and prepare a launch blueprint with a model and any credentials its provider needs.');
     if(c.aider===false)return blocked('Check Aider','Aider was not found on the server PATH. Check the session shell if it uses a different PATH.');
     if([c.git,c.tmux,c.shell,c.aider,c.repo,c.blueprintReady].some(x=>x==null))return open('Check setup');
@@ -92,7 +92,7 @@ function checks(key,s){
     result.push(check('Server Git',c.git),check('Server working copy',s.serverCopy?c.repo:false,'Selected',s.serverCopy?'Unavailable':'Select a copy'));
   }
   if(['services','live','aider'].includes(key)){
-    result.push(check('Session shell',c.shell),check('tmux',c.tmux),check('Aider on PATH',c.aider),
+    result.push(...(c.windowsSession?[check('Windows session runner',true)]:[check('Session shell',c.shell),check('tmux',c.tmux)]),check('Aider on PATH',c.aider),
       check('Launch blueprint',c.blueprint,'Saved','Not set'),check('Model',c.model,'Selected','Not set'),
       check('Provider access',c.providerKeys,'Configured','Key needed'),check('Usable blueprint',c.blueprintReady,'Ready','Incomplete'),
       check('Aider session',live,'Running','Stopped'));

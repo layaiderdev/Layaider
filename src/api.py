@@ -333,6 +333,7 @@ def _capabilities(repo):
                 shell=_check(lambda: shutil.which(config.session_shell()[0]) is not None),
                 bashrc=_check(lambda: (Path.home() / ".bashrc").is_file()),
                 termux=_check(config.native_termux))
+    caps["windowsSession"] = os.name == "nt"
     caps["debian"] = False if caps["termux"] else _check(_debian_host)
     flags = _check(_blueprint_checks) or (None,) * 4
     caps.update(zip(("blueprint", "model", "providerKeys", "blueprintReady"), flags))
