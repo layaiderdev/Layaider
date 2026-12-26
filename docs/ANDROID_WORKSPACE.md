@@ -1,4 +1,4 @@
-# Layaider on Android · 2026.12.27.1
+# Layaider on Android · 2026.12.27.2
 
 The signed APK opens directly into Harbour. Use **Repositories** to choose a project, **Files** to edit it, **Git** to record changes and **Sync** to exchange them. The location label tells you which copy you are using.
 
@@ -75,7 +75,7 @@ Gitignore patterns apply to untracked files. The phone commit checks the current
 
 ## Connect the optional server
 
-Use the matching **2026.12.27.1** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
+Use the matching **2026.12.27.2** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
 
 **Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 

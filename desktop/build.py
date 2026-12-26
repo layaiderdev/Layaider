@@ -1,6 +1,7 @@
 """Build the static Pages site or the offline x64 Windows installer."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import os
 import shutil
@@ -71,11 +72,26 @@ def windows(out, cache, nsis):
                     shutil.copy2(path, dest)
         for name in RUNTIMES:
             runtime(name, app / name, cache)
-        # Remove only our named payload files. User-created repositories remain intact.
+        # Verify every file before redirecting the installed shortcuts.
+        hashes = {p.relative_to(app).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in sorted(app.rglob("*")) if p.is_file()}
+        (app / "layaider-build.json").write_text(json.dumps(hashes), encoding="utf-8")
+        # Generate explicit deletions. Never recurse through a junction, and
+        # leave directories containing user-created files in place.
         lines = []
-        for p in sorted(app.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-            rel = str(p.relative_to(app)).replace("/", "\\").replace("$", "$$")
-            lines.append(('RMDir' if p.is_dir() else 'Delete') + ' "$INSTDIR\\' + rel + '"')
+
+        def removal(directory):
+            for p in sorted(directory.iterdir()):
+                rel = str(p.relative_to(app)).replace("/", "\\").replace("$", "$$")
+                path = '"$OldRoot\\' + rel + '"'
+                if p.is_dir():
+                    lines.append('!insertmacro SafeDirectory ' + path)
+                    removal(p)
+                    lines.extend(["RMDir " + path, "${EndIf}"])
+                elif p.name != "layaider-build.json":
+                    lines.append('Delete ' + path)
+
+        removal(app)
         (stage / "remove.nsh").write_text("\n".join(lines), encoding="utf-8-sig")
         shutil.copy2(ROOT / "desktop/installer.nsi", stage)
         filename = "Layaider-Windows-x64-v" + update.VERSION + ".exe"

@@ -44,7 +44,7 @@ def operation():
         handle.seek(0)
         if os.name == "nt":
             import msvcrt
-            if handle.read(1) == b"":
+            if not os.fstat(handle.fileno()).st_size:
                 handle.write(b"0")
                 handle.flush()
             handle.seek(0)
@@ -86,6 +86,39 @@ def stop():
                 return
             time.sleep(.1)
         raise RuntimeError("The running server is still stopping. Try again in a moment.")
+
+
+def verify_install():
+    """Run from the newly extracted runtime before stopping the old one."""
+    import bz2
+    import hashlib
+    hashes = json.loads((ROOT / "layaider-build.json").read_text(encoding="utf-8"))
+    for name in ("py/_bz2.pyd", "desktop/host.py", "git/cmd/git.exe", "src/update.py"):
+        if name not in hashes:
+            raise ValueError("Incomplete installation manifest.")
+    for name, expected in hashes.items():
+        if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != expected:
+            raise ValueError("Incomplete installation: " + name)
+    if bz2.decompress(bz2.compress(b"Layaider")) != b"Layaider":
+        raise RuntimeError("The installed Python runtime failed its compression check.")
+    subprocess.run([str(ROOT / "git/cmd/git.exe"), "--version"], check=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_for_install():
+    with operation():
+        stop()
+        # A timed-out management request can also mean a busy server.
+        # A stale record after a crash is harmless if nothing is listening.
+        record = update.read(FOLDER / "running.json", {})
+        if record:
+            import socket
+            try:
+                with socket.create_connection((service.DEFAULT_HOST, record["port"]), timeout=2):
+                    raise RuntimeError("A server is still listening on the saved port.")
+            except ConnectionRefusedError:
+                pass
 
 
 def start():
@@ -195,7 +228,8 @@ def setup():
                 if not path.is_absolute():
                     raise ValueError("Enter the full path for your repository folder.")
                 path = path.resolve()
-                if path == ROOT or ROOT in path.parents or path == FOLDER or FOLDER in path.parents:
+                install = ROOT.parent if (ROOT / "layaider-build.json").is_file() else ROOT
+                if path == install or install in path.parents or path == FOLDER or FOLDER in path.parents:
                     raise ValueError("Choose a repository folder outside the application and settings folders.")
                 path.mkdir(parents=True, exist_ok=True)
                 import tempfile
@@ -244,7 +278,7 @@ def main():
     # A URI accepts only these fixed verbs, never paths, commands or arguments.
     action = {"layaider://start": "open", "layaider://pair": "pair",
               "layaider://settings": "settings", "layaider://wake": "wake"}.get(action.rstrip("/"), action)
-    if action not in {"open", "pair", "settings", "serve", "stop", "wake"}:
+    if action not in {"open", "pair", "settings", "serve", "stop", "wake", "verify-install", "stop-for-install"}:
         raise ValueError("Unrecognised desktop action.")
     FOLDER.mkdir(parents=True, exist_ok=True)
     bundled = ROOT / "git" / "cmd"
@@ -252,6 +286,10 @@ def main():
         os.environ["PATH"] = str(bundled) + os.pathsep + os.environ.get("PATH", "")
     if action == "serve":
         serve()
+    elif action == "verify-install":
+        verify_install()
+    elif action == "stop-for-install":
+        stop_for_install()
     elif action == "stop":
         with operation():
             stop()
@@ -275,7 +313,7 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        if "serve" in sys.argv or "stop" in sys.argv:
+        if set(sys.argv[1:]) & {"serve", "stop", "verify-install", "stop-for-install"}:
             raise
         message(str(error))
         sys.exit(1)

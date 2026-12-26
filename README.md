@@ -4,12 +4,14 @@
 
 **Windows installer notice** — The Windows x64 installer is unsigned. Windows may show an unknown publisher warning. Download the installer from [Layaider releases](https://github.com/layaiderdev/Layaider/releases/latest). Compare its SHA-256 checksum with the matching entry in `SHA256SUMS.txt` to check the download. The Android APK continues to use its existing signing key.
 
+**Upgrading on Windows** — Finish Git and Aider work and select **Stop server and exit**. If an older installer reports an error writing `py\_bz2.pyd`, select **Abort**, close old setup tabs and run the new installer. It verifies a fresh copy before switching the shortcuts. Keep your settings and repositories in place.
+
 Open **Layaider server** on the taskbar or right-click the tray icon for server status, the dashboard, setup, restart and **Stop server and exit**. Minimize the controls to keep working in the background. **Start with Windows** is optional and initially off. The dashboard Home screen also offers **Restart server** and **Stop server**.
 
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.27.1
+## Harbour · 2026.12.27.2
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -39,7 +41,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.27.1` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.27.2` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

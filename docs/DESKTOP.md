@@ -11,7 +11,15 @@ At the end of installation, leave **Open desktop setup** selected. The setup pag
 * **Settings and stop.** Use **Desktop setup** in the Start menu or the website. Save a new endpoint or stop the service there. Close an active Aider session before changing settings. Closing a browser tab leaves the desktop server running.
 * **Use source directly.** Extract the source ZIP or use an existing checkout. With Python 3.9+ and Git on PATH, run `python desktop/host.py settings` and then use `python desktop/host.py open` on later visits. The Windows installer registers the website's launch links. Manual source installs can use `python desktop/host.py pair` for the same code.
 * **Aider.** Install [Aider for Windows](https://aider.chat/docs/install.html), verify `aider --version` in a new terminal, and restart Layaider so it picks up PATH changes. Select a repository, configure a model and its provider in Aider, save a blueprint, then open Live. Windows runs Aider directly with the blueprint environment and input/output capture. Git and Sync work independently.
-* **Updates.** Open **Releases** or **Download Windows installer** on the homepage. Run the newer stable installer, which stops the previous server before replacing the program. Repositories, pairing and desktop settings are outside the installation directory. To remove the app use Windows **Installed apps**. The repository folder and profile are retained.
+* **Updates.** Open **Releases** or **Download Windows installer** on the homepage. Run the newer stable installer. It checks the new files before asking the existing server to stop. Repositories, pairing and desktop settings are outside the installation directory. To remove the app use Windows **Installed apps**. The repository folder and profile are retained.
+
+## Recover from an interrupted Windows update
+
+1. If an older installer cannot write `py\_bz2.pyd`, choose **Abort**. Skipping the file can mix two Python runtimes. The path already includes your Windows profile name.
+2. Finish any Git or Aider work, close old Desktop setup tabs and choose **Stop server and exit** if available. If the old installation is incomplete and cannot stop, restart Windows, then run the new installer before opening Layaider.
+3. Run the new installer under the same Windows account. Keep **Open desktop setup** selected. Check the saved IP, port and repository folder and open the dashboard.
+
+Starting with 2026.12.27.2, even a same-version repair gets a separate `%LOCALAPPDATA%\Programs\Layaider\app-N` folder. Allow room for another copy. Setup checks the extracted files, Python compression and Git. It updates the shortcuts, website launch command and any enabled startup entry. An old copy whose compression module remains locked can stay until a later install or uninstall. Profile data stays under `%LOCALAPPDATA%\Layaider\Desktop`.
 
 ## Control a running desktop server
 

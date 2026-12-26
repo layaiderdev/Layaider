@@ -30,19 +30,61 @@ jobs:
           }
           python desktop/build.py windows "$env:RUNNER_TEMP/output" --makensis $compiler
           if ($LASTEXITCODE) { throw 'Build failed.' }
-      - name: Install, exercise the bundled runtime and Git, then uninstall
+      - name: Test first install, locked upgrades, desktop controls and uninstall
         shell: pwsh
         run: |
           $exe = (Get-ChildItem "$env:RUNNER_TEMP/output/*.exe" -File).FullName
-          $result = Start-Process $exe -ArgumentList '/S' -Wait -PassThru
-          if ($result.ExitCode) { throw 'Installer failed.' }
-          $root = "$env:LOCALAPPDATA\Programs\Layaider"
+          $base = "$env:LOCALAPPDATA\Programs\Layaider"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LayaiderDesktop'
+          $startup = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          function Install-Layaider {
+            $result = Start-Process $exe -ArgumentList '/S' -Wait -PassThru
+            if ($result.ExitCode) { throw "Installer failed with code $($result.ExitCode)." }
+            $path = Get-ItemPropertyValue $key InstallLocation
+            if (!(Test-Path "$path\py\_bz2.pyd")) { throw 'Missing compression module.' }
+            return $path
+          }
+          $root = Install-Layaider
+          if (Get-ItemProperty $startup -Name Layaider -ErrorAction SilentlyContinue) {
+            throw 'Startup must be opt-in.'
+          }
+          # Exercise the original flat layout too, preserving an unrelated file.
+          New-Item -ItemType Directory -Force "$base\py","$base\desktop","$base\git\cmd" | Out-Null
+          Copy-Item "$root\py\_bz2.pyd" "$base\py"
+          Set-Content "$base\py\keep.txt" 'user file'
+          Copy-Item "$root\desktop\host.py" "$base\desktop"
+          Copy-Item "$root\py\pythonw.exe" "$base\py"
+          Copy-Item "$root\git\cmd\git.exe" "$base\git\cmd"
+          if (!(Test-Path $startup)) { New-Item $startup -Force | Out-Null }
+          New-ItemProperty $startup -Name Layaider -Value 'old launcher' -Force | Out-Null
+          $previous = $root
+          $legacy = [IO.File]::OpenRead("$base\py\_bz2.pyd")
+          $busy = [IO.File]::OpenRead("$previous\py\_bz2.pyd")
+          try {
+            $root = Install-Layaider
+            if ($root -eq $previous) { throw 'Reused a live runtime.' }
+            foreach ($dir in @($base,$previous)) {
+              if (!(Test-Path "$dir\py\_bz2.pyd")) { throw 'Replaced a locked file.' }
+            }
+            $command = Get-ItemPropertyValue $startup Layaider
+            if (!$command.Contains("$root\desktop\host.py")) { throw 'Stale startup command.' }
+            $menu = [Environment]::GetFolderPath('Programs')
+            $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Layaider\Layaider.lnk")
+            if ($link.TargetPath -ne "$root\py\pythonw.exe") { throw 'Stale launcher.' }
+          } finally {
+            $busy.Dispose()
+            $legacy.Dispose()
+          }
           & "$root\git\cmd\git.exe" --version
           if ($LASTEXITCODE) { throw 'Bundled Git is unavailable.' }
           python desktop/check.py --root "$root" --python "$root\py\python.exe"
           if ($LASTEXITCODE) { throw 'Desktop integration check failed.' }
-          $result = Start-Process "$root\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          $result = Start-Process "$base\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
           if ($result.ExitCode) { throw 'Uninstall failed.' }
+          foreach ($dir in @($base,$previous,$root)) {
+            if (Test-Path "$dir\py\_bz2.pyd") { throw 'Old runtime not cleaned up.' }
+          }
+          if (!(Test-Path "$base\py\keep.txt")) { throw 'Removed an unrelated file.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Layaider-Windows-${{ github.run_id }}-${{ github.run_attempt }}
