@@ -58,7 +58,7 @@ def windows(out, cache, nsis):
         stage = Path(temp)
         app = stage / "payload"
         for name in ("main.py", "LICENSE", "README.md", "config.example.json", "desktop/host.py",
-                     "desktop/service.py", "desktop/setup.html"):
+                     "desktop/service.py", "desktop/tray.py", "desktop/layaider.ico", "desktop/setup.html"):
             dest = app / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, dest)

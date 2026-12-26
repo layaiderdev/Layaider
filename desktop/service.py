@@ -134,18 +134,40 @@ class Handler(core.Handler):
         self.cors = True
         self._send(204, "text/plain", b"")
 
+    def _serve_static(self, path):
+        if path not in ("/", "/index.html"):
+            return super()._serve_static(path)
+        page = (config.public_dir() / "index.html").read_bytes()
+        scripts = b'<script defer src="/desktop-controls.js"></script>'
+        if getattr(self, "embedded", False):
+            scripts += b'<script src="/desktop-frame.js"></script>'
+        self._send(200, "text/html; charset=utf-8", page.replace(b"</head>", scripts + b"</head>", 1))
+
+    def _post_response(self, path, body):
+        if self.server.owner.stopping.is_set():
+            return self._json({"ok": False, "error": "The server is shutting down."}, 409)
+        return super()._post_response(path, body)
+
     def do_GET(self):
         if not self.local():
             return self._json({"error": "This desktop installation accepts this PC only."}, 403)
         parsed = urlsplit(self.path)
+        if parsed.path == "/desktop/info":
+            if not self._origin_ok():
+                return self._json({"error": "Unavailable"}, 403)
+            owner = self.server.owner
+            record = owner.record
+            return self._json({"boot": core.START_TS, "aider": owner.active_aider(),
+                               "address": url(record["host"], record["port"]),
+                               "taskbar": bool(owner.controls and owner.controls.window),
+                               "tray": bool(owner.controls and owner.controls.icon_visible),
+                               "uptime": int(time.monotonic() - owner.started)})
         if parsed.path == "/" and parsed.query.startswith("desktopTicket="):
             value = parse_qs(parsed.query).get("desktopTicket", [""])[0]
             if not self.server.owner.pairing.consume(value):
                 return self._json({"error": "Return to Layaider and reconnect."}, 403)
             self.embedded = True
-            page = (config.public_dir() / "index.html").read_bytes()
-            page = page.replace(b"</head>", b'<script src="/desktop-frame.js"></script></head>', 1)
-            return self._send(200, "text/html; charset=utf-8", page)
+            return self._serve_static("/")
         return super().do_GET()
 
     def do_POST(self):
@@ -153,16 +175,26 @@ class Handler(core.Handler):
             return self._json({"error": "Local access required"}, 403)
         if self.path.startswith("/desktop/"):
             owner = self.server.owner
+            if self.path in ("/desktop/stop", "/desktop/restart"):
+                if (not self._origin_ok() or self.headers.get("Origin") != "http://" + self.headers["Host"]
+                        or self.headers.get("X-Desktop-Boot") != str(core.START_TS)):
+                    return self._json({"error": "Reload the current dashboard and try again."}, 403)
+                error = owner.request(self.path.split("/")[-1], self.headers.get("X-End-Aider") == "yes")
+                if error:
+                    return self._json({"error": error}, 409)
+                return self._json({"ok": True}, 202)
             if self.path == "/desktop/manage":
                 key = self.headers.get("X-Layaider-Owner", "")
                 if not hmac.compare_digest(key.encode(), owner.key.encode()):
                     return self._json({"error": "Unavailable"}, 403)
                 action = self.headers.get("X-Layaider-Action")
                 if action == "stop":
-                    owner.stopping.set()
+                    error = owner.request("stop", self.headers.get("X-End-Aider") == "yes")
+                    if error:
+                        return self._json({"error": error}, 409)
                 if action == "code":
                     return self._json({"code": owner.pairing.issue()})
-                return self._json({"ok": True, "version": update.VERSION})
+                return self._json({"ok": True, "version": update.VERSION, "boot": core.START_TS})
             if not self.pages_call() or self.headers.get_content_type() != "application/json":
                 return self._json({"error": "Unavailable"}, 403)
             self.cors = True
@@ -178,7 +210,7 @@ class Handler(core.Handler):
             pairing = owner.pairing
             if self.path == "/desktop/status":
                 if pairing.paired(value):
-                    return self._json({"ok": True, "version": update.VERSION})
+                    return self._json({"ok": True, "version": update.VERSION, "boot": core.START_TS})
             elif self.path == "/desktop/pair":
                 token = pairing.exchange(value)
                 if token:
@@ -198,6 +230,9 @@ class Host:
     def __init__(self, folder, host, port):
         self.folder = folder
         self.key = secrets.token_urlsafe(32)
+        self.started = time.monotonic()
+        self.restart = False
+        self.controls = None
         self.stopping = threading.Event()
         self.pairing = Pairing(folder)
         self.sockets = []
@@ -219,7 +254,28 @@ class Host:
             raise
         self.record = {"host": host, "port": port, "key": self.key}
 
+    def active_aider(self):
+        return core.session.aider_status()["active"]
+
+    def request(self, action, end_aider):
+        if not core._MUTATION_LOCK.acquire(blocking=False):
+            return "Layaider is finishing an operation. Try again when it completes."
+        try:
+            if self.stopping.is_set():
+                return "A shutdown is already in progress."
+            if self.active_aider() and not end_aider:
+                return "Aider is running. Finish the session or confirm from the dashboard or taskbar."
+            self.restart = action == "restart"
+            self.stopping.set()
+            return None
+        finally:
+            core._MUTATION_LOCK.release()
+
     def run(self):
+        if os.name == "nt":
+            from tray import Controls
+            self.controls = Controls(self)
+            self.controls.start()
         for server in self.sockets:
             threading.Thread(target=server.serve_forever, daemon=True).start()
         path = self.folder / "running.json"
@@ -231,6 +287,8 @@ class Host:
         try:
             self.stopping.wait()
         finally:
+            if self.controls:
+                self.controls.close()
             for server in self.sockets:
                 server.shutdown()
                 server.server_close()

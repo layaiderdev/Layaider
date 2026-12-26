@@ -4,6 +4,7 @@ Name "Layaider Desktop"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Layaider"
 SetCompressor zlib
+Icon "payload\desktop\layaider.ico"
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
@@ -50,14 +51,16 @@ Section "Layaider"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LayaiderDesktop" "DisplayName" "Layaider Desktop"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LayaiderDesktop" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LayaiderDesktop" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LayaiderDesktop" "DisplayIcon" "$INSTDIR\desktop\layaider.ico"
   CreateDirectory "$SMPROGRAMS\Layaider"
-  CreateShortcut "$SMPROGRAMS\Layaider\Layaider.lnk" "$INSTDIR\py\pythonw.exe" '-B -X utf8 "$INSTDIR\desktop\host.py" open'
-  CreateShortcut "$SMPROGRAMS\Layaider\Desktop setup.lnk" "$INSTDIR\py\pythonw.exe" '-B -X utf8 "$INSTDIR\desktop\host.py" settings'
-  CreateShortcut "$DESKTOP\Layaider.lnk" "$INSTDIR\py\pythonw.exe" '-B -X utf8 "$INSTDIR\desktop\host.py" open'
+  CreateShortcut "$SMPROGRAMS\Layaider\Layaider.lnk" "$INSTDIR\py\pythonw.exe" '-B -X utf8 "$INSTDIR\desktop\host.py" open' "$INSTDIR\desktop\layaider.ico"
+  CreateShortcut "$SMPROGRAMS\Layaider\Desktop setup.lnk" "$INSTDIR\py\pythonw.exe" '-B -X utf8 "$INSTDIR\desktop\host.py" settings' "$INSTDIR\desktop\layaider.ico"
+  CreateShortcut "$DESKTOP\Layaider.lnk" "$INSTDIR\py\pythonw.exe" '-B -X utf8 "$INSTDIR\desktop\host.py" open' "$INSTDIR\desktop\layaider.ico"
 SectionEnd
 
 Section "Uninstall"
   !insertmacro stopDesktop
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Layaider"
   DeleteRegKey HKCU "Software\Classes\layaider"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LayaiderDesktop"
   Delete "$DESKTOP\Layaider.lnk"

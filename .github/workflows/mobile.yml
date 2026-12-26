@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       windows:
-        description: Include signed Windows x64 installer (requires separate Windows signing credentials)
+        description: Include unsigned Windows x64 installer
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -42,19 +42,12 @@ jobs:
           HAS_STORE: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 != '' }}
           HAS_PASSWORD: ${{ secrets.LAYAIDER_KEYSTORE_PASSWORD != '' }}
           PIN: ${{ vars.LAYAIDER_SIGNER_SHA256 }}
-          INCLUDE_WINDOWS: ${{ inputs.windows }}
-          WINDOWS_READY: ${{ secrets.WINDOWS_PFX_BASE64 != '' && secrets.WINDOWS_PFX_PASSWORD != '' }}
-          WINDOWS_PIN: ${{ vars.WINDOWS_SIGNER_SHA256 }}
           PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
           python3 android/tools/release.py --check-sources
           if [[ "$HAS_STORE" != true || "$HAS_PASSWORD" != true || ! "$PIN" =~ ^[a-f0-9]{64}$ ]]; then
             echo "::error::Set both Android secrets and the public LAYAIDER_SIGNER_SHA256 variable. See android/README.md."
-            exit 1
-          fi
-          if [[ "$INCLUDE_WINDOWS" == true && ( "$WINDOWS_READY" != true || ! "$WINDOWS_PIN" =~ ^[[:xdigit:]]{64}$ ) ]]; then
-            echo "::error::Configure Windows signing or uncheck Include signed Windows x64 installer. See docs/DESKTOP.md."
             exit 1
           fi
           if [[ "$PRIVATE_REPO" == true ]]; then
@@ -119,9 +112,6 @@ jobs:
     needs: android
     if: inputs.windows
     uses: ./.github/workflows/windows.yml
-    secrets:
-      WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
-      WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
 
   publish:
     name: Publish stable GitHub release
@@ -160,6 +150,7 @@ jobs:
             exit 1
           fi
           extra=()
+          windows_note=""
           if [[ "$INCLUDE_WINDOWS" == true ]]; then
             win="Layaider-Windows-x64-$TAG.exe"
             gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "Layaider-Windows-$GITHUB_RUN_ID-$WINDOWS_ATTEMPT" --dir winfiles
@@ -167,14 +158,15 @@ jobs:
             mv "winfiles/$win" "$win"
             sha256sum "$win" >> SHA256SUMS.txt
             extra+=("$win")
+            windows_note="The Windows x64 installer is unsigned. Windows may show an unknown publisher warning. SHA256SUMS.txt includes its checksum. "
           fi
           gh release create "$TAG" "$apk" "$service" "${extra[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Layaider $TAG" --latest \
-            --notes "Signed Android app for Android 9 or newer. Open shared tabs from Home or Tools. Tap unavailable entries to see requirements. Update the optional service with the matching ZIP for direct tool access. Work offline on your phone and sync with GitHub when connected. The Layaider server is optional. No Debian or Termux required."
+            --notes "${windows_note}Signed Android app for Android 9 or newer. Open shared tabs from Home or Tools. Tap unavailable entries to see requirements. Update the optional service with the matching ZIP for direct tool access. Work offline on your phone and sync with GitHub when connected. The Layaider server is optional. No Debian or Termux required."
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG"
           {
             echo "### Layaider $TAG"
-            if [[ "$INCLUDE_WINDOWS" == true ]]; then echo "[Download signed Windows installer]($url/$win)"; fi
+            if [[ "$INCLUDE_WINDOWS" == true ]]; then echo "[Download unsigned Windows installer]($url/$win)"; fi
             echo "[Download signed APK]($url/$apk) · [Service ZIP]($url/$service) · [SHA-256 checksums]($url/SHA256SUMS.txt)"
           } >> "$GITHUB_STEP_SUMMARY"
 

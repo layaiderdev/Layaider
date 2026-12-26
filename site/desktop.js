@@ -10,6 +10,16 @@ function palette(theme){
 window.addEventListener('message',e=>{
   const peer=$('dashboard');
   if(!peer.hasAttribute('src')||e.source!==peer.contentWindow||e.origin!==new URL(peer.src).origin)return;
+  if(e.data?.type==='layaider-stopped'){
+    setSession(false);
+    statusText('Desktop server stopped. Use Start server for this window to reconnect.');
+    $('wake').focus();
+    return;
+  }
+  if(e.data?.type==='layaider-restarted'){
+    connect(activeTab);
+    return;
+  }
   if(e.data?.type==='layaider-palette-change'){
     try {HarbourColours.apply(e.data.theme);} catch {}
     return;
@@ -130,7 +140,7 @@ async function downloads(){
     if(release.assets.some(a=>a.name===name)){
       $('download').href='https://github.com/'+repo+'/releases/download/'+tag+'/'+name;
       $('download').textContent='Download Windows installer';
-      $('release-note').textContent='Windows x64 · '+tag;
+      $('release-note').textContent='Unsigned Windows x64 installer · '+tag;
     }else $('release-note').textContent='This stable release has no Windows installer yet.';
   }catch{}
 }

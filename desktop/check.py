@@ -70,10 +70,37 @@ def smoke(root, python):
             deny(path)
             assert "frame-ancestors 'self'" in req("/")[1]["Content-Security-Policy"]
             deny("/api/status", Origin=PAGES)
-            subprocess.run(cmd+["stop"], env=env,check=True,timeout=15)
+            info = js("/desktop/info")
+            if os.name == "nt":
+                assert info["taskbar"], "The Windows controller failed to open"
+            headers = {"Origin":base, "X-Desktop-Boot":str(info["boot"])}
+            deny("/desktop/restart", {}, Origin=base)
+            deny("/desktop/stop", {}, **{**headers, "Origin":PAGES})
+            assert js("/desktop/restart", {}, **headers)["ok"]
+            for _ in range(120):
+                time.sleep(.15)
+                try:
+                    fresh = js("/desktop/info")
+                    if fresh["boot"] != info["boot"]:
+                        break
+                except OSError:
+                    pass
+            else:
+                raise AssertionError("Server restart did not complete")
+            deny("/desktop/stop", {}, **headers)
+            headers["X-Desktop-Boot"] = str(fresh["boot"])
+            assert js("/desktop/stop", {}, **headers)["ok"]
+            for _ in range(80):
+                if not (profile / "running.json").exists():
+                    break
+                time.sleep(.15)
+            assert not (profile / "running.json").exists()
+
             assert process.wait(timeout=10)==0
-            print("Desktop setup profile, chosen port, native Git, dashboard, pairing, replay rejection and shutdown passed.")
+            print("Desktop setup profile, chosen port, native Git, dashboard, pairing, replay rejection, restart, stale controls and shutdown passed.")
         finally:
+            if (profile / "running.json").exists():
+                subprocess.run(cmd + ["stop"], env=env, timeout=15)
             if process.poll() is None:
                 process.kill()
                 process.wait()

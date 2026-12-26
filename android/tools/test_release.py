@@ -198,6 +198,12 @@ class ReleaseTests(unittest.TestCase):
                          ["workflow_dispatch:"])
         self.assertIn("      windows:", triggers)
         self.assertIn("    if: inputs.windows", workflow)
+        self.assertIn("        default: true", triggers)
+        windows = (release.ROOT / ".github/workflows/windows.yml").read_text()
+        self.assertNotIn("WINDOWS_PFX", workflow + windows)
+        self.assertIn("installer is unsigned", workflow)
+        self.assertIn("desktop/check.py", windows)
+        self.assertIn("android/tools/sign.sh", workflow)
         publish = workflow.split("\n  publish:\n")[1]
         self.assertNotIn("checkout@",publish)
         self.assertNotIn("secrets.",publish)

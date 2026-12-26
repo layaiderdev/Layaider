@@ -358,3 +358,11 @@ body.live-zen #dock,body.live-zen #drawer{display:none}
  .page .gpanel .funit .fmain .fname{font-size:.86rem}
 }
 
+
+.desktop-server.harbour-card{display:flex;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:var(--space);padding:14px 20px}
+.desktop-server p{color:var(--muted);font-size:.88rem;margin:4px 0 0;overflow-wrap:anywhere}
+.desktop-actions{display:flex;gap:8px;flex-wrap:wrap}
+.desktop-actions :is(button,a){display:inline-flex;align-items:center;min-height:44px;padding:8px 13px;background:var(--surface-2);color:var(--link);border:1px solid var(--line);border-radius:9px;text-decoration:none;font-size:.9rem;font-weight:650;cursor:pointer}
+.desktop-actions [data-control=stop]{background:var(--bad-bg);color:var(--bad)}
+.desktop-actions :disabled{opacity:.6;cursor:default}
+.desktop-actions [hidden]{display:none}

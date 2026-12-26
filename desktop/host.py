@@ -71,6 +71,10 @@ def manage(action="status"):
         with HTTP.open(request, timeout=2) as response:
             value = json.load(response)
         return dict(value, host=record["host"], port=record["port"])
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409:
+            raise RuntimeError(json.load(exc)["error"]) from exc
+        return {}
     except (OSError, ValueError, KeyError):
         return {}
 
@@ -126,6 +130,14 @@ def serve():
     config.save_config(cfg, FOLDER)
     config.set_config(cfg)
     server.run()
+    if server.restart:
+        if os.name == "nt":
+            import windows_session
+            windows_session.finish()
+            with operation():
+                start()
+        else:
+            os.execv(sys.executable, [sys.executable, "-B", "-X", "utf8", __file__, "serve"])
 
 
 def setup():

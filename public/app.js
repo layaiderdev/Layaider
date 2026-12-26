@@ -5683,6 +5683,7 @@ function chTopScroll() {
 }
 
 function restartDashboard() {
+  if (window.desktopRestart) return window.desktopRestart();
   openSheet('restart dashboard', 'Restarts this dashboard server. The screen locks while it goes down and comes back; it reloads automatically once a fresh instance has been answering steadily (usually a few seconds).',
     function () {
       closeSheet();

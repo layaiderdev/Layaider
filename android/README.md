@@ -1,4 +1,4 @@
-# Layaider Android release guide · 2026.12.24.4
+# Layaider Android release guide · 2026.12.27.1
 
 This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. GitHub Actions runs only when you manually start **Layaider stable release** on the default branch. The published files use the version in `src/update.py`.
 
@@ -7,7 +7,7 @@ This folder builds a single signed APK for Android 9 or later. Its package is `d
 Harbour opens directly in the signed APK. The installed interface shares **Repositories**, **Files**, **Git**, **Sync** and the palette in **Settings → Colours & themes** across phone and server projects. Check the location label before each operation.
 
 - **Phone** works offline for editing, commits, history, branches, simple merges and named stashes. Choose Documents for the default `Documents/Layaider/Repositories` workspace. Phone sync uses GitHub over HTTPS to exchange selected working files. A push creates new commits on GitHub independently of phone history.
-- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.24.4` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
+- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.27.1` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
 
 **Back up phone projects before clearing data, uninstalling, moving or renaming a folder.** Use **Export ZIP** for working files and, after the first commit, **Export bundle** for the Git history stored privately in the app. Store both outside the project. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md) for recovery commands and transfer limits.
 
@@ -59,7 +59,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 3 · Publish and install
 
-1. Choose **Actions → Layaider stable release → Run workflow**. Select the default branch. Leave **Include signed Windows x64 installer** unchecked for the Android APK and matching service ZIP. Select it only after configuring [Windows signing](../docs/DESKTOP.md).
+1. Choose **Actions → Layaider stable release → Run workflow**. Select the default branch. The default run includes an unsigned Windows installer alongside the signed Android APK and matching service ZIP. Clear **Include unsigned Windows x64 installer** for Android and service only.
 2. Wait for **Test, build and sign one release** and **Publish stable GitHub release** to succeed. Check the run summary for direct download links. The short-lived CI artifact is only a transfer between jobs.
 3. In **Releases → Latest**, download `Layaider-Release-vYYYY.MM.DD.N.apk`. The other assets are a matching service ZIP and `SHA256SUMS.txt`. On Windows you can compare `Get-FileHash` for the APK with the published checksum. With Android Build Tools you can also run `apksigner verify --print-certs` against the APK and compare the SHA-256 certificate digest with your private backup's public fingerprint.
 4. Open the APK on the phone. Android may ask you to allow installs from the browser or file manager you used. Review its prompts. Keep existing installations and data if Android reports an identity mismatch.
@@ -68,7 +68,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 4 · Subsequent releases
 
-Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.24.4` use `2026.12.24.4` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
+Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.27.1` use `2026.12.27.1` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
 
 Run the workflow again after committing your changes. It rejects a reused tag, an existing draft for this version or a number below a published stable release. Keep published versions intact. If publication failed, check Releases and Tags for a partially created draft before retrying. Pick a fresh number if the tag is occupied.
 

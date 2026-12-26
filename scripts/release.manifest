@@ -30,6 +30,7 @@ config.example.json
 desktop/*.py
 desktop/*.html
 desktop/*.nsi
+desktop/*.ico
 desktop/*.ps1
 site/*.html
 site/*.js

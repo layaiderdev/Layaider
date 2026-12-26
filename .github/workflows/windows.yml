@@ -3,11 +3,8 @@ on:
   workflow_call:
     outputs:
       attempt:
-        description: Build attempt that produced the signed installer
+        description: Build attempt that produced the unsigned installer
         value: ${{ jobs.windows.outputs.attempt }}
-    secrets:
-      WINDOWS_PFX_BASE64: {required: true}
-      WINDOWS_PFX_PASSWORD: {required: true}
 permissions:
   contents: read
 jobs:
@@ -46,13 +43,6 @@ jobs:
           if ($LASTEXITCODE) { throw 'Desktop integration check failed.' }
           $result = Start-Process "$root\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
           if ($result.ExitCode) { throw 'Uninstall failed.' }
-      - name: Sign and verify publisher
-        shell: pwsh
-        env:
-          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
-          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
-          WINDOWS_SIGNER_SHA256: ${{ vars.WINDOWS_SIGNER_SHA256 }}
-        run: ./desktop/sign.ps1 -Installer (Get-ChildItem "$env:RUNNER_TEMP/output/*.exe" -File).FullName
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Layaider-Windows-${{ github.run_id }}-${{ github.run_attempt }}
