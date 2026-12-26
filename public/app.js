@@ -6407,7 +6407,7 @@ function liveRender() {
     + '<span id="liveStatus" class="sess-status" title="aider status" hidden></span>'
     + '<button class="info-i" data-info="sessInfo" aria-label="info">\u24d8</button>'
     + '<button class="card-fold" data-cardfold="liveCardBody" aria-label="collapse">\u25be</button></div>'
-    + '<div class="card-info" id="sessInfo" hidden>When idle this panel launches a blueprint — it writes the effective <span class="mono">.aider.conf.yml</span> (forced <span class="mono">--no-pretty</span>) and launches it in a tmux session via the configured engine. While live it shows the running session and model. <span class="mono">view</span> toggles rendered \u21c4 raw; the <span class="mono">\u22ef</span> menu holds commands, files and session controls; <span class="mono">\u2328</span> is a symbol keyboard. Attach with <span class="mono">tmux attach -t la-aider</span>.</div>'
+    + '<div class="card-info" id="sessInfo" hidden>When idle this panel launches a blueprint — it writes the effective <span class="mono">.aider.conf.yml</span> (forced <span class="mono">--no-pretty</span>) and starts a session using the host’s Aider runner. While live it shows the running session and model. <span class="mono">view</span> toggles rendered \u21c4 raw; the <span class="mono">\u22ef</span> menu holds commands, files and session controls; <span class="mono">\u2328</span> is a symbol keyboard.</div>'
     + '<div class="card-foldbody" id="liveCardBody">'
     + '<div id="liveLaunchPane">' + launcherBarHTML() + '</div>'
     + '<div id="liveSessionPane" hidden>'
@@ -6468,7 +6468,7 @@ function liveRender() {
     + '<div class="lc-zone-danger" role="group" aria-label="force stop">'
     + '<div class="lc-danger-h">force stop <span>if it won’t respond</span></div>'
     + '<div class="lc-ctrl"><button id="liveTerm" class="clink lc-btn lc-warn" aria-describedby="liveTermSub">Force-stop aider</button><div id="liveTermSub" class="lc-sub">SIGTERM, then SIGKILL after 1s</div></div>'
-    + '<div class="lc-ctrl"><button id="liveKill" class="clink lc-btn lc-bad" aria-describedby="liveKillSub">Kill session</button><div id="liveKillSub" class="lc-sub">destroys the tmux session</div></div>'
+    + '<div class="lc-ctrl"><button id="liveKill" class="clink lc-btn lc-bad" aria-describedby="liveKillSub">Kill session</button><div id="liveKillSub" class="lc-sub">ends the running Aider session</div></div>'
     + '</div>'
     + '</div>'
     + '</div></div></div>';
