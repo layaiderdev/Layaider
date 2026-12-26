@@ -4,11 +4,13 @@
   const panel = document.createElement('section');
   panel.className = 'harbour-card desktop-server';
   panel.innerHTML = '<div><h2>Desktop server</h2><p role="status">Checking server…</p></div>' +
-    '<div class="desktop-actions"><button data-control="restart">Restart server</button>' +
+    '<div class="desktop-actions"><button data-control="panel" hidden>Show server controls</button>' +
+    '<button data-control="restart">Restart server</button>' +
     '<button data-control="stop">Stop server</button><a href="layaider://wake" hidden>Start server</a></div>';
   document.querySelector('[data-page="status"] .hla-grid').before(panel);
   const status = panel.querySelector('p');
   const buttons = panel.querySelectorAll('button');
+  const showPanel = panel.querySelector('[data-control="panel"]');
   const wake = panel.querySelector('a');
   const embedded = window.parent !== window;
   const inform = type => {
@@ -18,6 +20,7 @@
   function controls(enabled) {
     buttons.forEach(button => { button.disabled = !enabled; });
     wake.hidden = enabled || busy;
+    if (!enabled && !busy) showPanel.hidden = true;
   }
   async function info() {
     const response = await fetch('/desktop/info', {cache:'no-store', signal:AbortSignal.timeout(2500)});
@@ -35,6 +38,7 @@
         return;
       }
       currentBoot = data.boot;
+      showPanel.hidden = !data.panel;
       const minutes = Math.floor(data.uptime / 60);
       const up = minutes ? minutes + ' min' : data.uptime + ' sec';
       status.textContent = 'Running · ' + data.address + ' · Up ' + up;
@@ -101,7 +105,21 @@
       controls(false);
     }
   }
-  buttons.forEach(button => {button.onclick = () => confirmAction(button.dataset.control);});
+  async function openPanel() {
+    if (busy || !currentBoot) return;
+    try {
+      const response = await fetch('/desktop/panel', {
+        method:'POST', cache:'no-store', signal:AbortSignal.timeout(5000),
+        headers:{'X-Desktop-Boot':String(currentBoot)}
+      });
+      if (!response.ok) throw Error();
+    } catch {
+      status.textContent = 'Could not open server controls. Try the Layaider icon in the system tray.';
+    }
+  }
+  buttons.forEach(button => {
+    button.onclick = button === showPanel ? openPanel : () => confirmAction(button.dataset.control);
+  });
   window.desktopRestart = () => confirmAction('restart');
   wake.onclick = () => {status.textContent = 'Waiting for Layaider to start…';};
   controls(false);

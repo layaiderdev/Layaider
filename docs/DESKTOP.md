@@ -23,9 +23,9 @@ Starting with 2026.12.27.2, even a same-version repair gets a separate `%LOCALAP
 
 ## Control a running desktop server
 
-* **Taskbar** — Restore the minimized Layaider server window for the address, uptime, dashboard and setup. Use **Restart server** or **Stop server and exit**. Closing this control window asks whether to stop. Minimize it to keep the server running.
+* **Server controls** — The server starts in the system tray, leaving the taskbar for your pinned app. Closing or minimizing the controls hides the panel and keeps Git and Aider work running. To shut down, choose **Stop server and exit** and confirm.
 * **System tray** — Click the Layaider icon to restore the controls. Right-click to use the menu. Windows may place the icon under the overflow arrow. **Start with Windows** launches the server at sign-in without opening a browser and is off by default.
-* **Dashboard** — Home has a **Desktop server** section. Confirm the requested action. If Aider is running the confirmation explains that the session will end. The paired Chrome view reconnects after a restart. After a stop, start Layaider again with the shortcut or the website.
+* **Dashboard** — Use **Home → Desktop server → Show server controls** to open the Windows panel even when the tray icon is hidden. You can also restart or stop the server directly from Home. Confirm the requested action. If Aider is running the confirmation explains that the session will end. The paired Chrome view reconnects after a restart. After a stop, start Layaider again with the shortcut or the website.
 * **Updates** — End active Aider sessions before installing a new version. The Windows installer is unsigned. Windows may show an unknown publisher warning. Compare the installer checksum from `Get-FileHash` with the release checksum file.
 
 ## Publish

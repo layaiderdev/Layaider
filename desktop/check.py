@@ -13,6 +13,41 @@ from urllib.error import HTTPError
 PAGES = "https://layaiderdev.github.io"
 
 
+def check_panel(pid, open_panel):
+    """Check the actual server window, including on runners without Explorer."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    user = c.WinDLL("user32", use_last_error=True)
+    find = user.FindWindowExW
+    find.restype = w.HWND
+    find.argtypes = (w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR)
+    user.GetWindowThreadProcessId.argtypes = (w.HWND, c.POINTER(w.DWORD))
+    user.IsWindowVisible.argtypes = (w.HWND,)
+    user.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+    hwnd = None
+    owner = w.DWORD()
+    while True:
+        hwnd = find(None, hwnd, "LayaiderServer", None)
+        assert hwnd, "Server panel is missing"
+        user.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        if owner.value == pid:
+            break
+
+    def visible(expected):
+        for _ in range(50):
+            if bool(user.IsWindowVisible(hwnd)) == expected:
+                return
+            time.sleep(.05)
+        raise AssertionError("Unexpected server panel visibility")
+
+    visible(False)
+    for message, command in ((0x112, 0xf020), (0x10, 0)):  # Minimize, then close.
+        assert open_panel()["ok"]
+        visible(True)
+        assert user.PostMessageW(hwnd, message, command, 0)
+        visible(False)
+
+
 def smoke(root, python):
     with tempfile.TemporaryDirectory() as workspace:
         tmp = Path(workspace)
@@ -71,9 +106,22 @@ def smoke(root, python):
             assert "frame-ancestors 'self'" in req("/")[1]["Content-Security-Policy"]
             deny("/api/status", Origin=PAGES)
             info = js("/desktop/info")
-            if os.name == "nt":
-                assert info["taskbar"], "The Windows controller failed to open"
             headers = {"Origin":base, "X-Desktop-Boot":str(info["boot"])}
+            assert not info["taskbar"], "The server must not create a second taskbar entry"
+            deny("/desktop/panel", {}, Origin=base)
+            deny("/desktop/panel", {}, **{**headers, "Origin":PAGES})
+            if os.name == "nt":
+                assert info["panel"], "The Windows controller failed to start"
+                check_panel(process.pid, lambda: js("/desktop/panel", {}, **headers))
+                assert js("/desktop/info")["boot"] == info["boot"]
+            else:
+                assert not info["panel"]
+                try:
+                    js("/desktop/panel", {}, **headers)
+                except HTTPError as exc:
+                    assert exc.code == 409, exc
+                else:
+                    raise AssertionError("Panel requires a native controller")
             deny("/desktop/restart", {}, Origin=base)
             deny("/desktop/stop", {}, **{**headers, "Origin":PAGES})
             assert js("/desktop/restart", {}, **headers)["ok"]
@@ -88,6 +136,8 @@ def smoke(root, python):
             else:
                 raise AssertionError("Server restart did not complete")
             deny("/desktop/stop", {}, **headers)
+            deny("/desktop/panel", {}, **headers)
+            assert not fresh["taskbar"]
             headers["X-Desktop-Boot"] = str(fresh["boot"])
             assert js("/desktop/stop", {}, **headers)["ok"]
             for _ in range(80):

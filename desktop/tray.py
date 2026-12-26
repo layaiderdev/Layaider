@@ -1,4 +1,4 @@
-"""Native taskbar window and notification icon owned by the Windows server."""
+"""Native tray controls and notification icon owned by the Windows server."""
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
@@ -52,6 +52,7 @@ default_proc = bind(user, "DefWindowProcW", Result, Handle, UInt, WParam, Result
 send = bind(user, "SendMessageW", Result, Handle, UInt, WParam, Result)
 post = bind(user, "PostMessageW", w.BOOL, Handle, UInt, WParam, Result)
 show = bind(user, "ShowWindow", w.BOOL, Handle, Int)
+window_style = bind(user, "GetWindowLongW", w.LONG, Handle, Int)
 foreground = bind(user, "SetForegroundWindow", w.BOOL, Handle)
 set_text = bind(user, "SetWindowTextW", w.BOOL, Handle, Text)
 destroy = bind(user, "DestroyWindow", w.BOOL, Handle)
@@ -65,7 +66,11 @@ instance = bind(kernel, "GetModuleHandleW", Handle, Text)(None)
 stock_font = bind(c.windll.gdi32, "GetStockObject", Handle, Int)(17)
 icon_file = Path(__file__).with_name("layaider.ico")
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
-WM_TRAY, WM_FINISH = 0x8001, 0x8002
+WM_TRAY, WM_FINISH, WM_PANEL = 0x8001, 0x8002, 0x8003
+WS_EX_TOOLWINDOW = 0x80
+WS_EX_APPWINDOW = 0x40000
+GWL_EXSTYLE = -20
+SW_HIDE, SW_SHOW = 0, 5
 OPEN, SETTINGS, RESTART, EXIT, AUTOSTART, PANEL = range(101, 107)
 TASKBAR_CREATED = user.RegisterWindowMessageW("TaskbarCreated")
 
@@ -110,6 +115,15 @@ class Controls:
             post(self.window, WM_FINISH, 0, 0)
             self.thread.join(3)
 
+    def show_panel(self):
+        # Only the window's thread should change visibility.
+        hwnd = self.window
+        return bool(hwnd and post(hwnd, WM_PANEL, 0, 0))
+
+    def tray_only(self):
+        style = window_style(self.window, GWL_EXSTYLE)
+        return bool(style & WS_EX_TOOLWINDOW and not style & WS_EX_APPWINDOW)
+
     def status(self):
         seconds = int(time.monotonic() - self.owner.started)
         return "Running   ·   %s   ·   %dh %02dm %02ds" % (
@@ -142,7 +156,7 @@ class Controls:
 
     def command(self, item):
         if item == PANEL:
-            show(self.window, 9)
+            show(self.window, SW_SHOW)
             foreground(self.window)
         elif item == OPEN:
             webbrowser.open(self.address + "/")
@@ -166,11 +180,16 @@ class Controls:
             if message == WM_FINISH:
                 destroy(hwnd)
             elif message == 2:  # WM_DESTROY
-                notify(2, c.byref(self.tray))
+                if self.icon_visible:
+                    notify(2, c.byref(self.tray))
+                self.icon_visible = False
                 self.window = None
                 user.PostQuitMessage(0)
-            elif message == 0x10:  # WM_CLOSE
-                self.command(EXIT)
+            elif message == WM_PANEL:
+                self.command(PANEL)
+            elif message == 0x10 or (message == 0x112 and (wp & 0xfff0) == 0xf020):
+                # Closing or minimizing the panel never ends an active session.
+                show(hwnd, SW_HIDE)
             elif message == 0x111:
                 self.command(wp & 0xffff)
             elif message == WM_TRAY:
@@ -178,7 +197,7 @@ class Controls:
                     self.menu()
                 elif lp == 0x202:
                     self.command(PANEL)
-            elif message == TASKBAR_CREATED:
+            elif TASKBAR_CREATED and message == TASKBAR_CREATED:
                 self.add_icon()
             elif message == 0x113:
                 set_text(self.label, self.status())
@@ -213,8 +232,8 @@ class Controls:
             cls = WindowClass(0, callback, 0, 0, instance, icon, cursor, 16, None, "LayaiderServer")
             if not user.RegisterClassW(c.byref(cls)):
                 raise c.WinError(c.get_last_error())
-            # An unowned top-level window stays on the taskbar while minimized.
-            self.window = create(0x40000, cls.name, "Layaider server  ·  v" + update.VERSION,
+            # This is a tray utility, including while its panel is visible.
+            self.window = create(WS_EX_TOOLWINDOW, cls.name, "Layaider server  ·  v" + update.VERSION,
                                  0xCA0000, -2147483648, 0, 450, 225, None, None, instance, None)
             if not self.window:
                 raise c.WinError(c.get_last_error())
@@ -230,8 +249,8 @@ class Controls:
             self.tray.flags, self.tray.callback = 7, WM_TRAY
             self.tray.tip = "Layaider server · " + self.address
             self.add_icon()
-            show(self.window, 0)  # Consume the launcher's initial SW_HIDE.
-            show(self.window, 7)  # SW_SHOWMINNOACTIVE
+            # Consume STARTUPINFO's initial SW_HIDE now so the first tray click works.
+            show(self.window, SW_HIDE)
             send(self.checkbox, 0xF1, int(startup()), 0)
             bind(user, "SetTimer", WParam, Handle, WParam, UInt, Pointer)(self.window, 1, 1000, None)
             self.ready.set()

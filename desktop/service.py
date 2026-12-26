@@ -159,7 +159,9 @@ class Handler(core.Handler):
             record = owner.record
             return self._json({"boot": core.START_TS, "aider": owner.active_aider(),
                                "address": url(record["host"], record["port"]),
-                               "taskbar": bool(owner.controls and owner.controls.window),
+                               "panel": bool(owner.controls and owner.controls.window),
+                               "taskbar": bool(owner.controls and owner.controls.window
+                                               and not owner.controls.tray_only()),
                                "tray": bool(owner.controls and owner.controls.icon_visible),
                                "uptime": int(time.monotonic() - owner.started)})
         if parsed.path == "/" and parsed.query.startswith("desktopTicket="):
@@ -175,10 +177,14 @@ class Handler(core.Handler):
             return self._json({"error": "Local access required"}, 403)
         if self.path.startswith("/desktop/"):
             owner = self.server.owner
-            if self.path in ("/desktop/stop", "/desktop/restart"):
+            if self.path in ("/desktop/stop", "/desktop/restart", "/desktop/panel"):
                 if (not self._origin_ok() or self.headers.get("Origin") != "http://" + self.headers["Host"]
                         or self.headers.get("X-Desktop-Boot") != str(core.START_TS)):
                     return self._json({"error": "Reload the current dashboard and try again."}, 403)
+                if self.path == "/desktop/panel":
+                    if owner.stopping.is_set() or not owner.controls or not owner.controls.show_panel():
+                        return self._json({"error": "Windows server controls are unavailable."}, 409)
+                    return self._json({"ok": True}, 202)
                 error = owner.request(self.path.split("/")[-1], self.headers.get("X-End-Aider") == "yes")
                 if error:
                     return self._json({"error": error}, 409)
@@ -264,7 +270,7 @@ class Host:
             if self.stopping.is_set():
                 return "A shutdown is already in progress."
             if self.active_aider() and not end_aider:
-                return "Aider is running. Finish the session or confirm from the dashboard or taskbar."
+                return "Aider is running. Finish the session or confirm from the dashboard or system tray."
             self.restart = action == "restart"
             self.stopping.set()
             return None
