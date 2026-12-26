@@ -1,6 +1,6 @@
 # Layaider Android release guide · 2026.12.24.4
 
-This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. GitHub Actions runs only when you manually start **Layaider Android release** on the default branch. The published files use the version in `src/update.py`.
+This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. GitHub Actions runs only when you manually start **Layaider stable release** on the default branch. The published files use the version in `src/update.py`.
 
 ## What runs where
 
@@ -18,7 +18,7 @@ The app reads the public stable releases of the repository that built it. The wo
 1. Use the current Layaider checkout on your laptop. Back up uncommitted changes and compare your current branch with this package. Preserve newer work, local configuration and the checkout's `.git` directory.
 2. Extract the source ZIP outside the checkout. Copy the **contents** of its Layaider folder into the repository root. Check that `main.py`, `android/` and `.github/workflows/mobile.yml` appear together. Include the hidden `.github` folder. A server older than 2026.12.23.2 only overlays the service files it recognises and cannot bootstrap the workflow on its own.
 3. Review your diff and new files. If another workflow already builds Android, check for duplicate triggers. Commit and push to the default branch using credentials allowed to update Actions workflows. Keep signing files outside the checkout.
-4. Open **Actions**. Confirm that **Layaider Android release** is listed. Pushing the source does not run a build.
+4. Open **Actions**. Confirm that **Layaider stable release** is listed. A push can update Pages. Publishing the APK requires a manual run.
 
 ### If the build could not find UpdatePolicy.java
 
@@ -59,7 +59,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 3 · Publish and install
 
-1. Choose **Actions → Layaider Android release → Run workflow**. Select the default branch. No version input is needed.
+1. Choose **Actions → Layaider stable release → Run workflow**. Select the default branch. Leave **Include signed Windows x64 installer** unchecked for the Android APK and matching service ZIP. Select it only after configuring [Windows signing](../docs/DESKTOP.md).
 2. Wait for **Test, build and sign one release** and **Publish stable GitHub release** to succeed. Check the run summary for direct download links. The short-lived CI artifact is only a transfer between jobs.
 3. In **Releases → Latest**, download `Layaider-Release-vYYYY.MM.DD.N.apk`. The other assets are a matching service ZIP and `SHA256SUMS.txt`. On Windows you can compare `Get-FileHash` for the APK with the published checksum. With Android Build Tools you can also run `apksigner verify --print-certs` against the APK and compare the SHA-256 certificate digest with your private backup's public fingerprint.
 4. Open the APK on the phone. Android may ask you to allow installs from the browser or file manager you used. Review its prompts. Keep existing installations and data if Android reports an identity mismatch.

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       windows:
-        description: Include signed Windows x64 installer
+        description: Include signed Windows x64 installer (requires separate Windows signing credentials)
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
