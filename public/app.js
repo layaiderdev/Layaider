@@ -2221,7 +2221,7 @@ function connReposHTML(c) {
 }
 
 function connRowHTML(c) {
-  var tok = c.token ? (CONNS.show[c.id] ? esc(c.token) : esc(maskToken(c.token))) : '—';
+  var tok = c.hasToken ? 'Saved · encrypted' : 'No token';
   var idPref = (c.identityPref === 'git') ? 'leaves repo git config alone' : 'applies this commit identity';
   var ident = (c.name || c.email) ? esc((c.name || '') + (c.email ? ' <' + c.email + '>' : '')) : '<span class="gmuted">— none —</span>';
   return '<div class="conn-card" data-id="' + c.id + '">'
@@ -2229,7 +2229,7 @@ function connRowHTML(c) {
     +   (connUsedByActive(c) ? '<span class="conn-tag used">used by active repo</span>' : '')
     +   '<span class="gmuted conn-meta">' + esc((c.method || 'https') + ' · ' + (c.host || '') + (c.username ? (' · ' + c.username) : '')) + '</span></div>'
     + '<dl class="kv">'
-    +   '<dt>token</dt><dd><span class="mono">' + tok + '</span>' + (c.token ? ' <button class="xlink" data-connmask="' + c.id + '">' + (CONNS.show[c.id] ? 'hide' : 'show') + '</button>' : '') + '</dd>'
+    +   '<dt>token</dt><dd>' + tok + '</dd>'
     +   '<dt>commit identity</dt><dd>' + ident + '</dd>'
     +   '<dt>identity use</dt><dd class="gmuted">' + idPref + '</dd>'
     +   connReposHTML(c)
@@ -2431,6 +2431,8 @@ function connFormPanelHTML(c) {
     + authF('cn_label', 'Label', 'e.g. GitHub (octocat)', c.label || '')
     + authF('cn_host', 'Host', 'github.com', c.host || 'github.com')
     + authF('cn_user', 'Username', 'e.g. octocat', c.username || '')
+    + (isEdit ? '<label><input type="checkbox" id="cn_forget"> Forget stored token on save</label>' : '')
+    + '<p class="gmuted">Tokens are encrypted on this server. Leave blank to reuse this connection. A replacement overrides Forget.</p>'
     + (m === 'ssh' ? sshKeyBlockHTML() : authPw('cn_token', 'Access token', isEdit ? 'leave blank to keep the stored token' : 'github_pat_… / ghp_…'))
     + (m === 'ssh' ? authF('cn_sshkey', 'SSH private key file (per account)', '~/.ssh/id_ed25519_work', c.sshKey || '') : '')
     + authF('cn_name', 'Commit name (optional)', 'e.g. Octo Cat', c.name || '')
@@ -2512,7 +2514,7 @@ function collectConnForm(keepId) {
   var pref = (document.querySelector('input[name="cn_idpref"]:checked') || {}).value || 'connection';
   var o = {
     label: _v('cn_label'), host: _v('cn_host'), username: _v('cn_user'),
-    token: _v('cn_token'), sshKey: _v('cn_sshkey'), name: _v('cn_name'), email: _v('cn_email'),
+    forgetToken: !!document.getElementById('cn_forget')?.checked, token: _v('cn_token'), sshKey: _v('cn_sshkey'), name: _v('cn_name'), email: _v('cn_email'),
     method: _v('cn_method') || CONNS.method || 'https', identityPref: pref
   };
   if (keepId && idv) o.id = parseInt(idv, 10);
@@ -2525,6 +2527,8 @@ async function saveConn() {
   var body = collectConnForm(false);
   if (idv) body.id = parseInt(idv, 10);
   if (!body.label) { notify({ msg: 'label required', level: 'error', source: 'sync' }); return; }
+  var secretField = document.getElementById('cn_token');
+  if (secretField) secretField.value = '';
   var j = await syncPost('connection-save', body);
   if (j && j.ok) {
     notify({ msg: 'connection saved', level: 'ok', source: 'sync' });
@@ -6072,7 +6076,7 @@ var SECTION_DESC = {
   blueprints: 'A blueprint is one launch configuration — which model plays each role, plus flag-sets, files and aider options. The top blueprint is the default. Build or edit one, then Preview to see exactly what would run.',
   defaults: 'Options here layer around every blueprint. Base is the floor a blueprint can override; Override always wins over the blueprint. Effective order: base → blueprint → override.',
   blocks: 'The reference data blueprints are built from. You rarely edit these directly.',
-  keys: 'API keys live in keys.list. Each is a reference, a supplier var (e.g. GEMINI_API_KEY), the key, and a note. A blueprint attaches keys by reference; at launch the keys are written to the repo’s .env. Values are masked here.',
+  keys: 'API keys live in keys.list. Each is a reference, a supplier var (e.g. GEMINI_API_KEY), the key, and a note. A blueprint attaches keys by reference; the encrypted keys are passed to the Aider process at launch. Values stay hidden here.',
 };
 
 function sectionBodyHTML(id) {

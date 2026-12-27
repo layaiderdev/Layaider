@@ -1,4 +1,4 @@
-# Layaider Android release guide · 2026.12.27.5
+# Layaider Android release guide · 2026.12.27.6
 
 This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. GitHub Actions runs only when you manually start **Layaider stable release** on the default branch. The published files use the version in `src/update.py`.
 
@@ -7,11 +7,13 @@ This folder builds a single signed APK for Android 9 or later. Its package is `d
 Harbour opens directly in the signed APK. The installed interface shares **Repositories**, **Files**, **Git**, **Sync** and the palette in **Settings → Colours & themes** across phone and server projects. Check the location label before each operation.
 
 - **Phone** works offline for editing, commits, history, branches, simple merges and named stashes. Choose Documents for the default `Documents/Layaider/Repositories` workspace. Phone sync uses GitHub over HTTPS to exchange selected working files. A push creates new commits on GitHub independently of phone history.
-- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.27.5` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
+- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.27.6` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
 
 **Back up phone projects before clearing data, uninstalling, moving or renaming a folder.** Use **Export ZIP** for working files and, after the first commit, **Export bundle** for the Git history stored privately in the app. Store both outside the project. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md) for recovery commands and transfer limits.
 
 The app reads the public stable releases of the repository that built it. The workflow embeds the GitHub owner and repository name from the checkout. No GitHub account or private token is copied to the APK. If the repository is private, download each APK manually while signed in and install it over the existing app. For automatic discovery, use a public release repository. Keep your code and credentials private unless you intend to publish them.
+
+**Saved connections** — Install over the previous signed version to retain local history. Use Sync → Phone connections to add, replace or remove named tokens. Android Keystore is local to the app. An optional Termux command permission is requested only if you choose Start installed service. The fixed launcher and manual instructions are in Tools → Open setup. Phone Git works without that permission.
 
 ## Stage 1 · Put the source in GitHub
 
@@ -68,7 +70,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 4 · Subsequent releases
 
-Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.27.5` use `2026.12.27.6` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
+Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.27.6` use `2026.12.27.7` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
 
 Commit and push the complete update first. On GitHub, check that the default branch shows your new commit and the intended version in `src/update.py`. Open **Actions → Layaider stable release → Run workflow** and select that branch. Choose a new run after a new commit. Re-running an older job uses its original commit.
 

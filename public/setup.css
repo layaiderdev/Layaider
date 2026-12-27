@@ -1,0 +1,23 @@
+#setupGuide{box-sizing:border-box;width:min(720px,96vw);max-height:92dvh;margin:auto;padding:0;border:1px solid var(--input-line);border-radius:19px;background:var(--bg);color:var(--text);font:1rem/1.5 var(--sans,system-ui);overflow:auto;overflow-wrap:anywhere}
+#setupGuide::backdrop{background:var(--scrim)}
+#setupGuide header{display:block;position:sticky;top:0;background:var(--bg);padding:14px 18px 10px;border-bottom:1px solid var(--input-line);z-index:2}
+#setupGuide .guideBar,#setupGuide .guideTabs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#setupGuide .guideBar{justify-content:space-between}
+#setupGuide .guideTabs{padding-top:9px}
+#setupGuide .guideBody{padding:16px 18px 28px}
+#setupGuide h2,#setupGuide h3{margin:0;font-size:1.12rem;color:var(--heading)}
+#setupGuide section{display:grid;gap:12px;border:1px solid var(--input-line);background:var(--card,var(--bg));margin:12px 0;padding:16px;border-radius:14px}
+#setupGuide p,#setupGuide label{margin:0;font-size:.94rem;line-height:1.5}
+#setupGuide button,.guideLaunch{cursor:pointer;border:1px solid var(--button-edge);border-radius:11px;padding:9px 12px;font:600 .9rem var(--sans,system-ui);background:var(--secondary);color:var(--secondary-text);min-height:42px}
+#setupGuide button:disabled{opacity:.55}
+#setupGuide [aria-pressed=true],#setupGuide .important{background:var(--primary);color:var(--primary-text)}
+#setupGuide input:not([type=checkbox]),#setupGuide textarea,#setupGuide select{font:inherit;color:var(--input-text);background:var(--input);border:1px solid var(--input-line);border-radius:9px;padding:10px;width:100%;box-sizing:border-box;min-height:42px}
+#setupGuide textarea{font: .86rem/1.5 var(--mono,monospace);white-space:pre;resize:vertical}
+#setupGuide small,#setupGuide .sub{color:var(--muted);font-size:.87rem}
+#setupGuide [role=status]:not(:empty){display:block;padding:10px 0;max-height:20vh;overflow:auto}
+#setupGuide .facts{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);gap:7px 12px;font-size:.93rem;margin:0}
+#setupGuide dd{margin:0}
+#setupGuide dt{color:var(--muted)}
+#setupGuide progress{width:100%;accent-color:var(--primary)}
+#setupGuide input[type=checkbox]{vertical-align:middle;accent-color:var(--check);width:18px;height:18px}
+@media(max-width:480px){#setupGuide{max-height:97dvh}#setupGuide .guideBody{padding:10px}#setupGuide section{padding:12px}#setupGuide .guideTabs button{padding:7px 9px}}

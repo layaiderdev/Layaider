@@ -5,7 +5,7 @@ You can run them directly in Termux. Debian remains an option for existing users
 
 ## 1. Prerequisites
 
-Layaider itself needs only Python 3 (3.9+), and `git` and `tmux` on `PATH`.
+Install Python 3.9+, Git, Bash and tmux. Encrypted storage on Termux and Linux needs libsodium. Windows uses the built-in user credential protection API.
 The AI engine is separate (see section 5).
 
 ### Direct Termux setup
@@ -15,7 +15,7 @@ install the service in its own directory and leave existing Debian files alone.
 
 ```sh
 pkg update
-pkg install python git tmux bash openssh
+pkg install python git tmux bash openssh libsodium
 git clone https://github.com/layaiderdev/Layaider.git "$HOME/layaider-service"
 cd "$HOME/layaider-service"
 python3 main.py
@@ -66,7 +66,7 @@ Continue inside the Debian shell.
 
 ```sh
 apt-get update
-apt-get install -y python3 git tmux
+apt-get install -y python3 python3-venv git tmux libsodium-dev
 ```
 
 Verify:
@@ -146,9 +146,7 @@ own `tmux` window, or use the in-UI "restart" control once it is running.
 Layaider runs aider through its **native adapter** — it builds the aider
 invocation itself from your blueprint: models and options come from a generated
 `.aider.conf.yml` in the repo, flags and files are passed on the command line,
-and provider API keys are written to a `0600` env file under your state
-directory (outside the repo) and sourced into the session, so they never appear
-in the process list. No external tooling is required.
+and the launcher decrypts provider credentials into the child environment. The tmux handoff file under the private state directory is encrypted. Keep secrets out of blueprint flags and command arguments.
 
 Aider is optional. Its Python dependencies can be difficult to build directly
 on Android. Repository management and GitHub sync work without Aider.
@@ -162,7 +160,7 @@ aider --version
 
 In the UI's **aider** tab you configure: model strings, role models
 (architect / editor / weak) as a **blueprint**, API **keys** (stored at
-`~/.layaider/aider/keys.list`, mode `0600`), optional flag sets, and
+`~/.layaider/aider/keys.list`, encrypted), optional flag sets, and
 files to add to context. Launch a blueprint from the **Live** tab; the session
 runs in a background `tmux` session named by `session.name` (`la-aider`). You
 can attach a terminal to watch it directly:
@@ -309,3 +307,24 @@ publishing changes from a downloaded ZIP while preserving Git history.
 
 See [Update Layaider on Android](UPDATES.md) for local ZIP, extracted folder,
 GitHub update and recovery steps.
+
+## Credential storage
+
+Install the matching update on each device. Keep the original Android application data, Windows profile, Termux home or Debian home. Open **Setup & recovery → Health & backups** to check storage, then try a fetch with each account. Saved secrets are scoped to the selected installation. Never paste a token into a remote URL, project notes, launch arguments or a setup profile.
+
+| Location | Saved material and protection |
+| --- | --- |
+| Android phone | Named GitHub tokens use AES-GCM and Android Keystore. Install the signed update over the existing APK. Clearing app data removes connections and private local Git history. |
+| Chrome installation | The pairing token uses AES-GCM and a non-exportable Web Crypto key in IndexedDB. The PC retains a verifier. Browser storage access is necessary. A new pairing invalidates the previous browser token. |
+| Windows server | User-scoped Windows DPAPI protects Git credentials, provider keys, saved environment values and the server control credential. Keep the Windows user profile. |
+| Termux and Debian services | libsodium XChaCha20-Poly1305 uses a private key at ~/.local/share/layaider-credentials/master.v1. Keep that key private, outside repositories and separate from server state backups. Each environment has its own home. |
+
+The service migrates the connection store, provider key list and managed environment settings. If migration fails, a previous unencrypted file can remain on disk. Install libsodium if needed, correct ownership and permissions and retry migration. New saves never fall back to plaintext. An old backup or an existing Git credential helper is outside this migration. Rotate previously exposed tokens on GitHub. An older version cannot read the new encrypted stores.
+
+Encryption protects stored data. A program running as you, or code running in an authorised browser session, can still use an unlocked connection. Keep the dashboard on a trusted loopback address. Use separate identities for different scopes. If a token expires, replace the token on its original connection. Forgetting it locally does not revoke it at GitHub. When moving devices, enter the token again under the new account. Exported setup JSON carries only device preferences.
+
+## Startup and recovery
+
+Use **Tools → Open setup → Configuration** to choose a service folder, workspace, port and model. Review the generated steps before running them. Setup saves a reusable profile. Changes to an existing server still use its own Settings. Android launch is optional and runs only the installed ~/.local/bin/layaider-start script in Termux. Install the launcher from Startup first. The Termux app needs command access enabled for that button. Use manual startup instead if you prefer. Termux:Boot is optional. Service logs are under ~/.local/state/layaider.log. The startup tab also shows managed service results, prerequisite ordering and retry controls. Launch Aider explicitly in Live after reviewing its repository and blueprint.
+
+Git bundles are stored in the private state directory under git-backups. These are local copies of committed Git history. Restore uses a new workspace folder and keeps the backup as a local remote named backup. Connect an origin and review it before publishing. Copy uncommitted files, external Git LFS content and submodules separately. No backup is sent to GitHub. The GitHub tab checks the selected server target and links to GitHub for authenticated workflow or release actions.

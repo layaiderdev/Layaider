@@ -201,6 +201,53 @@ public final class MainActivity extends Activity {
                 paint();
                 reply.ok(true);
                 return;
+            case "guideLink": {
+                String target;
+                switch (args.getString("link")) {
+                    case "termux": target="https://github.com/termux/termux-app#installation"; break;
+                    case "boot": target="https://github.com/termux/termux-boot"; break;
+                    case "debian": target="https://github.com/termux/proot-distro"; break;
+                    case "aider": target="https://aider.chat/docs/install.html"; break;
+                    case "releases": target="https://github.com/layaiderdev/Layaider/releases/latest"; break;
+                    case "github":
+                        String slug=args.getString("slug"), part=args.getString("part");
+                        if(!slug.matches("[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+")||slug.endsWith("/.")||slug.endsWith("/..")
+                            || !part.matches("actions(/runs/[0-9]+)?|releases(/new)?")) {
+                            reply.error("Check the GitHub destination.");return;
+                        }
+                        target="https://github.com/"+slug+"/"+part;break;
+                    default: reply.error("Unknown guide.");return;
+                }
+                startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(target)));
+                reply.ok(true);return;
+            }
+            case "openTermux": {
+                Intent terminal=getPackageManager().getLaunchIntentForPackage("com.termux");
+                if(terminal==null){reply.error("Install Termux first.");return;}
+                startActivity(terminal);reply.ok(true);return;
+            }
+            case "startTermuxService": {
+                String permission="com.termux.permission.RUN_COMMAND";
+                if(getPackageManager().getLaunchIntentForPackage("com.termux")==null){
+                    reply.error("Install and open Termux first.");return;
+                }
+                if(checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                    requestPermissions(new String[]{permission},596);
+                    reply.error("Allow Termux command access and tap Start again, or run the launch command in Termux.");return;
+                }
+                String prefix="/data/data/com.termux/files/";
+                Intent start=new Intent("com.termux.RUN_COMMAND");
+                start.setClassName("com.termux","com.termux.app.RunCommandService");
+                start.putExtra("com.termux.RUN_COMMAND_PATH",prefix+"usr/bin/bash");
+                start.putExtra("com.termux.RUN_COMMAND_ARGUMENTS",new String[]{prefix+"home/.local/bin/layaider-start"});
+                start.putExtra("com.termux.RUN_COMMAND_WORKDIR",prefix+"home");
+                start.putExtra("com.termux.RUN_COMMAND_BACKGROUND",true);
+                try {
+                    if(startService(start)==null)throw new IllegalStateException();
+                    reply.ok(true);
+                } catch(RuntimeException e){reply.error("Open Termux, check command permission and run the saved launcher manually.");}
+                return;
+            }
             case "recovery":
                 reply.ok(true);
                 showRecovery("Recovery tools are available while the workspace is hidden.");

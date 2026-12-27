@@ -44,7 +44,52 @@ window.DesktopPalette = {
     return {themes};
   }
 };
-function saved(){try{return JSON.parse(localStorage.getItem(key)) || null;}catch{return null;}}
+// The PC stores a verifier. Only this browser profile can reopen its pairing.
+function transaction(mode,action){
+  return new Promise((resolve,reject)=>{
+    const open=indexedDB.open('layaider-pairing',1);
+    open.onupgradeneeded=()=>open.result.createObjectStore('secrets');
+    open.onerror=open.onblocked=()=>reject(Error('Pairing storage unavailable.'));
+    open.onsuccess=()=>{
+      const db=open.result;
+      try{
+        const tx=db.transaction('secrets',mode), req=action(tx.objectStore('secrets'));
+        tx.oncomplete=()=>resolve(req.result);
+        tx.onabort=tx.onerror=()=>reject(Error('Could not access browser storage.'));
+      }catch(e){reject(e);}finally{db.close();}
+    };
+  });
+}
+const binding=port=>new TextEncoder().encode('layaider-pair-v1|127.0.0.1|'+port);
+async function protect({port,token}){
+  if(!Number.isInteger(port)||port<1||port>65535||!token)throw Error('Invalid pairing.');
+  const secret=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:binding(port)},secret,new TextEncoder().encode(token));
+  await transaction('readwrite',s=>s.put({port,secret,iv,encrypted},'pc'));
+}
+async function saved(){
+  const data=await transaction('readonly',s=>s.get('pc'));
+  if(!data)return null;
+  const {port,secret,iv,encrypted}=data;
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:binding(port)},secret,encrypted);
+  return {port,token:new TextDecoder().decode(plain)};
+}
+function pairButtons(port){
+  $('wake').hidden=$('forget').hidden=!port;
+  if(port)$('pair').elements.port.value=port;
+}
+function storageError(){
+  statusText('Cannot open encrypted pairing. Allow browser storage on this site, then pair again.');
+  pairForm();
+}
+async function restorePair(){
+  const legacy=localStorage.getItem(key);
+  if(legacy){
+    try{await protect(JSON.parse(legacy));}finally{localStorage.removeItem(key);}
+  }
+  pairButtons((await saved())?.port);
+}
 function setSession(on){
   $('home').hidden = on;
   $('session').hidden = !on;
@@ -68,7 +113,8 @@ async function describe(error){
 }
 async function connect(tab = 'status'){
   activeTab = tab;
-  const connection = saved();
+  const connection = await saved().catch(storageError);
+  if(connection===undefined)return;
   if(!connection){statusText('Get a pairing code from the desktop installer to open this tool here.');pairForm();return;}
   const request = ++attempt;
   statusText('Connecting to this PC…');
@@ -89,7 +135,7 @@ $('theme').onclick=()=>window.HarbourColours.open();
 $('back').onclick=()=>{setSession(false);statusText('Disconnected from this view. The server is still running.');};
 $('connect').onclick=()=>connect();
 $('wake').onclick=async()=>{
-  const target=saved(); if(!target)return;
+  const target=await saved().catch(storageError); if(!target)return;
   const request=++attempt;
   statusText('Waiting for Windows to start Layaider…');
   for(let i=0;i<12 && request===attempt;i++){
@@ -107,13 +153,24 @@ $('address').onsubmit=e=>{
   catch{statusText('Enter an HTTP or HTTPS dashboard address.');return;}
   localStorage.setItem('layaider-server-url',u.href);window.open(u.href,'_blank','noopener,noreferrer');
 };
-if(saved()){$('wake').hidden=false;$('pair').elements.port.value=saved().port;$('forget').hidden=false;}
-$('forget').onclick=()=>{localStorage.removeItem(key);$('wake').hidden=true;$('forget').hidden=true;statusText('Browser connection forgotten.');};
+const pairingReady=restorePair().catch(storageError);
+$('forget').onclick=async()=>{
+  await pairingReady;
+  setSession(false);
+  try{
+    localStorage.removeItem(key);
+    await transaction('readwrite',s=>s.delete('pc'));
+    pairButtons(null);statusText('Browser connection forgotten.');
+  }catch{storageError();}
+};
 $('pair').onsubmit=async e=>{
   e.preventDefault();const form=e.target, port=Number(form.elements.port.value);
   try{
     const {token}=await post(port,'pair',form.elements.code.value.trim());
-    localStorage.setItem(key,JSON.stringify({port,token}));form.elements.code.value='';$('wake').hidden=false;$('forget').hidden=false;
+    form.elements.code.value='';
+    await pairingReady;
+    try{await protect({port,token});}catch{return storageError();}
+    pairButtons(port);
     await connect(activeTab);
   }catch(error){statusText(await describe(error));}
 };

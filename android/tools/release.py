@@ -20,17 +20,17 @@ VERSION = update.VERSION
 APP_ID = "dev.layaider.app"
 APP_SOURCES = {
     "android/src/dev/layaider/app/" + name + ".java"
-    for name in ("DashboardActivity", "Hub", "InstallResult", "MainActivity", "PhoneGit", "ReleaseClient",
+    for name in ("ConnectionVault", "DashboardActivity", "Hub", "InstallResult", "MainActivity", "PhoneGit", "ReleaseClient",
                  "RepoFolder", "ServiceLink", "ShellHost", "UpdatePolicy", "WorkspaceActivity",
                  "WorkspaceBridge", "WorkspaceFiles")
 }
 # Only these files may be served on the WebView origin with the native message port.
 HARBOUR_ASSETS = {
-    "integrity.js", "integrity.css", "desk.html", "desk.css", "desk.js", "desk-service.js", "desk-nav.js", "desk-nav.css", "type.css",
+    "setup.js", "setup.css", "integrity.js", "integrity.css", "desk.html", "desk.css", "desk.js", "desk-service.js", "desk-nav.js", "desk-nav.css", "type.css",
     "palette.js", "colours.css", "colours.js", "harbour.js",
 }
 REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {"public/" + name for name in HARBOUR_ASSETS} | {
-    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
+    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "src/vault.py", "src/maintenance.py", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
     "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java", "android/tests/WorkspaceFilesTest.java",
     "android/tests/PhoneGitTest.java",
     "android/res/drawable/ic_layaider.xml", "android/res/values/styles.xml",

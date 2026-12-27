@@ -1,4 +1,4 @@
-# Layaider on Android · 2026.12.27.5
+# Layaider on Android · 2026.12.27.6
 
 The signed APK opens directly into Harbour. Use **Repositories** to choose a project, **Files** to edit it, **Git** to record changes and **Sync** to exchange them. The location label tells you which copy you are using.
 
@@ -75,7 +75,7 @@ Gitignore patterns apply to untracked files. The phone commit checks the current
 
 ## Connect the optional server
 
-Use the matching **2026.12.27.5** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. The APK does not start the Python process. Aider can remain off while the server runs.
+Use the matching **2026.12.27.6** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
 
 **Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 
@@ -99,9 +99,11 @@ Use the matching **2026.12.27.5** service for this APK. Follow [setup](SETUP.md)
 
 **Connections** shows the latest checks. Host detection describes the service environment and cannot enumerate apps installed on the phone. The session shell may see different executables from the server process. A configured key or blueprint does not establish provider connectivity or validate credentials. See [server GitHub setup](GIT_SYNC.md) for the server account workflow.
 
-### Planned setup work
+### Setup and saved phone connections
 
-The Tools page and requirement sheets describe future steps. Guided installation and download links, reusable configuration files for Termux, optional Debian, Layaider and Aider, and opt-in service startup are planned. No installer runs or shell profile changes occur during these checks.
+In **Sync → Phone connections**, save a name and token for each login. Separate names can use different scopes for the same login. After a successful review, link or apply to remember the connection. Selecting public read sends no credential. Changing the remote in the review clears the account choice. Replacing a saved token must preserve its verified GitHub login. Forget removes it across local projects. Server connections stay separate.
+
+Open **Tools → Open setup** to configure and export settings, copy installation commands, launch an installed Termux service or check dependencies. The Android launch option needs Termux and permission to run its fixed launcher. You can always run the command manually. See [the setup guide](SETUP.md#startup-and-recovery).
 
 ## Colours, updates and limits
 

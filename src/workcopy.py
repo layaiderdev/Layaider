@@ -23,7 +23,7 @@ MAX_TEXT = 256 * 1024
 # desktop systems without dir_fd support, verify resolved paths instead.
 _DIR_FD = os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW")
 _PRIVATE = frozenset({
-    ".git", ".ssh", ".gnupg", ".aws", ".layaider", ".env", "keys.list",
+    ".git", ".ssh", ".gnupg", ".aws", ".layaider", "layaider-credentials", "master.v1", "git_auth.json", "aider.env", ".env", "keys.list",
     ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials",
     "credentials.json", "secrets.json", "keystore.properties", "signing.properties",
     "local.properties", ".gradle", ".venv", "node_modules", "__pycache__",

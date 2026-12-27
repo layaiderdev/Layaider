@@ -120,6 +120,40 @@
   buttons.forEach(button => {
     button.onclick = button === showPanel ? openPanel : () => confirmAction(button.dataset.control);
   });
+  const release=document.createElement('section');
+  release.className=panel.className;
+  release.innerHTML='<div><h2>Windows updates</h2><p role="status">Stable releases only · unsigned installer</p><label><input type="checkbox"> Check once a day on dashboard open</label></div><div class="desktop-actions"><button>Check now</button><button hidden>Review and install</button></div>';
+  panel.after(release);
+  const [check,install]=release.querySelectorAll('button'), auto=release.querySelector('input'), note=release.querySelector('p');
+  const pref='layaider.stable';
+  let latest;
+  auto.checked=localStorage.getItem(pref)!=='off';
+  auto.onchange=()=>localStorage.setItem(pref,auto.checked?'on':'off');
+  async function stable(apply){
+    if(apply&&(!latest||!confirm('Open the unsigned Windows installer for '+latest.tag+'? Finish your work first. The file will be checked against GitHub’s release checksum. Windows may ask for confirmation.')))return;
+    note.textContent=apply?'Downloading and verifying…':'Checking GitHub…';
+    check.disabled=install.disabled=true;
+    try{
+      const data=await info();
+      const r=await fetch(apply?'/desktop/upgrade':'/desktop/release',{method:'POST',headers:{'X-Desktop-Boot':String(data.boot),'X-Install-Version':apply?latest.tag:''}});
+      const out=await r.json();
+      if(!r.ok)throw Error(out.error);
+      if(apply){note.textContent='Complete the installer in Windows.';return;}
+      latest=out;
+      localStorage.setItem(pref+'.checked',JSON.stringify({time:Date.now(),tag:out.tag,newer:out.newer,boot:data.boot}));
+      note.textContent=out.newer?out.tag+' available · unsigned installer':'Up to date · latest stable '+out.tag;
+      install.hidden=!out.newer;
+    }catch(e){note.textContent=e.message||'Could not check releases.';}
+    finally{check.disabled=install.disabled=false;}
+  }
+  check.onclick=()=>stable(false);install.onclick=()=>stable(true);
+  if(auto.checked){
+    let previous;
+    try{previous=JSON.parse(localStorage.getItem(pref+'.checked'));}catch{}
+    if(!previous||Date.now()-previous.time>=86400000)stable(false);
+    else if(previous.newer)stable(false);
+    else note.textContent='Latest stable '+previous.tag+' · checked '+new Date(previous.time).toLocaleString();
+  }
   window.desktopRestart = () => confirmAction('restart');
   wake.onclick = () => {status.textContent = 'Waiting for Layaider to start…';};
   controls(false);

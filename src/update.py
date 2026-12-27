@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.27.5"
+VERSION = "2026.12.27.6"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -172,6 +172,8 @@ def validate(dest, files):
         raise ValueError("The source does not match a Layaider application.")
     if not isinstance(json.loads((dest / "config.example.json").read_text()), dict):
         raise ValueError("Layaider's example config must be a JSON object.")
+    if "import vault" in (dest / "src/git.py").read_text() and not {"src/vault.py", "src/maintenance.py"} <= files.keys():
+        raise ValueError("Incomplete credential and setup modules. Use the full source archive.")
     # A partial folder transfer can leave the service healthy but the UI unusable.
     index = (dest / "public/index.html").read_text(encoding="utf-8")
     assets = re.findall(r"""<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["']/?(?:\./)?([\w./-]+\.(?:js|css))(?:[?#][^"']*)?["']""",

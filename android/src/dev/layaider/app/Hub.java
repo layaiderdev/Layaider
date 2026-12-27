@@ -209,7 +209,7 @@ final class Hub {
     private JSONObject get(String path) throws Exception { return json("GET", path, null); }
     private JSONObject post(String path, JSONObject body) throws Exception { return json("POST", path, body); }
 
-    private String login() throws Exception {
+    String login() throws Exception {
         if (token.isEmpty()) return "";
         String user = get("/user").getString("login");
         if (user.isEmpty()) throw new Problem("Could not verify the GitHub account.");

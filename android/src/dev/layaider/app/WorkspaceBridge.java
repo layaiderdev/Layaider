@@ -25,8 +25,9 @@ final class WorkspaceBridge {
     private JSONObject params;
     private volatile boolean closed;
     private Plan plan;
+    private final ConnectionVault accounts;
 
-    WorkspaceBridge(MainActivity a){app=a;settings=a.getSharedPreferences("workspace",0);}
+    WorkspaceBridge(MainActivity a){app=a;accounts=new ConnectionVault(a);settings=a.getSharedPreferences("workspace",0);}
     void close(){closed=true;pending=null;params=null;plan=null;reads.shutdownNow();}
     private void async(ExecutorService thread,Reply callback,Job task){
         thread.execute(()->{
@@ -266,20 +267,24 @@ final class WorkspaceBridge {
         for(String[] row:g.history(50)) log.put(new JSONArray(Arrays.asList(row)));
         String prefix=key()+name+"|";
         return value.put("files",items).put("history",log).put("remote",settings.getString(prefix+"repo",""))
-            .put("ref",settings.getString(prefix+"branch","")).put("last",settings.getString(prefix+"head",""));
+            .put("account",settings.getString(prefix+"account","")).put("ref",settings.getString(prefix+"branch","")).put("last",settings.getString(prefix+"head",""));
     }
-    private void remember(String name,Hub.Snapshot remote,String head){
+    private void remember(String name,Plan reviewed,String head){
+        Hub.Snapshot remote=reviewed.remote;
         String prefix=key()+name+"|";
-        settings.edit().putString(prefix+"repo",remote.repo).putString(prefix+"branch",remote.branch)
+        settings.edit().putString(prefix+"account",reviewed.account).putString(prefix+"repo",remote.repo).putString(prefix+"branch",remote.branch)
             .putString(prefix+"head",head).apply();
     }
     private Object handle(String op,JSONObject a) throws Exception {
         String project=a.optString("project","");
         if("api".equals(op)) return new ServiceLink(a).api(a.getString("path"),a.optJSONObject("body"));
         if("directory".equals(op)) return directory();
+        if("accounts".equals(op))return accounts.list();
+        if("saveAccount".equals(op)){plan=null;return accounts.save(a);}
+        if("forgetAccount".equals(op)){plan=null;return accounts.forget(a.getString("account"));}
         if("cancelPlan".equals(op)){plan=null;return true;}
         if("createRemote".equals(op)){
-            new Hub(a.getString("remote"),"",a.getString("token")).createPrivate();return true;
+            accounts.connect(a).createPrivate();return true;
         }
         RepoFolder repo=root(a);
         if("create".equals(op)){
@@ -290,7 +295,7 @@ final class WorkspaceBridge {
         project=WorkspaceFiles.projectName(project);
         if("unlink".equals(op)){
             String k=key()+project+"|";
-            settings.edit().remove(k+"repo").remove(k+"branch").remove(k+"head").apply();return true;
+            settings.edit().remove(k+"repo").remove(k+"account").remove(k+"branch").remove(k+"head").apply();return true;
         }
         Map<String,byte[]> files=repo.read(project);
         if("summary".equals(op)) return summary(a,project,files);
@@ -384,6 +389,7 @@ final class WorkspaceBridge {
         final Map<String,String> ignored=new HashMap<>();
         Hub hub;
         Hub.Snapshot remote;
+        String account="";
         JSONObject describe() throws Exception {
             JSONArray rows=changes(from,incoming,checkout);
             for(int i=0;i<rows.length();i++){
@@ -431,7 +437,8 @@ final class WorkspaceBridge {
             if(action.equals("toServer")){p.from=server;p.incoming=safe(p.local);}
             else p.incoming=server;
         } else if(action.equals("pull")||action.equals("push")||action.equals("connect")){
-            p.hub=new Hub(a.getString("remote"),a.optString("ref",""),a.optString("token",""));
+            p.account=a.optString("account","");
+            p.hub=accounts.connect(a);
             p.remote=p.hub.inspect();
             if(action.equals("push")){
                 if(p.remote.user.isEmpty()) throw new IOException("Enter a GitHub token for this push.");
@@ -477,7 +484,7 @@ final class WorkspaceBridge {
         RepoFolder root=root(a);
         String name=p.project;
         if(op.equals("link")&&p.remote!=null&&!name.isEmpty()){
-            remember(name,p.remote,p.remote.head);return true;
+            remember(name,p,p.remote.head);return true;
         }
         if(!op.equals("apply"))throw new IOException("Unsupported action.");
         if(p.checkout){
@@ -523,7 +530,7 @@ final class WorkspaceBridge {
         if(p.action.equals("push")){
             if(!WorkspaceFiles.equal(p.local,root.read(name))) throw new IOException("Phone files changed.");
             verifyIntegrity(a,p.from,selected,p.remote,p.ticket);
-            String sha=p.hub.push(p.remote,selected,a.getString("message"),p.ignored.keySet());remember(name,p.remote,sha);return sha;
+            String sha=p.hub.push(p.remote,selected,a.getString("message"),p.ignored.keySet());remember(name,p,sha);return sha;
         }
         if(p.remote!=null){
             Hub.Snapshot fresh=p.hub.inspect();
@@ -534,7 +541,7 @@ final class WorkspaceBridge {
             name=WorkspaceFiles.projectName(a.getString("name"));
             newProject(a,root,name,selected);
         }else root.apply(name,p.local,selected);
-        if(p.remote!=null) remember(name,p.remote,p.remote.head);
+        if(p.remote!=null) remember(name,p,p.remote.head);
         return name;
     }
 }

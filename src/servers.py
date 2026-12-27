@@ -22,6 +22,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import config
+import json
+import vault
 import core
 
 # Triage buckets:
@@ -40,7 +42,7 @@ DEFAULT_SETTINGS = {"hideIgnoredCount": False}
 
 # Fields a caller may set via add/update (everything else is manager-owned).
 _EDITABLE = ("name", "type", "host", "port", "directory", "command", "args",
-             "env", "match", "stop", "autostart", "health", "notes", "color",
+             "env", "match", "stop", "after", "autostart", "health", "notes", "color",
              "pillLabel", "state")
 
 
@@ -362,11 +364,32 @@ def _load():
     }
     if isinstance(settings, dict):
         out["settings"].update({k: settings[k] for k in DEFAULT_SETTINGS if k in settings})
+    for rec in out["servers"]:
+        if "sealedEnv" in rec:
+            rec["env"] = json.loads(vault.unseal(rec.pop("sealedEnv"), "server:" + str(rec.get("id"))))
     return out
 
 
+def migrate_env():
+    store = core.read_json(registry_path(), {})
+    if isinstance(store, dict) and any(isinstance(r, dict) and r.get("env") for r in store.get("servers", [])):
+        if not _save(_load()):
+            raise vault.VaultError("Could not encrypt managed service credentials.")
+
+
 def _save(data):
-    return core.write_json_secure(registry_path(), data)
+    records = []
+    for rec in data["servers"]:
+        stored = dict(rec)
+        env = stored.pop("env", {})
+        if env:
+            stored["sealedEnv"] = vault.seal(json.dumps(env), "server:" + str(rec.get("id")))
+        records.append(stored)
+    return core.write_json_secure(registry_path(), dict(data, servers=records))
+
+
+def _public(rec):
+    return {k: v for k, v in rec.items() if k != "env"}
 
 
 def _gen_id(existing):
@@ -400,6 +423,7 @@ def _norm(r):
         "match": match if isinstance(match, dict) else {"by": "port"},
         "stop": stop if isinstance(stop, dict) else {"by": "pid"},
         "autostart": bool(r.get("autostart")),
+        "after": str(r.get("after") or ""),
         "health": health if isinstance(health, dict) else dict(DEFAULT_HEALTH),
         "logfile": r.get("logfile") or None,
         "notes": str(r.get("notes") or "")[:1000],
@@ -441,7 +465,7 @@ def snapshot():
             r["status"] = {"up": False, "pid": None, "uptime": None, "health": "na"}
         else:
             r["status"] = compute_status(r, detail)
-    return {"servers": servers, "counts": counts(servers), "settings": data["settings"]}
+    return {"servers": [_public(r) for r in servers], "counts": counts(servers), "settings": data["settings"]}
 
 
 # ---- writes ----------------------------------------------------------------
@@ -460,7 +484,7 @@ def add_server(values, default_state="managed"):
     servers.append(rec)
     if not _save(data):
         return 500, {"ok": False, "error": "could not write registry"}
-    return 200, {"ok": True, "server": rec}
+    return 200, {"ok": True, "server": _public(rec)}
 
 
 def update_server(sid, values):
@@ -482,7 +506,7 @@ def update_server(sid, values):
     servers[i] = rec
     if not _save(data):
         return 500, {"ok": False, "error": "could not write registry"}
-    return 200, {"ok": True, "server": rec}
+    return 200, {"ok": True, "server": _public(rec)}
 
 
 def delete_server(sid):
@@ -661,18 +685,47 @@ def pill_summary():
 
 
 def boot():
-    """Start managed servers flagged autostart that aren't already up. Called
-    once when the Layaider dashboard starts. Never starts watch/ignored/self."""
-    data = _load()
-    detail = _listening_detail()
-    started = []
-    for r in data["servers"]:
-        rec = _norm(r)
-        if rec["state"] == "managed" and rec["autostart"] and not rec.get("self"):
-            if not compute_status(rec, detail)["up"]:
-                _, res = start_server(rec["id"])
+    """Start opted-in services after their requested dependencies report up."""
+    records = {r["id"]: r for r in list_servers()}
+    started, events, visiting, done = [], [], set(), {}
+
+    def start(sid):
+        if sid in done:
+            return done[sid]
+        if sid in visiting or sid not in records:
+            return False
+        visiting.add(sid)
+        rec = records[sid]
+        ok, message = False, "Check command and service log"
+        try:
+            if compute_status(rec)["up"]:
+                ok, message = True, "Already running"
+            elif rec["state"] != "managed" or not rec["autostart"] or rec["self"]:
+                message = "Prerequisite stopped. Start it or enable automatic start."
+            elif rec["after"] and not start(rec["after"]):
+                message = "Prerequisite unavailable. Check start order and cycles."
+            else:
+                _, res = start_server(sid)
                 if res.get("ok"):
-                    started.append(rec["id"])
+                    for _ in range(20):
+                        if compute_status(rec)["up"]:
+                            started.append(sid)
+                            ok, message = True, "Started"
+                            break
+                        time.sleep(.25)
+                    if not ok:
+                        message = "No response after 5 seconds. Check port and logs."
+        except Exception:
+            message = "Startup failed. Check the executable and working directory."
+        visiting.remove(sid)
+        events.append({"name": rec["name"], "message": message, "ok": ok})
+        done[sid] = ok
+        return ok
+
+    for sid, rec in records.items():
+        if rec["state"] == "managed" and rec["autostart"] and not rec["self"]:
+            start(sid)
+    core.write_json_secure(config.state_dir() / "startup.json", {"at": _now(), "events": events})
     return started
 
 

@@ -401,6 +401,13 @@ class Handler(BaseHTTPRequestHandler):
         return self._get_response(path, q)
 
     def _get_response(self, path, q):
+        if path == "/api/maintenance":
+            import maintenance
+            try:
+                with config.repository_snapshot():
+                    return self._json(maintenance.diagnostics())
+            except Exception:
+                return self._json({"error": "Cannot check services. Check storage and repository access."}, 500)
         if path == "/api/ping":
             return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
                                "unifiedVersion": 1, "activeRepo": config.active_repo(),
@@ -583,6 +590,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_response(path, body)
 
     def _post_response(self, path, body):
+        if path == "/api/maintenance":
+            import maintenance
+            try:
+                with config.repository_snapshot():
+                    return self._json(maintenance.run(body))
+            except ValueError as error:
+                return self._json({"error": str(error)}, 400)
+            except Exception:
+                return self._json({"error": "Operation failed. Check disk space, permissions, Git and workspace access."}, 500)
         if path in ("/api/update/preview", "/api/update/apply"):
             try:
                 return self._json(update.dispatch(path.rsplit("/", 1)[-1], body))
@@ -775,9 +791,24 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, ctype, target.read_bytes())
 
 
+def migrate_credentials():
+    for migrate in (git.read_auths, storage.read_keys_raw, servers.migrate_env):
+        try:
+            migrate()
+        except Exception as exc:
+            print("Credential migration pending:", type(exc).__name__, "Open Setup to check credential storage.")
+    old = config.state_dir() / "aider.env"
+    try:
+        if old.is_file() and not old.read_bytes().startswith((b"xchacha1.", b"dpapi1.")):
+            old.unlink()
+    except OSError:
+        print("Check permissions and remove the legacy generated aider.env file.")
+
+
 def run_server(cfg=None):
     if cfg is not None:
         config.set_config(cfg)
+    migrate_credentials()
     host, port = config.server_host(), config.server_port()
     srv = ThreadingHTTPServer((host, port), Handler)
     # No repo is resolved at boot: the app starts with none selected and the

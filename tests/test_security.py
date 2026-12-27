@@ -51,6 +51,8 @@ import servers           # noqa: E402
 import bashrc            # noqa: E402
 import api               # noqa: E402
 import update
+import vault
+import maintenance
 import scan              # noqa: E402
 import themes            # noqa: E402
 
@@ -76,6 +78,9 @@ def setUpModule():
     global _TEST_DEVICE_DIR
     _TEST_DEVICE_DIR = tempfile.mkdtemp(prefix="lay-test-dev-")
     config.set_device_dir(_TEST_DEVICE_DIR)
+    keypath = mock.patch.object(vault, "_key_path", return_value=Path(_TEST_DEVICE_DIR) / "private" / "master.v1")
+    keypath.start()
+    unittest.addModuleCleanup(keypath.stop)
 
 
 def tearDownModule():
@@ -246,7 +251,7 @@ class RepoCatalogTests(unittest.TestCase):
 
     def tearDown(self):
         _reset_config()
-        config.set_device_dir(_TEST_DEVICE_DIR)   # restore the suite-wide temp, never real
+        config.set_device_dir(_TEST_DEVICE_DIR)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_add_and_reachability(self):
@@ -353,7 +358,7 @@ class ConfigInitTests(unittest.TestCase):
 
     def tearDown(self):
         _reset_config()
-        config.set_device_dir(_TEST_DEVICE_DIR)   # restore the suite-wide temp, never real
+        config.set_device_dir(_TEST_DEVICE_DIR)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_validate_directory_creates_and_rejects_empty(self):
@@ -521,6 +526,92 @@ class SecretAndStorageTests(unittest.TestCase):
         code, r2 = gitmod.do_sync("connection-save", {"label": "GH2", "identityPref": "bogus"})
         conn2 = [c for c in r2["connections"] if c["id"] == r2["id"]][0]
         self.assertEqual(conn2["identityPref"], "connection")
+
+    def test_authenticated_envelope_and_binding(self):
+        clear = "token-example"
+        encrypted = vault.seal(clear, "work")
+        self.assertNotIn(clear, encrypted)
+        self.assertNotEqual(encrypted, vault.seal(clear, "work"))
+        self.assertEqual(vault.unseal(encrypted, "work"), clear)
+        with self.assertRaises(vault.VaultError):
+            vault.unseal(encrypted, "private")
+        damaged = encrypted[:19]+("A" if encrypted[19]!="A" else "B")+encrypted[20:]
+        with self.assertRaises(vault.VaultError):
+            vault.unseal(damaged, "work")
+
+    def test_legacy_migration_private_files(self):
+        token = "legacy-example-value"
+        storage.aider_dir().mkdir(exist_ok=True)
+        storage._keys_path().write_text("private|TEST_API_KEY|"+token+"|test")
+        gitmod._auth_path().write_text(json.dumps({"auths":[{"id":10,"label":"Work","token":token}]}))
+        servers.registry_path().write_text(json.dumps({"servers":[{"id":"s123","env":{"TEST_API_KEY":token}}]}))
+        legacy = config.state_dir() / "aider.env"
+        legacy.write_text("TEST_API_KEY="+token)
+        core.migrate_credentials()
+        self.assertFalse(legacy.exists())
+        for f in (storage._keys_path(), gitmod._auth_path(), servers.registry_path()):
+            self.assertNotIn(token, f.read_text())
+        self.assertEqual(servers.list_servers()[0]["env"]["TEST_API_KEY"], token)
+        self.assertNotIn(token, json.dumps(servers.snapshot()))
+        self.assertEqual(storage.read_keys_raw()[0]["token"], token)
+        self.assertEqual(gitmod._connection(10)["token"], token)
+
+    def test_no_plaintext_fallback_or_unreadable_store_overwrite(self):
+        with mock.patch.object(vault,"seal",side_effect=vault.VaultError("unavailable")):
+            with self.assertRaises(vault.VaultError):
+                gitmod.do_sync("connection-save",{"label":"Work","token":"private-example"})
+            self.assertFalse(gitmod._auth_path().exists())
+        gitmod._auth_path().write_text("invalid")
+        with self.assertRaises(vault.VaultError):
+            gitmod.do_sync("connection-save",{"label":"Work"})
+        self.assertEqual(gitmod._auth_path().read_text(),"invalid")
+
+    def test_saved_accounts_do_not_cross_hosts_or_return_secrets(self):
+        for label in ("Work", "Personal"):
+            _, reply = gitmod.do_sync("connection-save", {"label":label, "username":label, "token":"secret-"+label})
+            self.assertNotIn("secret-", json.dumps(reply))
+            self.assertTrue(reply["connections"][-1]["hasToken"])
+        self.assertNotIn("secret-", gitmod._auth_path().read_text())
+        _, result = gitmod.do_sync("connection-list", {})
+        self.assertNotIn("credential", json.dumps(result))
+        self.assertNotIn("secret-", json.dumps(result))
+        update = dict(id=result["connections"][0]["id"], username="Work", label="Office", token="")
+        self.assertEqual(gitmod.do_sync("connection-save", dict(update, host="elsewhere.example"))[0],400)
+        self.assertEqual(gitmod.do_sync("connection-save", update)[0],200)
+        self.assertEqual(gitmod._connection(update["id"])["token"],"secret-Work")
+        gitmod.do_sync("connection-save",dict(update,token="replaced"))
+        self.assertEqual(gitmod._connection(update["id"])["token"],"replaced")
+        gitmod.do_sync("connection-save",dict(update,forgetToken=True))
+        self.assertFalse(gitmod._connection(update["id"]).get("token"))
+        self.assertEqual(gitmod._connection(result["connections"][1]["id"])["token"],"secret-Personal")
+
+    def test_damaged_connection_isolated_until_explicit_replacement(self):
+        for label in ["Office", "Private"]:
+            gitmod.do_sync("connection-save",dict(label=label,token="fake-"+label))
+        rows = gitmod.read_auths()
+        self.assertNotIn("token",rows[0])
+        rows[0]["credential"] = "broken"
+        gitmod.write_auths(rows)
+        self.assertEqual(gitmod._connection(rows[1]["id"])["token"], "fake-Private")
+        with self.assertRaises(vault.VaultError):
+            gitmod._connection(rows[0]["id"])
+        gitmod.do_sync("connection-save",dict(id=rows[0]["id"],label="Office",token="renewed"))
+        self.assertEqual(gitmod._connection(rows[0]["id"])["token"], "renewed")
+
+    def test_startup_waits_for_prerequisite(self):
+        _, a=servers.add_server({"name":"Dependent","autostart":True})
+        _, b=servers.add_server({"name":"First","autostart":True})
+        first,second=b["server"]["id"],a["server"]["id"]
+        servers.update_server(second,{"after":first})
+        running=[]
+        def start(sid):
+            running.append(sid)
+            return 200,{"ok":True}
+        with mock.patch.object(servers,"compute_status",side_effect=lambda r:{"up":r["id"] in running}), \
+                mock.patch.object(servers,"start_server",side_effect=start):
+            self.assertEqual(servers.boot(), [first,second])
+        with self.assertRaises(ValueError):
+            maintenance.run(dict(action="startup",id=first,after=second,auto=True))
 
     def test_keys_masked_never_raw(self):
         storage.set_key("openai", "OPENAI_API_KEY", "sk-secret-tokenvalue123", "desc")
@@ -715,11 +806,12 @@ class SessionLifecycleTests(unittest.TestCase):
             "name": "bp", "desc": "", "arch": "m1", "editor": "", "weak": "",
             "arch_key": "k1", "editor_key": "", "weak_key": "", "flags": "", "files": ""}])
         inner = session._aider_native_inner(0)
-        self.assertIn("exec aider", inner)
+        self.assertIn("vault.py", inner)
         self.assertNotIn("sk-secret-xyz", inner)          # secret never in argv
         env_path = config.state_dir() / "aider.env"
         self.assertIn(str(env_path), inner)               # references the env file
-        self.assertIn("sk-secret-xyz", env_path.read_text())  # secret only in the file
+        self.assertNotIn("sk-secret-xyz", env_path.read_text())
+        self.assertEqual(json.loads(session.vault.unseal(env_path.read_text(), "launch:aider.env"))["OPENAI_API_KEY"], "sk-secret-xyz")
         self.assertEqual(os.stat(str(env_path)).st_mode & 0o077, 0)  # 0600
 
     def test_native_inner_no_keys_no_env_source(self):
@@ -1697,6 +1789,21 @@ class GitSyncStatusTests(unittest.TestCase):
 
     def test_no_remote(self):
         self.assertEqual(gitmod.git_sync_status()["state"], "no remote")
+
+    def test_restore_commits_into_new_folder_only(self):
+        self._commit(self.repo,"file","committed")
+        (self.repo/"file").write_text("uncommitted")
+        maintenance.backup(str(self.repo))
+        saved = maintenance._backups()[0]["name"]
+        body = {"folder":"Restored","name":saved}
+        maintenance.restore(body)
+        clone = Path(config.git_workspace_root()) / "Restored"
+        self.assertEqual((clone/"file").read_text(),"committed\n")
+        self.assertEqual((self.repo/"file").read_text(),"uncommitted")
+        with self.assertRaises(ValueError):
+            maintenance.restore(body)
+        with self.assertRaises(ValueError):
+            maintenance.restore(dict(body, folder="../outside"))
 
     def test_empty_remote_no_commits(self):
         _git(["remote", "add", "origin", str(self.remote)], self.repo)

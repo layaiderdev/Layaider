@@ -102,10 +102,9 @@ function checks(key,s){
   return result;
 }
 function roadmap(k){
-  if(['aider','live','chathistory'].includes(k))return 'A guided Aider setup will cover installation, model and key configuration, a reusable configuration file and optional session startup.';
-  if(k==='accounts')return 'A guided server setup will explain how to configure GitHub profiles separately from phone access.';
-  if(k==='bashrc')return 'Optional start commands for Termux, Debian, Layaider and Aider will be reviewed before anything is added to a shell profile.';
-  return 'Setup guides and download links for Termux, optional Debian and Layaider will come first. Reusable configuration files and opt-in startup will follow.';
+  if(['aider','live','chathistory'].includes(k))return 'Open Setup to install Aider. Add a model and provider key in Aider, then choose a saved blueprint in Live.';
+  if(k==='accounts')return 'Server accounts are managed separately. Choose Phone connections for local GitHub work.';
+  return 'Open Setup to configure Termux or Debian, check versions and manage startup.';
 }
 function details(key,s){
   const explain=state(key,s);
@@ -117,7 +116,7 @@ function details(key,s){
     (['services','aider','live'].includes(key)?'<p>'+(s.online&&s.status?
       'Checks use the server environment. They do not contact a model provider or verify a key.':
       'Run Layaider in Termux or an existing Debian environment. To start a session, install Git, tmux and Aider there. Choose a server repository and configure a model, any required key and a blueprint in Aider.')+'</p>':'')+
-    '<div class="access-plan"><strong>Planned setup</strong><p>'+e(roadmap(key))+'</p></div>')+'</div>';
+    '<div class="access-plan"><strong>Setup guide</strong><p>'+e(roadmap(key))+'</p></div>')+'</div>';
 }
 function render(key,s,current,dock=false,serverPanel=false){
   const a=state(key,s), label=items[key][0],title=dock&&key==='repos'?'Repos':label;

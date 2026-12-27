@@ -62,7 +62,7 @@ if(native) window.DeskTheme={
 const navigation=window.DeskNav,nav=navigation.items;
 let status=null,checked=0,firstRoute='',waiting=false;
 const modal=$('modal'), page=$('page');
-let current='home',pendingNavigation='',busy=false,booted=false,filter='All',query='',folder='',editor=null,plan=null,tokenForCreate=null;
+let current='home',pendingNavigation='',busy=false,booted=false,filter='All',query='',folder='',editor=null,plan=null,creation=null;
 let dir={folders:[],label:''},folderError='',summary=null,app={},selected=load('selected',null);
 let enabled=!native||load('enabled',false),number=load('port',0),online=false,compatible=false,server={},aider=null,healthTimer,healthSeq=0,failures=0;
 let lastCatalogue=0,cached=[],bound=null,svc=null,github='',githubCheck=0,updateTimer,toastTimer,notes=load('notes',[]),undoNote=null;
@@ -83,7 +83,7 @@ function close(){
   pendingOverride=null;
   if(modal.open)modal.close();
   modal.replaceChildren();
-  tokenForCreate=null;
+  creation=null;
   if(plan){plan=null;rpc('cancelPlan').catch(()=>{});}
 }
 function dialog(title,html,footer=''){
@@ -183,6 +183,7 @@ function accessInfo(key){
     if(state.open&&navigation.isTool(key))jump.push(go(key,'Open '+nav[key][0],'primary'));
     else jump.push(btn('retryTool','Recheck','primary',key));
   }
+  jump.push(btn('guide','Setup guide'));
   dialog(key==='services'?'Service checks':nav[key][0]+' requirements',navigation.details(key,s),jump.join(''));
 }
 async function enterPanel(key,allowShell=false){
@@ -221,9 +222,8 @@ function toolsPage(){
   return head('Tools','Tap a grey tool to see what it needs.',go('services','Check connections','','activity'))+
     group('Assistant',navigation.groups[1][1],aider?'Aider is running.':online?'Configure Aider before launching a session.':'Requires a Layaider service.')+
     group('Server',navigation.groups[2][1],online?'Connected to '+(native?'127.0.0.1:'+number:location.host):enabled?'Server unavailable':'Connection off')+
-    card('Setup roadmap','<p>Planned for a later release</p>'+row('1 · Installation guides','Termux, optional Debian, Layaider and Aider, with download and repository links.')+
-      row('2 · Configuration files','Reusable settings for each environment, with instructions for applying them.')+
-      row('3 · Optional startup','Start installed services using saved launch settings. You choose which ones run.'));
+    card('Setup & recovery','<p>Install optional services, check this device, configure startup and restore backups.</p>'+
+      actions(btn('guide','Open setup','primary'),btn('guide','Health & backups','','health')));
 }
 function service(ctx){
   return window.ServiceDesk({api:(path,body)=>{
@@ -333,7 +333,7 @@ function serverInfo(){
 function services(){
   return head('Connections','Phone projects work independently of these services.',btn('refresh','Recheck','','','reset'))+
     grid(serverInfo()+card('GitHub',row(githubCheck?'Last checked '+new Date(githubCheck).toLocaleTimeString():'Check a repository in Sync',github||'No account checked this session.','','link')+
-      '<p>Phone operations use a token for one review. Server credentials stay with the server.</p>'+actions(go('sync','Open Sync','primary'),toolLink('accounts','GitHub accounts')))+
+      (native?'<p>Android saves tokens in encrypted storage on this phone. Server connections are managed separately.</p>'+btn('phoneAccounts','Phone connections'):'')+actions(go('sync','Open Sync','primary'),toolLink('accounts','GitHub accounts')))+
       (native?card('Service software','<p>Save the bundled service or check for a new signed release.</p>'+actions(go('updates','Updates'),toolLink('serviceSettings','Server settings'))):''),
       card('Access checks',navigation.details('services',availability())+
         actions(toolLink('aider','Aider setup'),toolLink('live','Live'),go('tools','All tools')),checked?small('Checked '+new Date(checked).toLocaleTimeString()):''));
@@ -357,7 +357,7 @@ function home(){
     !working?'Select this working copy to resume.':phone?summary.branch+' · '+(summary.head?short(summary.head):'No commits yet'):server.active)+
     '</p>'+actions(go(selected&&working?'files':'repos',working?'Open files':'Repositories','primary',working?'folder':'repo'),
       working?go('git','Git','','git'):go('services','Connections'))+'</div></div>';
-  if(!working)return hero+commonTools()+grid(native&&!dir.label?setupPhone():card('Working copies',repoRows(true)||small('No repositories yet.'),go('repos','View all','link')),serverInfo())+browserOption();
+  if(!working)return hero+(!load('setupSeen',false)?card('Get started',small('Use a local project or set up optional services.')+actions(btn('guide','Open setup','primary'),btn('hideGuide','Dismiss','link'))):'')+commonTools()+grid(native&&!dir.label?setupPhone():card('Working copies',repoRows(true)||small('No repositories yet.'),go('repos','View all','link')),serverInfo())+browserOption();
   const change=phone?row(summary.changes.length+' changed '+(summary.changes.length===1?'file':'files'),summary.files.length+' files in this folder',go('git','Review','link'),'git')+
     row(summary.remote||'Connect GitHub',summary.remote?summary.ref:'Use an empty or existing repository',go('sync','Sync','link'),'sync'):
     row('Server Git','Review changes, branches and history',go('git','Review','link'),'git')+row('Remote','Review outgoing or incoming commits',go('sync','Sync','link'),'sync');
@@ -522,7 +522,7 @@ function phoneSync(){
     card('GitHub',row(s.remote||'Choose a repository',s.remote?s.ref+' · '+(short(s.last)||'No commits yet'):'Public or private · GitHub.com','','link')+
     '<p>Compare the current files with a branch. Publishing creates a separate GitHub commit. Phone commits and branches stay on this device.</p>'+
     actions(btn('hub','Review pull','','pull','down'),btn('hub','Review push','primary','push','upload'))+
-    actions(btn('hub',s.remote?'Change target':'Connect','link','connect'),btn('hub','Create private repo','link','create'),s.remote?btn('unlink','Disconnect','link'):''))
+    actions(btn('phoneAccounts','Phone connections','link'),btn('hub',s.remote?'Change target':'Connect','link','connect'),btn('hub','Create private repo','link','create'),s.remote?btn('unlink','Disconnect','link'):''))
     +copyTools(),
     card('Working files','<p>Review files from a ZIP or an extracted folder before replacing any work.</p>'+
       actions(btn('import','Import files','','existing','folder'),btn('export','Export ZIP','','','archive')))+
@@ -577,15 +577,45 @@ async function saveFile(){
 
 const verbs={push:'Push to GitHub',pull:'Pull from GitHub',connect:'Connect GitHub',get:'Get from GitHub',create:'Create private repository',
   toPhone:'Copy to phone',toServer:'Copy to server',import:'Import files',switch:'Switch branch',merge:'Merge branch',stash:'Stash changes',restore:'Reapply stash'};
-function hub(action){
+async function phoneAccounts(){
+  const saved=await rpc('accounts');
+  dialog('Phone connections',hint('Encrypted on this phone. Forgetting removes local access. Revoke the token on GitHub to disable it everywhere.')+
+    (saved.map(c=>row(c.label,'@'+c.login+' · Encrypted',actions(btn('editAccount','Replace','link',c.id),btn('forgetAccount','Forget','link',c.id)))).join('')||small('No phone accounts saved yet.')),
+    btn('editAccount','Add connection','primary'));
+}
+function newToken(){
+  return field('accountName','Connection name','','text','Defaults to GitHub login')+
+    field('token','Personal access token','','password','github_pat_…')+
+    small('Verified with GitHub and saved with Android Keystore. For pushes grant Contents read and write for this repository.');
+}
+async function storeAccount(id){
+  const token=value('token').trim();
+  required(token,'Enter a GitHub token.');
+  $('token').value='';
+  return rpc('saveAccount',{account:id,token,label:value('accountName').trim()});
+}
+async function hub(action){
+  const saved=await rpc('accounts');
   const fresh=['get','create'].includes(action);
+  const linked=fresh?'':summary.account;
+  const use=saved.some(c=>c.id===linked)?linked:'';
+  const write=['push','create'].includes(action);
+  const choice=use||(!saved.length&&write?'new':'');
   dialog(verbs[action],(action==='get'?hint('Creates a new phone folder. An empty GitHub repository is fine. Commit history stays on GitHub.'):
     action==='create'?hint('Creates an empty private repository under your own account. You’ll confirm the name first.'):small(locationText()))+
     field('remote','GitHub repository',fresh?'':summary.remote,'text','owner/name')+
     (action==='create'?'':field('ref','Branch · blank uses the default',fresh?'':summary.ref,'text','main'))+
-    field('token','Personal access token','','password','Optional for public reads')+
-    small('Used for this operation only. Check the account and branch before applying.'),
+    '<label class="field">Phone connection<select id="phoneAccount"><option value="">'+(write?'Choose an account':'Public read · no token')+'</option>'+
+      saved.map(c=>'<option value="'+E(c.id)+'">'+E(c.label)+' · @'+E(c.login)+'</option>').join('')+
+      '<option value="new">Add and save a token…</option></select></label>'+
+    '<div id="addPhoneToken">'+newToken()+'</div>'+
+    small('Your selected connection is remembered when you apply the review. Check the account and branch first.'),
     btn('inspect',action==='create'?'Review creation':'Compare','primary',action));
+  const picker=$('phoneAccount');
+  picker.value=choice;
+  picker.onchange=()=>{$('addPhoneToken').hidden=picker.value!=='new';if(picker.value!=='new')$('token').value='';};
+  picker.onchange();
+  $('remote').oninput=()=>{if(picker.value!=='new'){picker.value='';picker.onchange();}};
 }
 function importChoice(mode){
   dialog('Import working files',hint(mode==='new'?'Create a new phone folder.':'Review replacements in '+title()+'.'),
@@ -918,20 +948,46 @@ async function act(name,arg){
       plan.view=await rpc('strip',{...plan.args,ticket:plan.view.ticket});return drawPlan();
     case 'apply':return applyPlan();
     case 'hub':return hub(arg);
+    case 'hideGuide':save('setupSeen',true);return reload();
+    case 'guide':save('setupSeen',true);
+      close();
+      return SetupGuide.open({native,app,number,tab:arg,rpc,
+        check:async()=>{if(enabled)await probe(true);required(active(),'Connect the Layaider service first, then check again.');return apiAt({...server},'maintenance');},
+        connect:async port=>{if(native){number=save('port',port);enabled=save('enabled',true);}await probe();await reload();return active();},
+        post:body=>apiAt({...server},'maintenance',body)});
+    case 'phoneAccounts':return phoneAccounts();
+    case 'editAccount':{
+      const c=arg&&(await rpc('accounts')).find(x=>x.id===arg);
+      return dialog(c?'Replace token for @'+c.login:'Add phone connection',newToken(),btn('saveAccount','Verify and save','primary',arg));
+    }
+    case 'saveAccount':
+      await storeAccount(arg);return phoneAccounts();
+    case 'forgetAccount':
+      if(!window.confirm('Remove this connection from every phone repository that uses it?'))return;
+      await rpc('forgetAccount',{account:arg});githubCheck=0;return phoneAccounts();
     case 'inspect':{
-      const remote=value('remote').trim(),token=value('token').trim();
+      const remote=value('remote').trim();
       required(remote,'Enter owner/name.');
+      let account=value('phoneAccount');
+      if(account==='new'){
+        const profile=await storeAccount('');
+        account=profile.id;
+        $('phoneAccount').add(new Option(profile.label+' · @'+profile.login,account));
+        $('phoneAccount').value=account;
+        $('phoneAccount').onchange();
+        toast('Saved @'+profile.login+' on this phone.');
+      }
+      if(['create','push'].includes(arg))required(account,'Select a saved connection or add a token.');
       if(arg==='create'){
-        required(token,'Enter a personal access token first.');
-        tokenForCreate={remote,token};
-        return dialog('Create a private repository?',row(remote,'GitHub · private · empty repository','','link')+
+        creation={remote,account};
+        return dialog('Create a private repository?',row(remote,$('phoneAccount').selectedOptions[0].text+' · private · empty repository','','link')+
           hint('This creates the repository on GitHub. Connect it separately after creation.'),btn('createRemote','Create on GitHub','primary'));
       }
-      const args={...(arg==='get'?phoneRef('',null):phoneRef()),remote,token,ref:value('ref').trim(),action:arg==='get'?'pull':arg};
+      const args={...(arg==='get'?phoneRef('',null):phoneRef()),remote,account,ref:value('ref').trim(),action:arg==='get'?'pull':arg};
       return present('review',args);
     }
     case 'createRemote':{
-      const input=tokenForCreate;
+      const input=creation;
       try{await rpc('createRemote',input);}finally{close();}
       return notify('Created '+input.remote+' on GitHub.');
     }
@@ -975,6 +1031,7 @@ document.addEventListener('change',e=>{
 });
 modal.addEventListener('cancel',e=>{e.preventDefault();if(!busy)close();});
 window.deskBack=()=>{
+  if($('setupGuide')?.open){$('setupGuide').close();return true;}
   const review=document.querySelector('.ir-dialog[open]');
   if(review){review.querySelector('[data-ir="cancel"]').click();return true;}
   if(busy)return true;

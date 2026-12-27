@@ -1,5 +1,6 @@
 """Exercise the installed desktop entry point, Git and paired dashboard."""
 import argparse
+import sys
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,8 @@ def check_panel(pid, open_panel):
 
 
 def smoke(root, python):
+    sys.path.insert(0, str(root / "src"))
+    import vault
     with tempfile.TemporaryDirectory() as workspace:
         tmp = Path(workspace)
         profile = tmp / "Layaider/Desktop"
@@ -85,7 +88,12 @@ def smoke(root, python):
                 if (profile / "running.json").is_file():
                     break
                 time.sleep(.1)
-            key = json.loads((profile / "running.json").read_text())["key"]
+            key = vault.unseal(json.loads((profile / "running.json").read_text())["owner"], "desktop-owner")
+            assert key not in (profile / "running.json").read_text()
+            credential = "synthetic-test-only"
+            connection = js("/api/sync/connection-save", {"label":"Demo", "token":credential})
+            assert connection["connections"][0]["hasToken"] and credential not in json.dumps(connection)
+            assert credential not in (profile / "state/git_auth.json").read_text()
             assert js("/api/ping")["ok"]
             caps = js("/api/status")["capabilities"]
             assert caps["git"] and caps["windowsSession"] == (os.name == "nt")
@@ -97,6 +105,7 @@ def smoke(root, python):
             code=js("/desktop/manage",{},**owner)["code"]
             deny("/desktop/pair", {"value":code}, Origin="https://other.invalid")
             token=js("/desktop/pair",{"value":code},Origin=PAGES)["token"]
+            assert token not in (profile / "browser.json").read_text()
             deny("/desktop/pair", {"value":code}, Origin=PAGES)
             ticket=js("/desktop/ticket",{"value":token},Origin=PAGES)["ticket"]
             path="/?desktopTicket="+ticket
@@ -137,6 +146,8 @@ def smoke(root, python):
                 raise AssertionError("Server restart did not complete")
             deny("/desktop/stop", {}, **headers)
             deny("/desktop/panel", {}, **headers)
+            assert js("/api/sync/connection-list", {})["connections"][0]["hasToken"]
+            assert js("/desktop/status", {"value":token}, Origin=PAGES)["ok"]
             assert not fresh["taskbar"]
             headers["X-Desktop-Boot"] = str(fresh["boot"])
             assert js("/desktop/stop", {}, **headers)["ok"]

@@ -19,10 +19,10 @@ final class ServiceLink {
     }
 
     private static final Set<String> READ = new HashSet<>(Arrays.asList(
-        "ping","status","repos","files/list","files/read","git/log","git/changes","git/diff",
+        "maintenance","ping","status","repos","files/list","files/read","git/log","git/changes","git/diff",
         "sync/status","sync/branches","sync/incoming","sync/outgoing","update/status","themes","themes/read"));
     private static final Set<String> WRITE = new HashSet<>(Arrays.asList(
-        "repo","repo/init","files/save","git/stage","git/unstage","git/commit","git/integrity","sync/preview","sync/apply",
+        "maintenance","repo","repo/init","files/save","git/stage","git/unstage","git/commit","git/integrity","sync/preview","sync/apply",
         "sync/fetch","sync/create","sync/switch","sync/connection-list","sync/github-clone","sync/github-setup",
         "sync/identity","sync/target-test","sync/target-save","themes","aider/input","aider/interrupt","aider/exit","update/preview","update/apply"));
 
@@ -35,7 +35,7 @@ final class ServiceLink {
             JSONArray connections=result.getJSONArray("connections"),safe=new JSONArray();
             for(int i=0;i<connections.length();i++){
                 JSONObject entry=connections.getJSONObject(i),item=new JSONObject();
-                for(String key:Arrays.asList("id","label","username","host","method","name","email"))
+                for(String key:Arrays.asList("id","label","hasToken","username","host","method","name","email"))
                     if(entry.has(key))item.put(key,entry.get(key));
                 safe.put(item);
             }

@@ -18,6 +18,8 @@ import android.widget.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
@@ -29,7 +31,7 @@ public final class WorkspaceActivity extends Activity {
     private SharedPreferences prefs;
     private ShellHost.Palette palette;
     private RepoFolder storage;
-    private String project, workspaceKey;
+    private String project, workspaceKey, reviewAccount="";
     private Map<String,byte[]> files;
     private boolean busy;
     private ScrollView scroll;
@@ -366,12 +368,12 @@ public final class WorkspaceActivity extends Activity {
     }
     private void remember(Hub.Snapshot remote,String head) {
         String key=workspaceKey+project+"|";
-        prefs.edit().putString(key+"repo",remote.repo).putString(key+"branch",remote.branch)
+        prefs.edit().putString(key+"account",reviewAccount).putString(key+"repo",remote.repo).putString(key+"branch",remote.branch)
                 .putString(key+"head",head).apply();
     }
     private void forget() {
         String key=workspaceKey+project+"|";
-        prefs.edit().remove(key+"repo").remove(key+"branch").remove(key+"head").apply();
+        prefs.edit().remove(key+"account").remove(key+"repo").remove(key+"branch").remove(key+"head").apply();
     }
     private static String shortHead(String sha) { return sha.isEmpty()?"empty branch":sha.substring(0,Math.min(8,sha.length())); }
     private String target(Hub.Snapshot remote) {
@@ -384,24 +386,59 @@ public final class WorkspaceActivity extends Activity {
         LinearLayout c=card(create?"NEW PRIVATE REPOSITORY":"CONNECTION");
         EditText repo=field(c,create?"Your login / repository":"Owner/repository or github.com URL",create?"":link("repo"));
         EditText branch=create?null:field(c,"Branch · blank uses GitHub’s default",link("branch"));
-        EditText token=field(c,"GitHub token"+(create?"":" · optional for public reads"),"");
+        ConnectionVault vault=new ConnectionVault(this);
+        List<String> ids=new ArrayList<>(), labels=new ArrayList<>();
+        ids.add(""); labels.add("Public read or save a new token");
+        try {
+            JSONArray profiles=vault.list();
+            for(int i=0;i<profiles.length();i++){
+                JSONObject entry=profiles.getJSONObject(i);
+                ids.add(entry.getString("id"));
+                labels.add(entry.getString("label")+" · @"+entry.getString("login"));
+            }
+        } catch(Exception error){alert("Check connection","Could not load saved accounts.");return;}
+        Spinner choice=new Spinner(this);
+        choice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));
+        c.addView(choice);
+        choice.setSelection(create?0:Math.max(0,ids.indexOf(link("account"))));
+        EditText label=field(c,"New connection name (optional)","");
+        EditText token=field(c,"Save a token or replace the selected one","");
         token.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        note(c,"Tokens stay in memory for this review only. Use the account that owns the changes. Private reads and pushes require repository access.");
+        token.setSaveEnabled(false);
+        note(c,"Encrypted on this phone. Leave blank to reuse the selected account. Check the login before applying.");
         action(c,create?"Review creation":"Check repository",true,()->{
             String name=repo.getText().toString().trim(), secret=token.getText().toString().trim();
             String ref=branch==null?"":branch.getText().toString().trim();
-            if(name.isEmpty()){ repo.setError("Enter owner/repository"); return; }
-            if(create&&secret.isEmpty()){ token.setError("A token is required"); return; }
+            String account=ids.get(choice.getSelectedItemPosition()), title=label.getText().toString().trim();
+            if(name.isEmpty()){repo.setError("Enter owner/repository");return;}
+            if(create&&secret.isEmpty()&&account.isEmpty()){token.setError("Choose a connection or enter a token");return;}
             token.setText("");
-            final Hub hub;
-            try { hub=new Hub(name,ref,secret); } catch(Exception e) { alert("Check connection",e.getMessage());return; }
-            if(create){
-                confirm("Create private repository?",name+"\n\nCreates an empty personal repository. Files are sent only after a separate push review.","Create private",()->
-                    work("Creating repository…",()->{ hub.createPrivate(); return hub.inspect(); },remote->{
-                        remember(remote,remote.head); compare(hub,remote);
-                    }));
-            } else work("Checking GitHub and branch…",hub::inspect,remote->compare(hub,remote));
+            Runnable review=()->work("Verifying GitHub connection…",()->{
+                JSONObject data=new JSONObject().put("remote",name).put("ref",ref).put("account",account);
+                if(!secret.isEmpty()){
+                    data.put("token",secret).put("label",title);
+                    data.put("account",vault.save(data).getString("id"));
+                }
+                return new AbstractMap.SimpleEntry<String,Hub>(data.getString("account"),vault.connect(data));
+            },pair->{
+                reviewAccount=pair.getKey();
+                Hub hub=pair.getValue();
+                if(create){
+                    confirm("Create private repository?",name+"\\n\\nCreates an empty personal repository. Files are sent only after a separate push review.","Create private",()->
+                        work("Creating repository…",()->{hub.createPrivate();return hub.inspect();},remote->{
+                            remember(remote,remote.head);compare(hub,remote);
+                        }));
+                } else work("Checking GitHub and branch…",hub::inspect,remote->compare(hub,remote));
+            });
+            if(!secret.isEmpty()&&!account.isEmpty())confirm("Replace saved token?",labels.get(choice.getSelectedItemPosition()),"Replace",review);
+            else review.run();
+        });
+        action(c,"Remove selected token",false,()->{
+            String account=ids.get(choice.getSelectedItemPosition());
+            if(account.isEmpty()){toast("Select an account first.");return;}
+            confirm("Forget saved token?","This removes the token from this phone for all linked projects.","Remove",
+                ()->work("Removing connection…",()->vault.forget(account),done->github(create)));
         });
         if(!create&&project!=null&&!link("repo").isEmpty()){
             action(c,"Forget this connection",false,()->confirm("Forget GitHub connection?","Files on the phone and GitHub stay where they are.","Forget",()->{forget();projectScreen();}));

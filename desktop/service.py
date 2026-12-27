@@ -1,5 +1,10 @@
 """Desktop-only transport. The dashboard keeps using its existing same-origin API."""
+import hashlib
 import hmac
+import re
+from pathlib import Path
+import tempfile
+import urllib.request
 import ipaddress
 import json
 import os
@@ -13,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import config
 import core
 import update
+import vault
 
 PAGES = "https://layaiderdev.github.io"
 DEFAULT_HOST, DEFAULT_PORT = "127.0.0.1", 7070
@@ -51,6 +57,9 @@ def write_json(path, value):
 class Pairing:
     def __init__(self, folder):
         self.file = folder / "browser.json"
+        old = update.read(self.file, "")
+        if isinstance(old, str) and old:
+            write_json(self.file, {"digest": hashlib.sha256(old.encode()).hexdigest()})
         self.lock = threading.Lock()
         self.code = ""
         self.expires = self.attempts = 0
@@ -72,13 +81,13 @@ class Pairing:
                 return None
             self.attempts = 0
             token = secrets.token_urlsafe(32)
-            write_json(self.file, token)
+            write_json(self.file, {"digest": hashlib.sha256(token.encode()).hexdigest()})
             self.tickets.clear()
             return token
 
     def paired(self, token):
         saved = update.read(self.file, "")
-        return bool(saved and secrets.compare_digest(token.encode(), saved.encode()))
+        return isinstance(saved, dict) and secrets.compare_digest(hashlib.sha256(token.encode()).hexdigest(), saved.get("digest", ""))
 
     def ticket(self, token):
         with self.lock:
@@ -93,6 +102,51 @@ class Pairing:
     def consume(self, ticket):
         with self.lock:
             return self.tickets.pop(ticket, 0) > time.monotonic()
+
+
+def stable_release():
+    address = "https://api.github.com/repos/layaiderdev/Layaider/releases/latest"
+    with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent":"Layaider-Desktop"}), timeout=12) as response:
+        data = json.loads(response.read(2 * 1024 * 1024))
+    tag = data.get("tag_name", "")
+    if data.get("draft") or data.get("prerelease") or not re.fullmatch(r"v20\d\d\.\d\d\.\d\d\.[1-9]\d{0,2}", tag):
+        raise ValueError("Invalid stable release.")
+    newer = tuple(map(int, tag[1:].split("."))) > tuple(map(int, update.VERSION.split(".")))
+    name = "Layaider-Windows-x64-" + tag + ".exe"
+    digest = next((a.get("digest") for a in data.get("assets", []) if a.get("name")==name), "") or ""
+    if newer and not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+        raise ValueError("Missing Windows checksum.")
+    return {"tag":tag, "newer":newer, "name":name, "checksum":digest}
+
+
+def install_stable(tag, folder):
+    release = stable_release()
+    if not release["newer"] or tag != release["tag"]:
+        raise ValueError("Review the current version first.")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = Path(tempfile.mkdtemp(dir=folder)) / release["name"]
+    address = "https://github.com/layaiderdev/Layaider/releases/download/" + tag + "/" + release["name"]
+    try:
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(address, timeout=45) as source, target.open("xb") as dest:
+            if urlsplit(source.geturl()).scheme != "https":
+                raise ValueError()
+            for part in iter(lambda:source.read(1024*1024), b""):
+                if dest.tell()+len(part) > 200*1024**2:
+                    raise ValueError()
+                digest.update(part)
+                dest.write(part)
+        if not hmac.compare_digest("sha256:" + digest.hexdigest(), release["checksum"]):
+            raise ValueError("Installer checksum mismatch.")
+        if os.name != "nt":
+            raise ValueError("Requires Windows.")
+        # Preserve Windows' Internet-zone warning for the unsigned installer.
+        with open(str(target)+":Zone.Identifier", "w") as mark:
+            mark.write("[ZoneTransfer]\nZoneId=3\n")
+        os.startfile(str(target))
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
 
 
 class Handler(core.Handler):
@@ -177,10 +231,21 @@ class Handler(core.Handler):
             return self._json({"error": "Local access required"}, 403)
         if self.path.startswith("/desktop/"):
             owner = self.server.owner
-            if self.path in ("/desktop/stop", "/desktop/restart", "/desktop/panel"):
+            if self.path in ("/desktop/stop", "/desktop/restart", "/desktop/panel", "/desktop/release", "/desktop/upgrade"):
                 if (not self._origin_ok() or self.headers.get("Origin") != "http://" + self.headers["Host"]
                         or self.headers.get("X-Desktop-Boot") != str(core.START_TS)):
                     return self._json({"error": "Reload the current dashboard and try again."}, 403)
+                if self.path in ("/desktop/release", "/desktop/upgrade"):
+                    try:
+                        if self.path == "/desktop/release":
+                            return self._json(stable_release())
+                        if owner.active_aider() or owner.stopping.is_set():
+                            return self._json({"error":"Finish Aider and any shutdown before upgrading."},409)
+                        with owner.upgrade:
+                            install_stable(self.headers.get("X-Install-Version"), owner.folder / "installers")
+                        return self._json({"ok":True})
+                    except Exception:
+                        return self._json({"error":"Could not verify or open the latest stable Windows installer. Check GitHub Releases and retry."},502)
                 if self.path == "/desktop/panel":
                     if owner.stopping.is_set() or not owner.controls or not owner.controls.show_panel():
                         return self._json({"error": "Windows server controls are unavailable."}, 409)
@@ -240,6 +305,7 @@ class Host:
         self.restart = False
         self.controls = None
         self.stopping = threading.Event()
+        self.upgrade = threading.Lock()
         self.pairing = Pairing(folder)
         self.sockets = []
         try:
@@ -258,7 +324,7 @@ class Host:
             for server in self.sockets:
                 server.server_close()
             raise
-        self.record = {"host": host, "port": port, "key": self.key}
+        self.record = {"host": host, "port": port, "owner": vault.seal(self.key, "desktop-owner")}
 
     def active_aider(self):
         return core.session.aider_status()["active"]
@@ -278,6 +344,7 @@ class Host:
             core._MUTATION_LOCK.release()
 
     def run(self):
+        core.migrate_credentials()
         if os.name == "nt":
             from tray import Controls
             self.controls = Controls(self)

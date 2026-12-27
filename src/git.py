@@ -21,6 +21,7 @@ from functools import wraps
 from pathlib import Path
 
 import config
+import vault
 import session
 import workcopy
 import integrity
@@ -53,7 +54,7 @@ def valid_file(f):
 #   - SELF-REPO: Layaider's own config/secrets/sentinel. These names are generic
 #     elsewhere (a user's project may legitimately track its own config.json),
 #     so they are only refused when the active repo *is* the Layaider install.
-NEVER_COMMIT_UNIVERSAL = {".env", "keys.list"}
+NEVER_COMMIT_UNIVERSAL = {".env", "keys.list", "master.v1", "git_auth.json", "aider.env"}
 NEVER_COMMIT_SELF = {"config.json", "DEV"}
 
 
@@ -484,30 +485,54 @@ def _classify_git_error(text):
 
 
 # --- auth/identity library -------------------------------------------------
-# Multiple saved logins/identities, each scoped to the repos it's for. Stored
-# 0600 on-device (local-first); tokens are kept in cleartext under the user's
-# own file permissions, masked in the UI with an explicit unmask.
 def _auth_path():
     return Path(config.state_dir()) / "git_auth.json"
 
 
+def _binding(c):
+    return json.dumps(["git", c.get("id"), c.get("host"), c.get("method"), c.get("username")])
+
+
 def read_auths():
-    data = read_json(_auth_path(), None)
-    if isinstance(data, dict) and isinstance(data.get("auths"), list):
-        return data["auths"]
-    return []
+    with _sync_lock:
+        if not _auth_path().exists():
+            return []
+        data = read_json(_auth_path(), None)
+        if not isinstance(data, dict) or not isinstance(data.get("auths"), list):
+            raise vault.VaultError("Cannot read git_auth.json. Restore the connection store before editing.")
+        rows = data["auths"]
+        migrate = False
+        for c in rows:
+            if not isinstance(c, dict):
+                raise vault.VaultError("Invalid connection record.")
+            if "token" in c:
+                if "credential" in c:
+                    raise vault.VaultError("Ambiguous credentials. Restore the connection store before editing.")
+                migrate = True
+        return write_auths(rows) if migrate else rows
 
 
 def write_auths(auths):
-    # Connection tokens at rest. The 0600 mode is a POSIX single-user guarantee
-    # (Termux/Debian, the runtime target); on Windows the mode bits aren't enforced
-    # the same way, so a shared Windows box would not get the same protection.
-    write_json_secure(_auth_path(), {"auths": auths})
+    records = []
+    for auth in auths:
+        c = dict(auth)
+        token = c.pop("token", "")
+        if token:
+            c["credential"] = vault.seal(token, _binding(c))
+        records.append(c)
+    if not write_json_secure(_auth_path(), {"auths": records}):
+        raise vault.VaultError("Could not save the encrypted connection store. Check permissions and free space.")
+    return records
+
+
+def _profiles(rows):
+    fields = ("id", "host", "username", "method", "label", "sshKey", "name", "email", "revision", "identityPref")
+    return [dict({k: c[k] for k in fields if k in c}, hasToken=bool(c.get("credential"))) for c in rows]
 
 
 # --- connections + targets (the repo<->remote model) -----------------------
 # A *connection* is a reusable host + credentials (+ optional commit identity) —
-# the same on-device 0600 store as the legacy auths. A *target* binds a
+# stored on this device. A *target* binds a
 # connection to a repo: which remote repository (owner/repo), branch, remote name
 # and label. Targets live per-repo in targets.json; a repo may hold several, one
 # default. Saving a target materializes a real git remote built from its
@@ -537,8 +562,18 @@ def _repo_key():
         return r
 
 
-def _connection(cid):
+def _profile(cid):
+    if cid is None:
+        return None
     return next((c for c in read_auths() if c.get("id") == cid), None)
+
+
+def _connection(cid):
+    # Unlock only the selected profile, only for a network operation.
+    c = _profile(cid)
+    if c and "credential" in c:
+        c["token"] = vault.unseal(c.pop("credential"), _binding(c))
+    return c
 
 
 def _parse_remote_url(u):
@@ -627,7 +662,7 @@ def _git_sync_status():
     has_credential = bool(url and re.search(r'https?://[^/@]+@', url))
     if url:
         url = re.sub(r'(https?://)[^/@]+@', r'\1', url)
-    conn = _connection(default_t.get("connectionId")) if default_t else None
+    conn = _profile(default_t.get("connectionId")) if default_t else None
     upstream = _upstream()
     tracking = upstream
     target_branch = ""
@@ -1037,7 +1072,7 @@ def _github_api(path, token, payload=None):
     request = urllib.request.Request(
         "https://api.github.com" + path,
         data=json.dumps(payload).encode() if payload is not None else None,
-        headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+        headers={**({"Authorization": "Bearer " + token} if token else {}), "Accept": "application/vnd.github+json",
                  "Content-Type": "application/json", "User-Agent": "Layaider",
                  "X-GitHub-Api-Version": "2022-11-28"},
     )
@@ -1052,7 +1087,7 @@ def _github_api(path, token, payload=None):
             detail += "".join(" " + item.get("message", "") for item in errors if isinstance(item, dict))
         except (ValueError, OSError):
             detail = ""
-        return None, f"GitHub returned HTTP {e.code}. " + session.redact_secrets(detail.replace(token, "[redacted]"))
+        return None, f"GitHub returned HTTP {e.code}. " + session.redact_secrets(detail.replace(token, "[redacted]") if token else detail)
     except (OSError, ValueError):
         return None, "GitHub could not be reached or its response was incomplete. Check GitHub before retrying creation."
 
@@ -1358,6 +1393,12 @@ def _sync_remote(action, body):
     if error:
         return _remote_result(False, error)
     local, remote, branch, url, conn = destination
+    if conn and conn.get("token") and conn.get("host","").lower()=="github.com" and conn.get("username"):
+        profile, problem = _github_api("/user",conn["token"])
+        if problem:
+            return _remote_result(False,problem)
+        if profile.get("login","").casefold()!=conn["username"].casefold():
+            return _remote_result(False,"The saved token belongs to another GitHub account. Edit this connection before syncing.")
     tracking = f"refs/remotes/{remote}/{branch}"
     ref = f"refs/heads/{branch}"
     # Always refresh the exact destination before deciding whether an update is safe.
@@ -1523,7 +1564,7 @@ def _do_sync(action, body):
     # so they are managed with NO repo selected — this is what lets the Connections
     # tab work standalone.
     if action == "connection-list":
-        return 200, {"ok": True, "connections": read_auths()}
+        return 200, {"ok": True, "connections": _profiles(read_auths())}
     if action == "connection-save":
         conns = read_auths()
         label = (body.get("label") or "").strip()[:60]
@@ -1541,14 +1582,21 @@ def _do_sync(action, body):
             "revision": uuid.uuid4().hex,
             "identityPref": ipref if ipref in ("connection", "git") else "connection",
         }
-        token = body.get("token") or ""
+        token = (body.get("token") or "").strip()
         if (not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", fields["host"])
                 or fields["method"] not in ("https", "ssh", "manual")
                 or any(ch in token for ch in "\r\n")):
             return 400, {"ok": False, "error": "invalid connection host, method or token"}
         cid = body.get("id")
         existing = next((c for c in conns if c.get("id") == cid), None) if cid is not None else None
+        if cid is not None and not existing:
+            return 409, {"ok": False, "error": "Connection removed. Refresh and try again."}
         if existing:
+            if existing.get("credential") and not token and not body.get("forgetToken") and any(
+                    fields[k] != existing.get(k, "") for k in ("method", "host", "username")):
+                return 400, {"ok": False, "error": "Enter a new token or forget the saved token before changing host, account or method."}
+            if body.get("forgetToken"):
+                existing.pop("credential", None)
             existing.update(fields)
             if token:  # empty token on edit keeps the stored one
                 existing["token"] = token
@@ -1560,12 +1608,12 @@ def _do_sync(action, body):
             fields["id"] = cid
             fields["token"] = token
             conns.append(fields)
-        write_auths(conns)
-        return 200, {"ok": True, "id": cid, "connections": conns}
+        conns = write_auths(conns)
+        return 200, {"ok": True, "id": cid, "connections": _profiles(conns)}
     if action == "connection-delete":
         cid = body.get("id")
         write_auths([c for c in read_auths() if c.get("id") != cid])
-        return 200, {"ok": True, "connections": read_auths()}
+        return 200, {"ok": True, "connections": _profiles(read_auths())}
 
     if action == "targets-all":
         # Device-wide read: every repo's default target + the connection it uses,
@@ -1633,7 +1681,7 @@ def _do_sync(action, body):
     # test validates a connection without changing anything (read-only).
     if action == "test":
         url = (body.get("url") or "").strip()
-        if url and not _valid_remote_url(url):   # a raw client URL -> reject ext::/-opt injection
+        if url and not _valid_remote_url(url, allow_userinfo=False):   # a raw client URL -> reject ext::/-opt injection
             return 200, {"ok": False, "kind": "error", "message": "unsupported remote URL"}
         ok, out = _run_net(["git", "ls-remote", "--heads", url or "origin"], timeout=25)
         if ok:
@@ -1676,7 +1724,7 @@ def _do_sync(action, body):
     if action == "targets-list":
         entry, migrated = ensure_targets()
         return 200, {"ok": True, "default": entry.get("default"),
-                     "targets": entry.get("targets", []), "connections": read_auths(),
+                     "targets": entry.get("targets", []), "connections": _profiles(read_auths()),
                      "migrated": migrated}
 
     if action in ("target-test", "target-save"):

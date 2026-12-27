@@ -12,11 +12,12 @@ import urllib.request
 import urllib.error
 
 import config
+import vault
 
 
 # Serializes the read-modify-write cycles of the pipe-delimited state writers so
 # concurrent updates can't lose each other's changes.
-_write_lock = threading.Lock()
+_write_lock = threading.RLock()
 
 
 def _atomic_write_text(path, text):
@@ -271,15 +272,19 @@ def _keys_path():
 
 
 def read_keys_raw():
-    p = _keys_path()
-    rows = []
-    if p.is_file():
-        for line in p.read_text().splitlines():
-            if not line.strip():
-                continue
-            f = (line.split("|") + [""] * 4)[:4]
-            rows.append(dict(zip(KEYS_FIELDS, f)))
-    return rows
+    with _write_lock:
+        if not _keys_path().is_file():
+            return []
+        data = _keys_path().read_text()
+        if data.startswith("LAYAIDER-KEYS-1\n"):
+            return json.loads(vault.unseal(data.split("\n", 1)[1], "provider-keys"))
+        if any("|" not in line for line in data.splitlines() if line.strip()):
+            raise vault.VaultError("Unrecognised provider store. Restore keys.list before editing.")
+        rows = [dict(zip(KEYS_FIELDS, (line.split("|") + [""] * 4)[:4]))
+                for line in data.splitlines() if line.strip()]
+        if rows:
+            write_keys(rows)
+        return rows
 
 
 def read_keys():
@@ -290,7 +295,7 @@ def read_keys():
             continue
         out.append({
             "nick": r["nick"], "var": r["var"], "desc": r["desc"],
-            "masked": mask_secret(r["token"]), "present": bool(r["token"].strip()),
+            "masked": "••••••" if r["token"] else "", "present": bool(r["token"].strip()),
         })
     return out
 
@@ -316,8 +321,8 @@ def _bp_role_model(b, role):
 
 def write_keys(rows):
     aider_dir().mkdir(parents=True, exist_ok=True)
-    lines = ["|".join((r.get(k, "") or "") for k in KEYS_FIELDS) for r in rows]
-    _atomic_write_text(_keys_path(), "\n".join(lines) + ("\n" if lines else ""))
+    sealed = vault.seal(json.dumps(rows), "provider-keys")
+    _atomic_write_text(_keys_path(), "LAYAIDER-KEYS-1\n" + sealed)
 
 
 def set_key(nick, var, token, desc):

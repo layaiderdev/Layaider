@@ -4,6 +4,8 @@
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
+    <queries><package android:name="com.termux"/></queries>
     <application android:allowBackup="false" android:debuggable="false"
         android:icon="@drawable/ic_layaider" android:label="Layaider"
         android:theme="@style/Harbour" android:supportsRtl="true"

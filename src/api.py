@@ -291,6 +291,11 @@ def _blueprint_checks():
             data = stream.read(512 * 1024 + 1)
         if len(data) > 512 * 1024:
             raise ValueError("List too large for automatic checks")
+        if name == "keys" and data.startswith(b"LAYAIDER-KEYS-1\n"):
+            import json
+            import vault
+            yield from json.loads(vault.unseal(data.decode().split("\n", 1)[1], "provider-keys"))
+            return
         for line in data.decode("utf-8").splitlines():
             if line.strip():
                 yield dict(zip(fields, line.split("|") + [""] * len(fields)))

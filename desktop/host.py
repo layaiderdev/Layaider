@@ -21,6 +21,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "desktop")]
 import config
 import service
 import update
+import vault
 
 FOLDER = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share")
           / "Layaider" / "Desktop")
@@ -67,7 +68,7 @@ def manage(action="status"):
     try:
         target = service.url(service.DEFAULT_HOST, record["port"])
         request = urllib.request.Request(target + "/desktop/manage", data=b"", headers={
-            "X-Layaider-Owner": record["key"], "X-Layaider-Action": action})
+            "X-Layaider-Owner": (vault.unseal(record["owner"], "desktop-owner") if "owner" in record else record["key"]), "X-Layaider-Action": action})
         with HTTP.open(request, timeout=2) as response:
             value = json.load(response)
         return dict(value, host=record["host"], port=record["port"])

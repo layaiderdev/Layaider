@@ -12,9 +12,7 @@ local servers into a Layaider blueprint.
 2. **Blueprint** — create a blueprint and set the architect (and optionally
    editor/weak) role to that model.
 3. **Key** — add a key entry (nickname, env var, token) and set it as the
-   blueprint's role key. Layaider writes referenced keys to a `0600` env file
-   under `~/.layaider` and sources it into the session at launch; the secret
-   never appears in the process list.
+   blueprint's role key. Layaider encrypts saved provider keys and passes them to Aider in the process environment.
 4. **Base URL** — the endpoint URL is an **environment variable**, not a key.
    Because the session runs under a login shell (`bash -lic`), export the base
    URL in your shell startup so the session inherits it (see below).

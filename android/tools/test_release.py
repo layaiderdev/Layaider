@@ -124,7 +124,7 @@ class ReleaseTests(unittest.TestCase):
           const access=k=>DeskNav.state(k,s).open;
           for(const k of DeskNav.toolKeys){
             assert.equal(access(k),false,k);
-            assert(DeskNav.details(k,s).includes('Planned setup'));
+            assert(DeskNav.details(k,s).includes('Setup guide'));
             assert(DeskNav.sidebar(s,'home').includes('data-go="'+k+'"'));
           }
           for(const k of ['files','git','sync'])assert(access(k));
@@ -174,7 +174,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([node.get(a+"name") for node in application if node.get(a+"exported")=="true"],
                          [".MainActivity"])
         self.assertEqual({n.get(a+"name") for n in manifest.findall("uses-permission")},
-                         {"android.permission.INTERNET","android.permission.REQUEST_INSTALL_PACKAGES"})
+                         {"android.permission.INTERNET","android.permission.REQUEST_INSTALL_PACKAGES","com.termux.permission.RUN_COMMAND"})
         network = ET.parse(root / "res/xml/network_security_config.xml")
         self.assertEqual(network.find("base-config").get("cleartextTrafficPermitted"), "false")
         self.assertEqual([domain.text for domain in network.findall(".//domain")],["127.0.0.1"])

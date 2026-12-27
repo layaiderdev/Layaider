@@ -94,6 +94,10 @@ jobs:
         if: steps.preflight.outputs.build == 'true'
         run: |
           set -euo pipefail
+          if ! python3 -c 'import ctypes, ctypes.util; ctypes.CDLL(ctypes.util.find_library("sodium")).sodium_init()'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libsodium-dev
+          fi
           bash scripts/validate.sh
           bash scripts/public_check.sh
           python3 android/tools/test_release.py

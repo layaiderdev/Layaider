@@ -59,6 +59,7 @@ final class WorkspaceFiles {
                     || s.equals(".netrc") || s.equals(".npmrc") || s.equals(".git-credentials")
                     || s.startsWith("id_rsa") || s.startsWith("id_ed25519") || s.startsWith("id_ecdsa")
                     || s.equals("local.properties") || s.equals("keystore.properties") || s.equals("signing.properties")
+                    || s.equals("master.v1") || s.equals("git_auth.json") || s.equals("aider.env") || s.equals("layaider-credentials")
                     || s.equals("keys.list") || s.equals("credentials") || s.equals("credentials.json")
                     || s.startsWith("layaider_keystore_") || s.matches(".*\\.(pem|key|p12|pfx|jks|keystore)(\\..*)?"))
                 return true;

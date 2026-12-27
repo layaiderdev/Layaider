@@ -17,6 +17,8 @@ from pathlib import Path
 
 import config
 import storage
+import sys
+import vault
 from core import sh, sh_full
 
 
@@ -28,10 +30,7 @@ def _aider_native_inner(idx):
 
     Models and options come from the .aider.conf.yml the launcher already wrote
     to the repo (aider auto-loads it). Flags and files are appended here.
-    Provider keys are written to a 0600 env file OUTSIDE the repo (under
-    state_dir) and sourced by the login shell, so secrets never appear in the
-    process arguments / ps output. Relies only on aider auto-loading
-    .aider.conf.yml and reading standard provider env vars.
+    The isolated launch helper decrypts the provider environment in memory.
     """
     eff = storage.blueprint_effective(idx) or {}
     flags = (eff.get("flags") or "").strip()
@@ -39,32 +38,12 @@ def _aider_native_inner(idx):
     bps = storage.read_blueprints()
     env = storage.blueprint_env(bps[idx]) if 0 <= idx < len(bps) else {}
 
-    env_path = config.state_dir() / "aider.env"
-    lines = ["%s=%s" % (k, shlex.quote(v)) for k, v in env.items()]
-    content = "\n".join(lines) + ("\n" if lines else "")
-    try:
-        # Create the temp file with 0600 from the start (no world-readable window
-        # while secrets are on disk), then atomically replace.
-        tmp = env_path.with_name(env_path.name + ".tmp")
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, content.encode("utf-8"))
-        finally:
-            os.close(fd)
-        os.chmod(str(tmp), 0o600)
-        os.replace(str(tmp), str(env_path))
-    except OSError:
-        pass
-
-    parts = ["aider"]
-    if flags:
-        parts.append(flags)
-    if files:
-        parts.append(files)
-    aider_cmd = " ".join(parts)
+    parts = ["exec", "aider"]
     if env:
-        return "set -a; . %s; set +a; exec %s" % (shlex.quote(str(env_path)), aider_cmd)
-    return "exec " + aider_cmd
+        env_path = config.state_dir() / "aider.env"
+        storage._atomic_write_text(env_path, vault.seal(json.dumps(env), "launch:aider.env"))
+        parts = ["exec", sys.executable, "-I", str(Path(vault.__file__).resolve()), str(env_path)]
+    return shlex.join(parts + shlex.split(flags) + shlex.split(files))
 
 
 def _ansi_strip(s):

@@ -1,5 +1,14 @@
 # Layaider
 
+## Saved GitHub connections · 2026.12.27.6
+
+- **Android phone projects** — In **Sync → Phone connections**, add a named account or choose **Add and save a token** during a review. GitHub verifies the login before Android saves it. Applying a link, pull or push remembers the selection for the project. Both Android workspace views use the same encrypted store.
+- **Server projects** — Use **GitHub accounts** to save one HTTPS connection per identity, then choose it when linking or cloning. Leaving the token blank during edits keeps it. Replace it or select **Forget stored token** to clear it. Account lists never reveal saved values.
+- **Chrome** — Pair once with Windows. The browser stores its encrypted pairing separately from the GitHub credentials on the server. Clearing site data requires pairing again.
+- **Setup & recovery** — Open Tools on the phone or Home on the server for setup commands, version checks, service startup order, encrypted storage diagnostics, Git backups and GitHub workflow status. Back up committed history before a major sync. Restore to a new folder and separately preserve uncommitted work.
+
+Update each service you use. Changing the APK alone leaves a separately installed service unchanged. Previously unsaved phone tokens need one initial entry. Old server stores are migrated on startup. If storage fails, fix the error under **Health & backups** and retry migration. Do not publish a state directory or a token. See [credential storage](docs/SETUP.md#credential-storage) before moving machines or reverting to older software.
+
 ## File integrity review
 
 Open **Git → File integrity review** after copying in an update. Check working files, staged versions and outgoing changes separately. Use **View & compare**, **History** and **Choices** to decide what to keep or restore. [Read the guide](docs/FILE_INTEGRITY.md) for the warning levels, saved decisions and recovery steps.
@@ -15,7 +24,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.27.5
+## Harbour · 2026.12.27.6
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -45,7 +54,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.27.5` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.27.6` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 
@@ -130,9 +139,7 @@ scans for personal data / secrets before publishing a fork.
   active repository before changing a server checkout.
 - Git subprocesses use argument arrays. Remote URLs are checked to exclude
   unsupported transport helpers.
-- Keep `~/.layaider/aider/keys.list` private. The service uses mode `0600`
-  for this file. Review files before committing even when the service
-  excludes common credentials.
+- Keep the entire user profile private. Saved Git tokens, provider keys and managed service environment values are encrypted. Arbitrary files, Git history, log text and command arguments may still contain sensitive data. Review files before committing.
 
 ## License
 
