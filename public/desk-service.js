@@ -52,20 +52,35 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
           'Initialize and open', async () => opened(await post('repo/init',{path:folder})));
       });
   }
-  async function github(clone) {
+  async function github(clone,choose=false) {
+    const s = clone ? {} : await api('sync/status');
+    const t = s.target?.host?.toLowerCase()==='github.com' ? s.target : null;
+    const preferred = t?.connectionId ?? s.preferredId;
+    const saveOnly = choose && !s.target && !s.remote;
     const profiles = (await post('sync/connection-list')).connections
-      .filter(c => (c.host || 'github.com').toLowerCase() === 'github.com' && Number.isInteger(c.id))
+      .filter(c => (c.host || 'github.com').toLowerCase() === 'github.com' && ['ssh','https'].includes(c.method) && Number.isInteger(c.id))
       .map(c => ({id:c.id, label:[c.label,c.username,c.method].filter(Boolean).join(' · ')}));
-    const options = join(profiles,c => '<option value="' + c.id + '">' + E(c.label) + '</option>');
+    const found = profiles.some(c=>c.id===preferred);
+    const options = join(profiles,c => '<option value="' + c.id + '"' + (preferred===c.id?' selected':'') + '>' + E(c.label) + '</option>');
     const picker = '<label class="field">Server connection<select id="svc-account">' +
-      (profiles.length ? '<option value="choose" selected disabled>Choose a GitHub profile</option>' : '') +
+      (!found && (profiles.length || preferred!=null) ? '<option value="choose" selected disabled>Choose a GitHub profile</option>' : '') +
       '<option value="">Public access · read only</option>' + options + '</select></label>';
     const destination = clone ? field('svc-path','New server folder','','text','Defaults to repository name') :
       row('Server repository',path());
+    if (saveOnly) {
+      prompt('Choose GitHub account',destination+picker+hint('Save a login for setup before adding a remote. Public access clears your selection.'),
+        'Save selection',async()=>{
+          const account=value('svc-account');
+          if(account==='choose')throw new Error('Choose a saved account or public access.');
+          await post('sync/prefer-connection',{connectionId:account?Number(account):null,previous:s.preferredId??null});
+          await finish(account?'Account saved for setup. Connect GitHub in Sync when ready.':'Selection cleared.');
+        },more('accounts','GitHub accounts'));
+      return;
+    }
     prompt(clone ? 'Clone from GitHub' : 'Connect to GitHub',
-      destination + field('svc-url','GitHub repository','','text','owner/repo or https://github.com/owner/repo') +
-      picker + field('svc-ref','Branch (optional)','','text','GitHub default') +
-      field('svc-remote','Remote name','origin') +
+      destination + picker + field('svc-url','GitHub repository',t?t.owner+'/'+t.repo:'','text','owner/repo or https://github.com/owner/repo') +
+      field('svc-ref','Branch (optional)',t?.branch||'','text','GitHub default') +
+      field('svc-remote','Remote name',t?.remoteName||'origin') +
       hint('Manage server profiles in GitHub accounts. Use Sync tools to create a GitHub repository.'),
       clone ? 'Review clone' : 'Check access', async () => {
         const slug = required('svc-url','a GitHub repository')
@@ -198,11 +213,12 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
     if (!path()) return empty('Sync');
     const s = await api('sync/status');
     if (!s.repo) return empty('Sync');
-    const setup = actions(btn('svc-setup',s.remote ? 'Set up GitHub' : 'Connect GitHub',s.remote ? '' : 'primary'),
+    const setup = actions(btn('svc-account','Choose GitHub account'),btn('svc-setup',s.remote ? 'Set up GitHub' : 'Connect GitHub',s.remote ? '' : 'primary'),
       btn('svc-clone','Clone GitHub'),more('serverSync','Sync tools'));
     const destination = s.remote ? row(s.remote, s.url || '', badge(s.state,'server')) +
       row(s.branch, s.tracking || s.targetBranch || 'No upstream') +
       row('Server connection', s.connectionLabel || (s.target?.anonymous ? 'Public access · read only' : 'Git credentials')) :
+      row('Account for setup',s.preferredLabel || (s.preferredId!=null?'Connection removed':'Choose a saved account first')) +
       hint('Connect an existing GitHub repository, including an empty one.');
     const identityCard = card('Commit identity',row(author(s),'Server repository',btn('svc-identity','Edit')) +
       (s.identityMismatch ? hint('This identity differs from the selected connection.',true) : ''));
@@ -269,6 +285,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
         return commit();
       case 'svc-new': return init();
       case 'svc-clone': return github(true);
+      case 'svc-account': return github(false,true);
       case 'svc-setup': return github(false);
       case 'svc-advanced': close(); return advanced(arg);
       case 'svc-identity': return identity(await api('sync/status'));

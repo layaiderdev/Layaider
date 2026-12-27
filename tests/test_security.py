@@ -1682,6 +1682,55 @@ class GithubSetupTests(unittest.TestCase):
             self.assertIn("personal-user", rejected["output"])
             self.assertEqual(api_call.call_count, 1)
 
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_choose_before_first_commit_and_validate_empty_target(self):
+        repo = self.tmp / "work"
+        _git(["init", "--initial-branch=main", str(repo)], self.tmp)
+        config.set_active(str(repo))
+        _, saved = gitmod.do_sync("connection-save", {
+            "label": "Team", "username": "tester", "token": "synthetic-credential"})
+        cid = saved["id"]
+        request = dict(expectedRepo=str(repo), previous=None, connectionId=cid)
+        with mock.patch.object(gitmod, "_connection", side_effect=AssertionError("No unlock needed")):
+            self.assertEqual(gitmod.do_sync("prefer-connection", request)[0], 200)
+        state = gitmod.git_sync_status()
+        self.assertEqual(state["preferredLabel"], "Team")
+        self.assertIsNone(state["connectionId"])
+        self.assertFalse(state["hasCommits"] or state["remote"] or state["connected"])
+        self.assertNotIn("synthetic-credential", json.dumps(gitmod.read_targets_all()))
+        self.assertEqual(gitmod.do_sync("prefer-connection", request)[0], 409)
+        with mock.patch.object(gitmod, "_github_api", return_value=({"login": "tester"}, "")), \
+                mock.patch.object(gitmod, "_remote_heads", return_value=("", {}, "")):
+            _, result = gitmod.do_sync("github-setup", dict(request, url="https://github.com/team/repo"))
+        self.assertTrue(result["ok"], result)
+        state = gitmod.git_sync_status()
+        self.assertEqual(state["connectionId"], cid)
+        self.assertIsNone(state["preferredId"])
+        self.assertEqual(state["targetBranch"], "main")
+        self.assertEqual(gitmod.do_sync("prefer-connection", request)[0], 409)
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_preference_is_local_and_deleted_id_cannot_be_rebound(self):
+        a, b = [self.tmp / name for name in ("a", "b")]
+        for folder in (a, b):
+            _git(["init", str(folder)], self.tmp)
+        config.set_active(str(a))
+        _, saved = gitmod.do_sync("connection-save", {"label": "First"})
+        cid = saved["id"]
+        request = dict(expectedRepo=str(a), previous=None, connectionId=cid)
+        self.assertEqual(gitmod.do_sync("prefer-connection", dict(request, connectionId=999))[0], 400)
+        self.assertEqual(gitmod.do_sync("prefer-connection", request)[0], 200)
+        config.set_active(str(b))
+        self.assertEqual(gitmod.do_sync("prefer-connection", request)[0], 409)
+        self.assertIsNone(gitmod.git_sync_status()["preferredId"])
+        gitmod.do_sync("connection-delete", {"id": cid})
+        _, other = gitmod.do_sync("connection-save", {"label": "Other"})
+        self.assertNotEqual(other["id"], cid)
+        config.set_active(str(a))
+        self.assertIsNone(gitmod.git_sync_status()["preferredLabel"])
+        self.assertEqual(gitmod.do_sync("prefer-connection", dict(request, previous=cid, connectionId=None))[0], 200)
+        self.assertIsNone(gitmod.git_sync_status()["preferredId"])
+
     def test_clone_empty_remote_without_an_active_repo(self):
         remote = self.tmp / "empty.git"
         _git(["init", "--bare", "--initial-branch=master", str(remote)], self.tmp)

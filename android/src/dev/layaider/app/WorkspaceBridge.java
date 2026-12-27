@@ -293,6 +293,17 @@ final class WorkspaceBridge {
         if("review".equals(op))return review(a,project);
         if("pushFile".equals(op)||"apply".equals(op)||"strip".equals(op)||"link".equals(op))return finishPlan(op,a);
         project=WorkspaceFiles.projectName(project);
+        if("accountFor".equals(op)||"useAccount".equals(op)){
+            if(!repo.folders().contains(project))throw new IOException("Select the phone folder again.");
+            String slot=key()+project+"|account", before=settings.getString(slot,"");
+            if("accountFor".equals(op))return before;
+            if(!before.equals(a.getString("previous")))throw new IOException("The connection changed. Choose again.");
+            String id=a.getString("account");
+            if(!id.isEmpty())accounts.profile(id); // Check membership without unlocking a token.
+            plan=null;
+            if(!settings.edit().putString(slot,id).commit())throw new IOException("Could not save the phone connection.");
+            return true;
+        }
         if("unlink".equals(op)){
             String k=key()+project+"|";
             settings.edit().remove(k+"repo").remove(k+"account").remove(k+"branch").remove(k+"head").apply();return true;

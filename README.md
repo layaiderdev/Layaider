@@ -1,6 +1,10 @@
 # Layaider
 
-## Layaider 2026.12.28.1
+## Layaider 2026.12.28.2
+
+- **Phone** — Open **Repositories → Account** next to a folder or **Connections → Phone connections** and pick a folder. Tap **Use for** next to the saved login. Git and Sync also offer the account picker. In Sync choose **Review push**, enter the GitHub owner and repository, check the branch and login, compare files and confirm. Editing the target keeps the login selected.
+- **Desktop and server** — Choose an account in Repositories, Connections or Sync before the first commit. For a local repository without a remote, save the account, then validate the GitHub URL in Sync. For an existing remote, validate and connect to apply the new account. A saved preference alone never authorises a push.
+- **Clone** — Pick the account in the clone form or start from a saved connection. Phone and server credentials stay in separate stores. Public access is read only.
 
 - **Repositories** shows what needs review or synchronisation. Git and Sync badges count repositories. Hover or press the right arrow on a desktop navigation item to open its list. On touch devices, open Repositories for direct actions.
 - **Git** offers one-step staging and commit with a message. Expand for individual choices. The current ignore rules apply to new files. Existing staged selections are preserved. Check the destination in Sync after committing.
@@ -20,7 +24,7 @@ For manual releases only, set the Actions repository variable `LAYAIDER_AUTO_REL
 
 ## Saved GitHub connections
 
-- **Android phone projects** — In **Sync → Phone connections**, add a named account or choose **Add and save a token** during a review. GitHub verifies the login before Android saves it. Applying a link, pull or push remembers the selection for the project. Both Android workspace views use the same encrypted store.
+- **Android phone projects** — In **Connections → Phone connections**, add a named account or choose **Add and save a token** during a review. GitHub verifies the login before Android saves it. Applying a link, pull or push remembers the selection for the project. Both Android workspace views use the same encrypted store.
 - **Server projects** — Use **GitHub accounts** to save one HTTPS connection per identity, then choose it when linking or cloning. Leaving the token blank during edits keeps it. Replace it or select **Forget stored token** to clear it. Account lists never reveal saved values.
 - **Chrome** — Pair once with Windows. The browser stores its encrypted pairing separately from the GitHub credentials on the server. Clearing site data requires pairing again.
 - **Setup & recovery** — Open Tools on the phone or Home on the server for setup commands, version checks, service startup order, encrypted storage diagnostics, Git backups and GitHub workflow status. Back up committed history before a major sync. Restore to a new folder and separately preserve uncommitted work.
@@ -42,7 +46,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.28.1
+## Harbour · 2026.12.28.2
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -72,7 +76,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.28.1` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.28.2` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

@@ -1,4 +1,12 @@
-# Layaider on Android · 2026.12.28.1
+# Layaider on Android · 2026.12.28.2
+
+## Choose a login before publishing
+
+Use **Repositories → Account** beside a phone folder, or **Connections → Phone connections** and choose a folder. Tap **Use for** on the desired login. This works offline with a previously saved account, even before GitHub has a repository. Only the connection ID is stored against the folder. **Clear selection** keeps the target. **Forget** removes the login from the phone and leaves affected folders needing a new selection.
+
+In **Sync → Review push**, check the login, enter `owner/repo` and leave the branch blank for the GitHub default. Compare, select files, enter a commit message and confirm. The phone publishes working files as a separate GitHub commit. A GitHub token needs access to that repository and Contents write permission. The commit author on the phone is a separate setting.
+
+For a new copy use **Clone with this account** in Phone connections or **Get from GitHub** in Repositories. Confirm the login on the review before creating the folder. A public clone can be assigned a login later in Git or Sync. Server working copies use the server’s own connections.
 
 The signed APK opens directly into Harbour. Use **Repositories** to choose a project, **Files** to edit it, **Git** to record changes and **Sync** to exchange them. The location label tells you which copy you are using.
 
@@ -64,7 +72,7 @@ Check the files and history before retiring the old copy. Compare your working Z
 
 **Phone sync compares working files.** A push creates new commits on GitHub from the files you select, including uncommitted edits. A pull writes selected files to your phone. Neither action transfers phone commits, branches or stashes. Switching phone branches does not switch the linked GitHub target.
 
-1. Enter `owner/repository` or a GitHub.com HTTPS URL. Leave the branch blank for the default or choose an existing branch. Public downloads can be anonymous. For private access or a push, enter a token for the intended account. Verify the login, repository and branch in the review. The phone commit author and GitHub account are independent.
+1. Enter `owner/repository` or a GitHub.com HTTPS URL. Leave the branch blank for the default or choose an existing branch. Public downloads can be anonymous. For private access or a push, select the saved account or add a token. Verify the login, repository and branch in the review. The phone commit author and GitHub account are independent.
 2. For an empty GitHub repository, use its default branch and add files locally. You can also confirm creation of an empty private repository under your personal account. Creation sends no files. A first push of multiple files creates two commits. If interrupted, inspect GitHub before retrying.
 3. If another device changed the project, back up your work and review a pull first. A difference can represent edits on either side. Choose only the files to add or replace. Commit the resulting phone changes if you want a local checkpoint.
 4. Review a push and check every selected path and the commit message before confirming. This flow does not delete files, merge conflicting edits or force-push. If the branch changed or a review expired, compare again.
@@ -75,7 +83,7 @@ Gitignore patterns apply to untracked files. The phone commit checks the current
 
 ## Connect the optional server
 
-Use the matching **2026.12.28.1** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
+Use the matching **2026.12.28.2** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
 
 **Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 
@@ -101,7 +109,7 @@ Use the matching **2026.12.28.1** service for this APK. Follow [setup](SETUP.md)
 
 ### Setup and saved phone connections
 
-In **Sync → Phone connections**, save a name and token for each login. Separate names can use different scopes for the same login. After a successful review, link or apply to remember the connection. Selecting public read sends no credential. Changing the remote in the review clears the account choice. Replacing a saved token must preserve its verified GitHub login. Forget removes it across local projects. Server connections stay separate.
+In **Connections → Phone connections**, save a name and token for each login. Separate names can use different scopes for the same login. After a successful review, link or apply to remember the connection. Selecting public read sends no credential. Editing the target keeps the account selected. Check the displayed login before applying. Replacing a saved token must preserve its verified GitHub login. Forget removes it across local projects. Server connections stay separate.
 
 Open **Tools → Open setup** to configure and export settings, copy installation commands, launch an installed Termux service or check dependencies. The Android launch option needs Termux and permission to run its fixed launcher. You can always run the command manually. See [the setup guide](SETUP.md#startup-and-recovery).
 

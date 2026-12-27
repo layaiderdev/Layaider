@@ -27,7 +27,7 @@ const describe={
   aider:'Set up models, provider keys and launch blueprints. You can configure Aider before starting it.',
   live:'Start a blueprint in a server repository or return to a running Aider session.',
   chathistory:'Read conversations stored with a server checkout. Aider can be stopped.',
-  accounts:'Manage GitHub connections stored on this server. Phone Sync accepts a token separately.',
+  accounts:'Manage GitHub connections stored on this server. Use Phone connections for accounts saved on Android.',
   servers:'Manage and monitor services configured on the connected host.',
   security:'Review the server’s scan scope and authorisations. Opening this page does not start a scan.',
   system:'Inspect resource usage, processes and storage on the connected host.',

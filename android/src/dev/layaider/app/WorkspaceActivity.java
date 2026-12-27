@@ -400,13 +400,22 @@ public final class WorkspaceActivity extends Activity {
         Spinner choice=new Spinner(this);
         choice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));
         c.addView(choice);
-        choice.setSelection(create?0:Math.max(0,ids.indexOf(link("account"))));
+        choice.setSelection(Math.max(0,ids.indexOf(link("account"))));
         EditText label=field(c,"New connection name (optional)","");
         EditText token=field(c,"Save a token or replace the selected one","");
         token.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         token.setSaveEnabled(false);
         note(c,"Encrypted on this phone. Leave blank to reuse the selected account. Check the login before applying.");
+        if(project!=null)action(c,"Use saved account for this folder",false,()->{
+            String id=ids.get(choice.getSelectedItemPosition());
+            if(id.isEmpty()||token.length()!=0){alert("Choose a saved account","Select a saved connection and leave the new token blank.");return;}
+            try {
+                String login=vault.profile(id).getString("login");
+                if(!prefs.edit().putString(workspaceKey+project+"|account",id).commit())throw new IOException();
+                toast("Selected @"+login+" for "+project);
+            } catch(Exception error){alert("Check connection","Could not apply this connection. Select it again.");}
+        });
         action(c,create?"Review creation":"Check repository",true,()->{
             String name=repo.getText().toString().trim(), secret=token.getText().toString().trim();
             String ref=branch==null?"":branch.getText().toString().trim();

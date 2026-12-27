@@ -710,6 +710,8 @@ def _git_sync_status():
     if url:
         url = re.sub(r'(https?://)[^/@]+@', r'\1', url)
     conn = _profile(default_t.get("connectionId")) if default_t else None
+    preferred = tgt_entry.get("preferredId") if not default_t and not remote else None
+    profile = _profile(preferred)
     upstream = _upstream()
     tracking = upstream
     target_branch = ""
@@ -769,6 +771,7 @@ def _git_sync_status():
         "name": name or "", "email": email or "", "tools": tools, "ghuser": ghuser,
         "target": default_t, "targets": tgt_entry.get("targets", []),
         "connected": bool(default_t),
+        "preferredId": preferred, "preferredLabel": profile.get("label") if profile else None,
         "connectionLabel": (conn.get("label") if conn else None),
         "connectionId": (default_t.get("connectionId") if default_t else None),
         # B2: surface both identities so the UI can show them and flag a mismatch.
@@ -1200,6 +1203,7 @@ def _apply_identity(conn, cwd):
 def _save_target(spec, body, cwd):
     data = read_targets_all()
     entry = data.setdefault(cwd, {"default": None, "targets": []})
+    entry.pop("preferredId", None)
     targets = entry["targets"]
     target = next((t for t in targets if t["remoteName"] == spec["remoteName"]), None)
     if target is None and body.get("id") is not None:
@@ -1648,8 +1652,9 @@ def _do_sync(action, body):
             if token:  # empty token on edit keeps the stored one
                 existing["token"] = token
         else:
-            referenced = [t.get("connectionId") for entry in read_targets_all().values()
-                          if isinstance(entry, dict) for t in entry.get("targets", [])]
+            entries = [e for e in read_targets_all().values() if isinstance(e, dict)]
+            referenced = [t.get("connectionId") for e in entries for t in e.get("targets", [])]
+            referenced.extend(e.get("preferredId") for e in entries)
             known = [c.get("id") for c in conns] + referenced
             cid = max((value for value in known if isinstance(value, int)), default=0) + 1
             fields["id"] = cid
@@ -1662,6 +1667,28 @@ def _do_sync(action, body):
         write_auths([c for c in read_auths() if c.get("id") != cid])
         return 200, {"ok": True, "connections": _profiles(read_auths())}
 
+    if action == "prefer-connection":
+        # A local preference is never a credential source for an unverified remote.
+        cwd = _repo_key()
+        if not cwd or cwd != body.get("expectedRepo") or not _is_work_tree():
+            return 409, {"ok": False, "error": "Select the local repository again."}
+        data = read_targets_all()
+        entry = data.setdefault(cwd, {"default": None, "targets": []})
+        if entry.get("targets") or sh(["git", "remote"], cwd=cwd):
+            return 409, {"ok": False, "error": "Refresh Sync and validate the existing remote first."}
+        if "previous" not in body or entry.get("preferredId") != body["previous"]:
+            return 409, {"ok": False, "error": "The selected connection changed. Refresh Sync."}
+        cid = body.get("connectionId")
+        if "connectionId" in body and cid is None:
+            entry.pop("preferredId", None)
+        else:
+            profile = _profile(cid) if type(cid) is int else None
+            if not profile or profile.get("host", "").lower() != "github.com" or profile.get("method") not in ("https", "ssh"):
+                return 400, {"ok": False, "error": "Choose a saved GitHub HTTPS or SSH connection."}
+            entry["preferredId"] = cid
+        write_targets_all(data)
+        return 200, {"ok": True}
+
     if action == "targets-all":
         # Device-wide read: every repo's default target + the connection it uses,
         # so the Repositories/Connections tabs can show associations for ALL repos,
@@ -1673,10 +1700,13 @@ def _do_sync(action, body):
                 continue
             targets = entry.get("targets") or []
             dt = next((t for t in targets if t.get("id") == entry.get("default")), None)
+            preferred = entry.get("preferredId") if not dt else None
+            preferred_conn = conns.get(preferred)
             conn = conns.get(dt.get("connectionId")) if dt else None
             out[key] = {
                 "repoName": Path(key).name,
                 "count": len(targets),
+                "preferredId": preferred, "preferredLabel": preferred_conn.get("label") if preferred_conn else None,
                 "default": ({"owner": dt.get("owner"), "repo": dt.get("repo"),
                              "branch": dt.get("branch"), "remoteName": dt.get("remoteName"),
                              "connectionId": dt.get("connectionId")} if dt else None),

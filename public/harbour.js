@@ -257,6 +257,10 @@ async function doAction(b){
  }
  pending={action,path:REPO_CACHE.active};location.hash='sync'
 }
+function chooseGithub(action,connection,path){
+ if(path&&path!==REPO_CACHE.active){syncToast('Repository changed. Select the repository again.',false);return}
+ pending={action,connection,path:REPO_CACHE.active};location.hash='sync';
+}
 function syncReady(s){
  if(!pending||location.hash!=='#sync')return;
  const intent=pending;pending=null;
@@ -269,6 +273,8 @@ function syncReady(s){
   if(!panel||!task)return;
   panel.open=true;task.value='github-'+intent.action;task.dispatchEvent(new Event('change'));
   if(intent.action==='clone')id('ghUrl').value='';
+  if(intent.connection!=null)id('ghConnection').value=String(intent.connection);
+  if(intent.action==='setup'){panel.scrollIntoView({block:'start'});id('ghConnection').focus({preventScroll:true});return}
   panel.scrollIntoView({block:'start'});task.focus({preventScroll:true});return
  }
  const button=id(intent.action+'Btn');
@@ -311,6 +317,6 @@ if(window.ResizeObserver){
  reflow.observe(document.querySelector('.bar'));reflow.observe(switcher)
 }
 window.HarbourArt={icon:I,landscape:harbour};
-window.Harbour={status,onPage,syncReady,requestSummary};
+window.Harbour={status,onPage,chooseGithub,syncReady,requestSummary};
 })();
 

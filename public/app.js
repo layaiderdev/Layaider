@@ -1754,7 +1754,8 @@ async function switchRepo(p, destination) {
   repoChangeBusy = false;
   if (res && res.ok) {
     repoSelected(res.active);
-    if(destination){location.hash=destination;}
+    if(destination==='choose-account') Harbour.chooseGithub('setup', null, res.active);
+    else if(destination){location.hash=destination;}
     else if(['#repos','#status',''].includes(location.hash)){
       const scope=repoEpoch;
       const changed=await repoFetch('/api/git/changes').then(r=>r.json()).catch(()=>null);
@@ -2007,7 +2008,7 @@ async function loadReposTab() {
 function repoTargetLineHTML(s) {
   if (!s || !s.repo) return '';
   if (!s.connected) {
-    return '<div class="repo-target muted"><a href="#sync" class="xlink">Connect to GitHub</a></div>';
+    return '<div class="repo-target muted">' + (s.preferredId != null ? esc(s.preferredLabel || 'Connection removed') + ' · ' : '') + '<a href="#sync" class="xlink">Connect to GitHub</a></div>';
   }
   var t = s.target || {};
   return '<div class="repo-target">'
@@ -2024,7 +2025,7 @@ function repoTargetLineHTML(s) {
 function repoTargetAllHTML(path) {
   var entry = (REPOS.targetsAll || {})[path];
   if (!entry || !entry.default) {
-    return '<div class="repo-target muted">Switch to this repository to set up Sync.</div>';
+    return '<div class="repo-target muted">' + (entry && entry.preferredId != null ? esc(entry.preferredLabel || 'Connection removed') + ' · ' : '') + 'Switch to this repository to set up Sync.</div>';
   }
   var t = entry.default;
   return '<div class="repo-target">'
@@ -2066,6 +2067,7 @@ function repoCardHTML(r, active, s) {
   } else {
     ctrls = '<div class="repo-ctrls">'
       + (isActive ? '' : '<button class="clink repo-act" data-act="switch" data-path="' + pe + '">switch to</button>')
+      + '<button class="clink repo-act" data-act="account" data-path="' + pe + '">' + (isActive ? 'Choose GitHub account' : 'Switch and choose account') + '</button>'
       + '<button class="clink repo-act" data-act="forget" data-path="' + pe + '" data-name="' + escAttr(r.name) + '">forget</button>'
       + '<button class="clink danger repo-act" data-act="deinit" data-path="' + pe + '" data-name="' + escAttr(r.name) + '" data-write>de-init</button>'
       + '</div>';
@@ -2095,7 +2097,11 @@ function wireReposTab(body) {
       var act = b.getAttribute('data-act');
       var p = decodeURIComponent(b.getAttribute('data-path'));
       var name = b.getAttribute('data-name') || '';
-      if (act === 'switch') switchRepo(p);
+      if (act === 'account') {
+        if (p === REPO_CACHE.active) Harbour.chooseGithub('setup', null, p);
+        else switchRepo(p, 'choose-account');
+      }
+      else if (act === 'switch') switchRepo(p);
       else if (act === 'forget') forgetRepo(p, name);
       else if (act === 'deinit') deleteRepo(p, name);
       else if (act === 'prune') pruneRepo(b.getAttribute('data-id') || '', name);
@@ -2280,12 +2286,16 @@ function connReposHTML(c) {
   return '<dt>used by</dt><dd><ul class="conn-repolist">' + items + '</ul></dd>';
 }
 
+function githubProfile(c) {
+  return (c.host || '').toLowerCase() === 'github.com' && (c.method === 'https' || c.method === 'ssh');
+}
 function connRowHTML(c) {
   var tok = c.hasToken ? 'Saved · encrypted' : 'No token';
   var idPref = (c.identityPref === 'git') ? 'leaves repo git config alone' : 'applies this commit identity';
   var ident = (c.name || c.email) ? esc((c.name || '') + (c.email ? ' <' + c.email + '>' : '')) : '<span class="gmuted">— none —</span>';
   return '<div class="conn-card" data-id="' + c.id + '">'
     + '<div class="conn-head"><span class="conn-label">' + esc(c.label) + '</span>'
+    +   (CONNS.status && CONNS.status.preferredId === c.id ? '<span class="conn-tag used">selected for setup</span>' : '')
     +   (connUsedByActive(c) ? '<span class="conn-tag used">used by active repo</span>' : '')
     +   '<span class="gmuted conn-meta">' + esc((c.method || 'https') + ' · ' + (c.host || '') + (c.username ? (' · ' + c.username) : '')) + '</span></div>'
     + '<dl class="kv">'
@@ -2295,6 +2305,7 @@ function connRowHTML(c) {
     +   connReposHTML(c)
     + '</dl>'
     + '<div class="conn-ctrls">'
+    +   (githubProfile(c) ? '<button class="clink conn-act" data-connclone="' + c.id + '">Clone with this account</button>' : '')
     +   (REPOS_ACTIVE() ? '<button class="clink conn-act" data-connuse="' + c.id + '" data-write>use on active repo</button>' : '')
     +   (connUsedByActive(c) ? '<button class="clink danger conn-act" data-conndetach="' + c.id + '" data-write>detach from active repo</button>' : '')
     +   '<button class="clink conn-act" data-connedit="' + c.id + '" data-write>edit</button>'
@@ -2529,7 +2540,22 @@ function wireConnsTab(body) {
     b.addEventListener('click', function () { deleteConn(parseInt(b.getAttribute('data-conndel'), 10)); });
   });
   body.querySelectorAll('[data-connuse]').forEach(function (b) {
-    b.addEventListener('click', function () { openConnTarget(parseInt(b.getAttribute('data-connuse'), 10), null); });
+    b.onclick = async function () {
+      var cid = Number(b.dataset.connuse), s = CONNS.status;
+      var c = CONNS.list.find(function (item) { return item.id === cid; });
+      if (!s || !s.repo || s.repoPath !== REPO_CACHE.active) return syncToast('Select the repository again.',false);
+      if (!c || !githubProfile(c) || (s.target && s.target.host !== 'github.com')) return openConnTarget(cid, null);
+      if (!s.remote && !s.target) {
+        b.disabled = true;
+        var saved = await preferGithub(s.repoPath, cid, s.preferredId);
+        b.disabled = false;
+        if (!saved) return;
+      }
+      Harbour.chooseGithub('setup', cid, s.repoPath);
+    };
+  });
+  body.querySelectorAll('[data-connclone]').forEach(function (b) {
+    b.onclick = function () { Harbour.chooseGithub('clone', Number(b.dataset.connclone)); };
   });
   body.querySelectorAll('[data-conndetach]').forEach(function (b) {
     b.addEventListener('click', detachConnTarget);
@@ -2629,12 +2655,19 @@ function deleteConn(id) {
 })();
 
 // ===== Sync tool =====
+async function preferGithub(repo, connectionId, previous) {
+  var result = await syncPost('prefer-connection', {expectedRepo:repo, connectionId:connectionId, previous:previous ?? null}, true);
+  if (!result.ok) { syncToast(result.output || 'Could not save the connection.', false); return false; }
+  syncToast(connectionId == null ? 'Selection cleared.' : 'Account saved for this repository.', true);
+  return true;
+}
 function githubSetupHTML(s, connections) {
   var t = s && s.target;
-  var options = (connections || []).filter(function (c) {
-    return (c.host || '').toLowerCase() === 'github.com' && (c.method === 'https' || c.method === 'ssh');
-  }).map(function (c) {
-    return '<option value="' + c.id + '"' + (t && t.connectionId === c.id ? ' selected' : '') + '>'
+  var selected = t ? t.connectionId : s && s.preferredId;
+  var profiles = (connections || []).filter(githubProfile);
+  var missing = selected != null && !profiles.some(function(c){return c.id === selected;});
+  var options = profiles.map(function (c) {
+    return '<option value="' + c.id + '"' + (selected === c.id ? ' selected' : '') + '>'
       + esc(c.label + (c.username ? ' · ' + c.username : '') + ' · ' + c.method.toUpperCase()) + '</option>';
   }).join('');
   return '<details class="sync-group" id="githubSetup" data-repo="' + escAttr((s && s.repoPath) || '') + '"'
@@ -2645,7 +2678,11 @@ function githubSetupHTML(s, connections) {
     + '<option value="github-clone">Clone into a new folder</option>'
     + '<option value="github-create">Create an empty repository on GitHub</option></select></label>'
     + '<label class="conn-field"><span class="conn-l">GitHub connection</span><select class="hinput" id="ghConnection">'
+    + (missing ? '<option value="missing" disabled selected>Connection unavailable · choose again</option>' : '')
     + '<option value="">Public access · read only</option>' + options + '</select></label>'
+    + (s && s.repo && !s.remote && !t ? '<div id="ghPreference"><button class="clink" id="ghRemember" data-write>Use account for this repository</button>'
+      + '<button class="clink" id="ghClear" data-write' + (selected == null ? ' hidden' : '') + '>Clear selection</button>'
+      + '<p class="gmuted" id="ghSaved">' + esc(s.preferredLabel ? 'Selected for setup · ' + s.preferredLabel : 'Save a login before adding a remote or making a first commit.') + '</p></div>' : '')
     + '<p class="gmuted">Manage accounts in <a href="#connections" class="xlink">Connections</a>. Public access allows cloning and pulling. Choose a writable account to publish.</p>'
     + '<div id="ghExisting">' + authF('ghUrl', 'GitHub repository URL', 'https://github.com/owner/repo',
       t && t.host === 'github.com' ? 'https://github.com/' + t.owner + '/' + t.repo : '')
@@ -2673,7 +2710,29 @@ function wireGithubSetup() {
     result.textContent = text;
     result.className = 'conn-result ' + (ok ? 'ok' : 'bad');
   }
+  var preference = document.getElementById('ghPreference');
+  var previous = SYNC.last && SYNC.last.preferredId;
+  var picker = document.getElementById('ghConnection');
+  if (preference) {
+    async function remember(clear) {
+      if (!clear && !Number(picker.value)) return show('Choose a saved GitHub account first.', false);
+      var cid = clear ? null : Number(picker.value);
+      var label = picker.selectedOptions[0].text;
+      if (!await preferGithub(panel.dataset.repo, cid, previous)) return;
+      if (!panel.isConnected || !SYNC.last || SYNC.last.repoPath !== panel.dataset.repo) return;
+      previous = SYNC.last.preferredId = cid;
+      SYNC.last.preferredLabel = clear ? null : label;
+      if (clear) picker.value = '';
+      document.getElementById('ghSaved').textContent = clear ? 'Selection cleared.' : 'Selected for setup · ' + label;
+      var reset = document.getElementById('ghClear');
+      reset.hidden = clear;
+      show('Enter a GitHub URL to validate and connect when ready.', true);
+    }
+    document.getElementById('ghRemember').onclick = function(){return remember(false);};
+    document.getElementById('ghClear').onclick = function(){return remember(true);};
+  }
   function fields() {
+    if (preference) preference.hidden = task.value !== 'github-setup';
     document.getElementById('ghExisting').hidden = task.value === 'github-create';
     document.getElementById('ghCloneFields').hidden = task.value !== 'github-clone';
     document.getElementById('ghNewBranchField').hidden = task.value !== 'github-setup';
@@ -2682,13 +2741,18 @@ function wireGithubSetup() {
       'github-setup': 'Validate and connect' }[task.value];
   }
   task.addEventListener('change', function () {
-    if (task.value === 'github-clone') document.getElementById('ghBranch').value = '';
+    if (task.value === 'github-clone') {
+      document.getElementById('ghBranch').value = '';
+      document.getElementById('ghUrl').value = '';
+      picker.value = '';
+    }
     fields();
   });
   fields();
   document.getElementById('ghGuide').onclick = function () { openDocs('docs/GIT_SYNC.md'); };
   submit.onclick = async function () {
     var action = task.value, epoch = repoEpoch;
+    if (picker.selectedIndex < 0 || picker.value === 'missing') return show('Choose an available connection or public read access.', false);
     var body = { connectionId: _v('ghConnection') ? Number(_v('ghConnection')) : null };
     if (action === 'github-create') {
       var selected = SYNC.auths.find(function (item) { return item.id === body.connectionId; });
@@ -2880,6 +2944,7 @@ function renderSyncStatus(s, br, inc, out) {
   // Push) so each gets its own sticky/collapsible header.
   el.innerHTML = (s.remote ? syncPinHTML(s) : '')
     + '<div class="sync-status-block">' + stateBlock + '</div>'
+    + (SYNC_NEXT.includes('account') ? '' : '<button class="clink" data-next="account">Choose GitHub account</button>')
     + githubSetupHTML(s, SYNC.auths)
     + connectionCardHTML(s)
     + branchBarHTML(s, br)
@@ -2962,7 +3027,7 @@ function chooserHTML(s) {
       + '<button id="fetchBtn" class="conn-btn">Fetch</button>';
   }
   return '<p class="sync-sub gmuted">This repo isn’t linked to a remote yet.</p>'
-    + '<p class="sync-sub gmuted">Create or pick a login on the <a href="#connections" class="xlink">Connections</a> tab, then apply it to a repo from there. To switch which repo is active, use the <a href="#repos" class="xlink">Repositories</a> tab.</p>';
+    + '<p class="sync-sub gmuted">Choose a saved login in GitHub setup above, or manage logins on the <a href="#connections" class="xlink">Connections</a> tab. To switch which repo is active, use the <a href="#repos" class="xlink">Repositories</a> tab.</p>';
 }
 
 // The Sync page is one panel: these return HTML strings that renderSyncStatus

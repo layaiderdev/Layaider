@@ -10,6 +10,12 @@ In **Connections**, create one connection per GitHub account on each device. Giv
 
 The selected GitHub connection controls access. The commit name and email control attribution. You can apply the connection’s identity to the local repository or keep its existing Git identity. Layaider uses a clean remote URL. For a target saved by an older build, reconnect with the intended profile to remove credentials embedded in the old remote URL.
 
+## Apply an existing account
+
+Choose **Repositories → Choose GitHub account** on the active repository, or open **Sync → GitHub setup**. For a local Git without a remote, choose a saved login and click **Use account for this repository**. You can leave the URL blank until you have a GitHub destination. Alternatively choose **Connections → use on active repo**. The selection belongs to this local path and stays on this server.
+
+Enter or check the URL and branch and choose **Validate and connect**. This step is also how to switch a linked repository from public access to a saved login. Check the connection's commit identity settings before linking. Review and confirm the push separately. Use **Connections → Clone with this account** to start a new working copy with a specified login.
+
 ## Start a repository
 
 You can clone before adding any local repository. Enter a new folder name in an existing parent directory. Git creates the folder and its hidden Git metadata. An empty remote has no files to pull. Add files in the clone and make the first commit under **Git changes**. If you cloned with public access, choose a writable account in **GitHub setup** and validate it before publishing.

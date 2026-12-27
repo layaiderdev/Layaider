@@ -48,6 +48,9 @@ final class ConnectionVault {
     private JSONObject metadata(String id,JSONObject r) throws Exception {
         return new JSONObject().put("id",id).put("login",r.getString("login")).put("label",r.getString("label"));
     }
+    JSONObject profile(String id) throws Exception {
+        return metadata(id,record(id));
+    }
     JSONArray list() throws Exception {
         JSONArray result=new JSONArray();
         for(String id:new TreeSet<>(prefs.getAll().keySet())) result.put(metadata(id,record(id)));
