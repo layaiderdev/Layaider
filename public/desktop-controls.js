@@ -38,6 +38,8 @@
         return;
       }
       currentBoot = data.boot;
+      const u=data.updater;
+      if(u?.total&&install.disabled)note.textContent=u.phase+' · '+Math.min(100,Math.floor(u.done*100/u.total))+'% · '+(u.total/1048576).toFixed(1)+' MB';
       showPanel.hidden = !data.panel;
       const minutes = Math.floor(data.uptime / 60);
       const up = minutes ? minutes + ' min' : data.uptime + ' sec';
@@ -122,38 +124,60 @@
   });
   const release=document.createElement('section');
   release.className=panel.className;
-  release.innerHTML='<div><h2>Windows updates</h2><p role="status">Stable releases only · unsigned installer</p><label><input type="checkbox"> Check once a day on dashboard open</label></div><div class="desktop-actions"><button>Check now</button><button hidden>Review and install</button></div>';
+  release.innerHTML='<div><h2>Windows updates</h2><p role="status">Stable releases only · unsigned installer</p><label><input type="checkbox"> Check daily while open</label></div><div class="desktop-actions"><button>Check now</button><button hidden>Review and install</button></div>';
   panel.after(release);
   const [check,install]=release.querySelectorAll('button'), auto=release.querySelector('input'), note=release.querySelector('p');
+  const shortcut=document.createElement('a');
+  shortcut.className='nav-item';
+  shortcut.href='#status';shortcut.hidden=true;
+  shortcut.onclick=()=>setTimeout(()=>release.scrollIntoView({block:'center'}),120);
+  document.querySelector('.hla-nav').prepend(shortcut);
+  const downloads=document.createElement('a');
+  downloads.className='clink';downloads.href='https://github.com/layaiderdev/Layaider/releases/latest';
+  downloads.target='_blank';downloads.rel='noopener noreferrer';downloads.textContent='Stable downloads';
+  install.after(downloads);
+  if(!embedded){
+    const link=document.createElement('a');
+    link.className='clink';link.href='https://layaiderdev.github.io/Layaider/';link.target='_blank';link.rel='noopener noreferrer';
+    link.textContent='Install the Chrome dashboard';
+    panel.querySelector('.desktop-actions').append(link);
+  }
   const pref='layaider.stable';
   let latest;
   auto.checked=localStorage.getItem(pref)!=='off';
-  auto.onchange=()=>localStorage.setItem(pref,auto.checked?'on':'off');
   async function stable(apply){
-    if(apply&&(!latest||!confirm('Open the unsigned Windows installer for '+latest.tag+'? Finish your work first. The file will be checked against GitHub’s release checksum. Windows may ask for confirmation.')))return;
+    if(apply&&(!latest||!confirm('Update Layaider from '+latest.current+' to '+latest.tag+'?\n\nDownload '+(latest.size/1048576).toFixed(1)+' MB and verify SHA-256 against GitHub. Windows will ask you to run the unsigned installer. Finish your work first. Setup stops the server and can reopen it with your saved settings.\n\n'+latest.checksum)))return;
     note.textContent=apply?'Downloading and verifying…':'Checking GitHub…';
     check.disabled=install.disabled=true;
     try{
       const data=await info();
-      const r=await fetch(apply?'/desktop/upgrade':'/desktop/release',{method:'POST',headers:{'X-Desktop-Boot':String(data.boot),'X-Install-Version':apply?latest.tag:''}});
+      const r=await fetch(apply?'/desktop/upgrade':'/desktop/release',{method:'POST',headers:{'X-Desktop-Boot':String(data.boot),'X-Install-Version':apply?latest.tag:'','X-Install-Checksum':apply?latest.checksum:''}});
       const out=await r.json();
       if(!r.ok)throw Error(out.error);
-      if(apply){note.textContent='Complete the installer in Windows.';return;}
+      if(apply){note.textContent='Complete setup in Windows. Leave Open Layaider checked to restart. If cancelled, use Check now to retry.';install.hidden=shortcut.hidden=true;localStorage.removeItem(pref+'.checked');return;}
       latest=out;
       localStorage.setItem(pref+'.checked',JSON.stringify({time:Date.now(),tag:out.tag,newer:out.newer,boot:data.boot}));
-      note.textContent=out.newer?out.tag+' available · unsigned installer':'Up to date · latest stable '+out.tag;
+      note.textContent=out.newer?out.current+' → '+out.tag+' available · '+(out.size/1048576).toFixed(1)+' MB · unsigned installer':'Installed '+out.current+' · latest stable '+out.tag;
+      shortcut.textContent='Update to '+out.tag;
+      shortcut.hidden=!out.newer;
       install.hidden=!out.newer;
-    }catch(e){note.textContent=e.message||'Could not check releases.';}
+    }catch(e){install.hidden=shortcut.hidden=true;note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';}
     finally{check.disabled=install.disabled=false;}
   }
   check.onclick=()=>stable(false);install.onclick=()=>stable(true);
-  if(auto.checked){
+  function daily(){
+    if(!auto.checked||check.disabled||document.hidden)return;
     let previous;
     try{previous=JSON.parse(localStorage.getItem(pref+'.checked'));}catch{}
     if(!previous||Date.now()-previous.time>=86400000)stable(false);
-    else if(previous.newer)stable(false);
+    else if(previous.newer&&!latest)stable(false);
+    else if(previous.newer)return;
     else note.textContent='Latest stable '+previous.tag+' · checked '+new Date(previous.time).toLocaleString();
   }
+  daily();
+  auto.onchange=()=>{localStorage.setItem(pref,auto.checked?'on':'off');daily();};
+  setInterval(daily,3600000);
+  document.addEventListener('visibilitychange',daily);
   window.desktopRestart = () => confirmAction('restart');
   wake.onclick = () => {status.textContent = 'Waiting for Layaider to start…';};
   controls(false);

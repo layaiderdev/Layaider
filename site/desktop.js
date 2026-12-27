@@ -178,15 +178,29 @@ for(const tool of document.querySelectorAll('[data-tool]'))tool.onclick=()=>{
   $('tool-note').textContent=tool.dataset.tool==='live'?'Aider needs a running desktop server, an Aider installation and a configured blueprint.':'Connect your desktop server to work on repositories in its workspace.';
   connect(tool.dataset.tool);
 };
-window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;});
-function installed(){return matchMedia('(display-mode: standalone)').matches;}
-function installedLabel(){if(installed()){$('install').textContent='Installed in Chrome';$('install').disabled=true;}}
-window.addEventListener('appinstalled',()=>{$('install').disabled=true;$('install').textContent='Installed';});
+function installedLabel(){
+  $('install').disabled=true;
+  $('install').textContent='Installed';
+  $('install-note').textContent='Layaider Desktop · use your app launcher to reopen this dashboard.';
+}
+window.addEventListener('beforeinstallprompt',e=>{
+  e.preventDefault();installEvent=e;
+  $('install').disabled=false;
+  $('install').textContent='Install Layaider';
+  $('install-note').textContent='Available on this device · recommended for quick access and offline browsing.';
+});
+window.addEventListener('appinstalled',()=>{installEvent=null;installedLabel();});
 $('install').onclick=async()=>{
-  if(!installEvent){$('install-note').textContent='In desktop Chrome, open the ⋮ menu, then Cast, save and share → Install page as app. If already installed, open Layaider from your apps.';return;}
-  await installEvent.prompt();await installEvent.userChoice;installEvent=null;
+  if(!installEvent){$('install-note').textContent='In Chrome, check the address bar or menu for Install Layaider. If it is already installed, open it from your apps.';return;}
+  const event=installEvent;installEvent=null;
+  try{
+    await event.prompt();
+    const {outcome}=await event.userChoice;
+    if(outcome==='accepted')installedLabel();
+    else $('install-note').textContent='You can install later from the Chrome menu.';
+  }catch{$('install-note').textContent='Try the install option in the Chrome menu.';}
 };
-installedLabel();
+if(matchMedia('(display-mode: standalone)').matches)installedLabel();
 async function downloads(){
   try{
     const r=await fetch('https://api.github.com/repos/'+repo+'/releases/latest',{signal:AbortSignal.timeout(5000)});
@@ -223,4 +237,9 @@ $('browse').onclick=async()=>{
     await list(root,[]);
   }catch(e){if(e.name!=='AbortError')$('tool-note').textContent=e.message;}
 };
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{$('install-note').textContent='Offline installation is unavailable in this browser context.';});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'}).catch(()=>{
+  const warning=document.createElement('small');
+  warning.className='note';
+  warning.textContent='Offline caching is unavailable. Keep an internet connection to open this page.';
+  $('install-note').after(warning);
+});

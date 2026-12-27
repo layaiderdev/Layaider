@@ -49,9 +49,45 @@ def check_panel(pid, open_panel):
         visible(False)
 
 
+def updater_checks(root):
+    import hashlib
+    import io
+    from unittest.mock import patch
+    sys.path.insert(0,str(root/"desktop"))
+    import service
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return "https://release-assets.githubusercontent.com/example"
+    data=b"Installer fixture"
+    digest="sha256:"+hashlib.sha256(data).hexdigest()
+    tag="v2099.12.31.999"
+    asset={"name":"Layaider-Windows-x64-"+tag+".exe","state":"uploaded","digest":digest,"size":len(data)}
+    def response(**overrides):
+        return Response(json.dumps(dict({"tag_name":tag,"assets":[asset]},**overrides)).encode())
+    launched=[]
+    with tempfile.TemporaryDirectory() as directory:
+        for first, content, expected, success in [
+                (response(prerelease=True),data,digest,False),
+                (response(draft=True),data,digest,False),
+                (response(),data,"sha256:"+"0"*64,False),
+                (response(),data[:-1],digest,False),
+                (response(),b"X"+data[1:],digest,False),
+                (response(),data,digest,True)]:
+            with patch.object(service.urllib.request,"urlopen",side_effect=[first,Response(content)]):
+                try:
+                    service.install_stable(tag,Path(directory),expected,lambda *p:None,
+                                           lambda path:launched.append(path.read_bytes()))
+                    assert success
+                except ValueError:
+                    assert not success
+        assert launched==[data]
+
+
 def smoke(root, python):
     sys.path.insert(0, str(root / "src"))
     import vault
+    updater_checks(root)
     with tempfile.TemporaryDirectory() as workspace:
         tmp = Path(workspace)
         profile = tmp / "Layaider/Desktop"

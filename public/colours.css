@@ -225,3 +225,6 @@ html[data-palette-recovery] #colourBtn {background:CanvasText;color:Canvas;borde
   #hcEditor {overflow:auto}
   #hcEditor .hc-scroll {flex:none;overflow:visible}
 }
+
+#hcEditor .hc-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr))}
+#hcEditor .hc-presets button{min-width:0;overflow-wrap:anywhere}

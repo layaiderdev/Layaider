@@ -271,7 +271,7 @@ final class ShellHost {
         private final JSONArray overrides;
         Palette(JSONObject input) {
             String pick = input.optString("preset","harbour");
-            preset = ("dark".equals(pick) || "paper".equals(pick)) ? pick : "harbour";
+            preset = ("dark".equals(pick) || "paper".equals(pick) || "midnight".equals(pick) || "ember".equals(pick) || "meadow".equals(pick)) ? pick : "harbour";
             JSONObject source = input.optJSONObject("colours");
             if (source != null && source.length() <= 512) {
                 for (Iterator<String> names = source.keys(); names.hasNext(); ) {
@@ -327,7 +327,7 @@ final class ShellHost {
         void applyDashboard(WebView page) {
             if (values.length() == 0) return;
             page.evaluateJavascript("(function(){const colours="+values+",names="+overrides+",preset='"+preset+"';"
-                    +"const d=document.documentElement;d.dataset.palette=preset;d.style.colorScheme=preset==='dark'?'dark':'light';"
+                    +"const d=document.documentElement;d.dataset.palette=preset;d.style.colorScheme=['dark','midnight','ember'].includes(preset)?'dark':'light';"
                     +"for(const [k,v] of Object.entries(colours))d.style.setProperty(k,v);"
                     +"const keys=window.HARBOUR_PALETTE||{},overrides={};"
                     +"for(const k of names)if(Object.prototype.hasOwnProperty.call(keys,k))overrides[k]=colours[k];"

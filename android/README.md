@@ -1,4 +1,4 @@
-# Layaider Android release guide · 2026.12.27.7
+# Layaider Android release guide · 2026.12.28.1
 
 This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. A push to the default branch `main` starts **Layaider stable release**. Complete the signing setup before pushing a release version. The published files use the version in `src/update.py`.
 
@@ -7,7 +7,7 @@ This folder builds a single signed APK for Android 9 or later. Its package is `d
 Harbour opens directly in the signed APK. The installed interface shares **Repositories**, **Files**, **Git**, **Sync** and the palette in **Settings → Colours & themes** across phone and server projects. Check the location label before each operation.
 
 - **Phone** works offline for editing, commits, history, branches, simple merges and named stashes. Choose Documents for the default `Documents/Layaider/Repositories` workspace. Phone sync uses GitHub over HTTPS to exchange selected working files. A push creates new commits on GitHub independently of phone history.
-- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.27.7` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
+- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.28.1` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
 
 **Back up phone projects before clearing data, uninstalling, moving or renaming a folder.** Use **Export ZIP** for working files and, after the first commit, **Export bundle** for the Git history stored privately in the app. Store both outside the project. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md) for recovery commands and transfer limits.
 
@@ -29,7 +29,7 @@ Older copies of the root `.gitignore` had a line containing `DEV`. On a case-ins
 ```powershell
 git status --short
 git add -- .gitignore .github/workflows/*.yml android/README.md android/tools/*.py android/tools/*.sh android/AndroidManifest.xml android/tests/*.java android/src/dev/layaider/app/*.java
-git add -- README.md docs/ANDROID_WORKSPACE.md public/desk* public/app.js public/colours.js public/harbour.js public/palette.js public/index.html src/update.py src/api.py src/core.py src/git.py src/workcopy.py src/github_ops.py src/localtools.py src/maintenance.py public/setup.* desktop/service.py docs/SETUP.md docs/DESKTOP.md tests/test_security.py
+git add -- README.md docs/ANDROID_WORKSPACE.md public/desk* public/app.js public/colours.js public/harbour.js public/palette.js public/index.html src/update.py src/api.py src/core.py src/git.py src/workcopy.py src/github_ops.py src/localtools.py src/maintenance.py public/setup.* public/attention.js src/attention.py desktop/service.py docs/SETUP.md docs/DESKTOP.md tests/test_security.py
 py -3 android/tools/release.py --check-sources
 git diff --cached --stat
 ```
@@ -70,7 +70,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 4 · Subsequent releases
 
-Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.27.7` use `2026.12.27.8` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
+Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.28.1` use `2026.12.28.2` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
 
 Commit and push the complete update first. On GitHub, check that the default branch shows your new commit and the intended version in `src/update.py`. Check **Actions → Layaider stable release** for the new run. If the repository variable `LAYAIDER_AUTO_RELEASE` is `off`, use **Run workflow** on the default branch. Re-running an older job uses its original commit.
 

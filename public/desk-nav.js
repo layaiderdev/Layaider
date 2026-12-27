@@ -54,7 +54,7 @@ function state(key,s){
     'Update the Layaider service for direct access to these tabs. Your installed APK and service update separately.':
     'The server responded but its checks are unavailable. Refresh the status before opening this tool.');
   if(key==='dev'&&s.status?.mode!=='dev')return blocked('Dev mode off',s.status?.devSuppressed?
-    'Developer mode is suppressed. Enable it in Server settings.':'This service runs in user mode. Diagnostics require a development installation with developer mode enabled.');
+    'Developer mode is suppressed. Enable it in Server settings.':'Turn on developer mode in Server settings on the device running Layaider.');
   if(key==='aider')return open(running?'Running':c.blueprintReady?'Configured':'Set up');
   if(key==='live'&&running)return open('Running');
   if(forRepo.includes(key)){
@@ -70,7 +70,7 @@ function state(key,s){
     if([c.git,c.tmux,c.shell,c.aider,c.repo,c.blueprintReady].some(x=>x==null))return open('Check setup');
     return open('Ready to start');
   }
-  if(key==='bashrc'&&c.bash===false)return open('No Bash check');
+  if(key==='bashrc'&&!c.usesBashrc)return blocked('Unavailable','This environment has no active Bash startup file.');
   return open();
 }
 function checks(key,s){
@@ -129,10 +129,10 @@ function render(key,s,current,dock=false,serverPanel=false){
     (!a.open&&!dock?'<i>?</i>':'')+'</'+tag+'>';
 }
 const sidebar=(s,current,panel=false)=>groups.map(([label,list])=>'<div class="nav-group"><div class="nav-label">'+e(label)+'</div>'+
-  list.map(k=>render(k,s,current,false,panel)).join('')+'</div>').join('');
+  list.filter(k=>k!=="bashrc"||s.status?.capabilities?.usesBashrc).map(k=>render(k,s,current,false,panel)).join('')+'</div>').join('');
 const dock=(s,current,panel=false)=>main.map(k=>render(k,s,current,true,panel)).join('');
 function tiles(list,s){
-  return '<div class="access-tiles">'+list.map(k=>{
+  return '<div class="access-tiles">'+list.filter(k=>k!=="bashrc"||s.status?.capabilities?.usesBashrc).map(k=>{
     const a=state(k,s);
     return '<button class="access-tile'+(a.open?'':' unavailable')+'" data-go="'+k+'" aria-label="'+e(items[k][0]+' · '+a.label+(a.open?'':' · Show requirements'))+'">'+
       svg(k,21)+'<span><b>'+e(items[k][0])+'</b><small>'+e(a.label)+'</small></span>'+(a.open?'':'<i>?</i>')+'</button>';

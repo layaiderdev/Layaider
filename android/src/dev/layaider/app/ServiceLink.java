@@ -22,7 +22,7 @@ final class ServiceLink {
         "maintenance","ping","status","repos","files/list","files/read","git/log","git/changes","git/diff",
         "sync/status","sync/branches","sync/incoming","sync/outgoing","update/status","themes","themes/read"));
     private static final Set<String> WRITE = new HashSet<>(Arrays.asList(
-        "maintenance","repo","repo/init","files/save","git/stage","git/unstage","git/commit","git/integrity","sync/preview","sync/apply",
+        "maintenance","attention","git/stage-reviewed","repo","repo/init","files/save","git/stage","git/unstage","git/commit","git/integrity","sync/preview","sync/apply",
         "sync/fetch","sync/create","sync/switch","sync/connection-list","sync/github-clone","sync/github-setup",
         "sync/identity","sync/target-test","sync/target-save","themes","aider/input","aider/interrupt","aider/exit","update/preview","update/apply"));
 

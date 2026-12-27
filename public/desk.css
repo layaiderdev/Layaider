@@ -146,3 +146,13 @@ h1{font-size:1.55rem}
   #connections button{flex-shrink:1}
   #modal .head h2{max-width:calc(100% - 55px)}
 }
+
+.repo-number{display:inline-grid;place-items:center;min-width:1.55em;min-height:1.55em;font-size:.75rem;border-radius:1em;background:var(--accent);color:var(--on-accent);margin-left:auto;padding-inline:4px}
+#tabs .access-nav{position:relative}
+#tabs .repo-number{position:absolute;right:3%;top:1px}
+#page :is(.row,.head,.history,.stack,.grow,.field,.check,details),#modal :is(.row,.grow,.check,details){min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:normal}
+#page details summary,#modal details summary{cursor:pointer;line-height:1.55;padding:8px 0}
+#page .row>.grow,.row .grow>small{white-space:normal;overflow-wrap:anywhere}
+#page .history p,#modal pre:not(.diff){white-space:pre-wrap;overflow-wrap:anywhere}
+#projectFlyout{position:fixed;z-index:90;max-height:60vh;width:min(320px,91vw);padding:12px;background:var(--surface);box-shadow:0 10px 30px var(--shadow-color);border:1px solid var(--line);border-radius:16px;overflow:auto}
+#projectFlyout button{display:block;text-align:left;overflow-wrap:anywhere;white-space:normal;width:100%;margin:6px 0}

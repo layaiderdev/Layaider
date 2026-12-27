@@ -298,6 +298,31 @@ final class WorkspaceBridge {
             settings.edit().remove(k+"repo").remove(k+"account").remove(k+"branch").remove(k+"head").apply();return true;
         }
         Map<String,byte[]> files=repo.read(project);
+        if("overview".equals(op)){
+            Map<String,byte[]> base=git(a,project).tree("HEAD");
+            PhoneIgnore rules=new PhoneIgnore(files);
+            int dirty=0;
+            JSONArray diff=changes(base,files,true);
+            for(int i=0;i<diff.length();i++)
+                if(rules.reason(diff.getJSONObject(i).getString("path"),base.keySet()).isEmpty())dirty++;
+            String k=key()+project+"|", target=settings.getString(k+"repo","");
+            JSONObject result=new JSONObject().put("changes",dirty).put("linked",!target.isEmpty());
+            if(target.isEmpty()||!a.optBoolean("online"))return result;
+            JSONObject args=new JSONObject().put("remote",target).put("ref",settings.getString(k+"branch",""))
+                .put("account",settings.getString(k+"account",""));
+            try{
+                Hub.Snapshot r=accounts.connect(args).inspect();
+                int outgoing=0,missing=0;
+                for(String p:files.keySet()){
+                    if(WorkspaceFiles.privatePath(p)||!rules.reason(p,r.blobs.keySet()).isEmpty())continue;
+                    if(!Hub.blob(files.get(p)).equals(r.blobs.get(p)))outgoing++;
+                }
+                for(String p:r.blobs.keySet())if(!files.containsKey(p)&&!WorkspaceFiles.privatePath(p))missing++;
+                result.put("different",outgoing).put("remoteOnly",missing)
+                    .put("moved",!r.head.equals(settings.getString(k+"head","")));
+            }catch(Exception unavailable){result.put("issue","Check connection or branch");}
+            return result;
+        }
         if("summary".equals(op)) return summary(a,project,files);
         checkFiles(a,files);
         if("read".equals(op)||"save".equals(op)){

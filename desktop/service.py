@@ -113,16 +113,18 @@ def stable_release():
         raise ValueError("Invalid stable release.")
     newer = tuple(map(int, tag[1:].split("."))) > tuple(map(int, update.VERSION.split(".")))
     name = "Layaider-Windows-x64-" + tag + ".exe"
-    digest = next((a.get("digest") for a in data.get("assets", []) if a.get("name")==name), "") or ""
-    if newer and not re.fullmatch("sha256:[0-9a-f]{64}", digest):
-        raise ValueError("Missing Windows checksum.")
-    return {"tag":tag, "newer":newer, "name":name, "checksum":digest}
+    asset = next((a for a in data.get("assets", []) if a.get("name")==name and a.get("state")=="uploaded"), {})
+    digest = asset.get("digest") or ""
+    size = asset.get("size",0)
+    if newer and (not re.fullmatch("sha256:[0-9a-f]{64}",digest) or type(size)!=int or not 0 < size <= 200*1024**2):
+        raise ValueError("The stable release has no verified Windows installer yet.")
+    return {"tag":tag, "current":"v"+update.VERSION, "newer":newer, "name":name, "checksum":digest, "size":size}
 
 
-def install_stable(tag, folder):
+def install_stable(tag, folder, checksum, progress, launch):
     release = stable_release()
-    if not release["newer"] or tag != release["tag"]:
-        raise ValueError("Review the current version first.")
+    if not release["newer"] or tag != release["tag"] or release["checksum"] != checksum:
+        raise ValueError("The release changed. Check for updates again.")
     folder.mkdir(parents=True, exist_ok=True)
     target = Path(tempfile.mkdtemp(dir=folder)) / release["name"]
     address = "https://github.com/layaiderdev/Layaider/releases/download/" + tag + "/" + release["name"]
@@ -136,17 +138,26 @@ def install_stable(tag, folder):
                     raise ValueError()
                 digest.update(part)
                 dest.write(part)
+                progress("Downloading",dest.tell(),release["size"])
+        progress("Verifying",target.stat().st_size,release["size"])
+        if target.stat().st_size != release["size"]:
+            raise ValueError("The installer download is incomplete.")
         if not hmac.compare_digest("sha256:" + digest.hexdigest(), release["checksum"]):
             raise ValueError("Installer checksum mismatch.")
-        if os.name != "nt":
-            raise ValueError("Requires Windows.")
-        # Preserve Windows' Internet-zone warning for the unsigned installer.
-        with open(str(target)+":Zone.Identifier", "w") as mark:
-            mark.write("[ZoneTransfer]\nZoneId=3\n")
-        os.startfile(str(target))
+
+        launch(target)
     except Exception:
         target.unlink(missing_ok=True)
         raise
+
+
+def windows_launch(target):
+    if os.name != "nt":
+        raise ValueError("Requires Windows.")
+    # Keep the Internet-zone warning on the unsigned download.
+    with open(str(target)+":Zone.Identifier", "w") as mark:
+        mark.write("[ZoneTransfer]\\nZoneId=3\\n")
+    os.startfile(str(target))
 
 
 class Handler(core.Handler):
@@ -212,6 +223,7 @@ class Handler(core.Handler):
             owner = self.server.owner
             record = owner.record
             return self._json({"boot": core.START_TS, "aider": owner.active_aider(),
+                               "version":update.VERSION, "updater":owner.updater,
                                "address": url(record["host"], record["port"]),
                                "panel": bool(owner.controls and owner.controls.window),
                                "taskbar": bool(owner.controls and owner.controls.window
@@ -239,11 +251,37 @@ class Handler(core.Handler):
                     try:
                         if self.path == "/desktop/release":
                             return self._json(stable_release())
+                        if os.name != "nt":
+                            return self._json({"error":"Use the Windows desktop app to install updates."},409)
                         if owner.active_aider() or owner.stopping.is_set():
                             return self._json({"error":"Finish Aider and any shutdown before upgrading."},409)
-                        with owner.upgrade:
-                            install_stable(self.headers.get("X-Install-Version"), owner.folder / "installers")
-                        return self._json({"ok":True})
+                        if not owner.upgrade.acquire(blocking=False):
+                            return self._json({"error":"An update is already downloading."},409)
+                        try:
+                            tag = self.headers.get("X-Install-Version","")
+                            checksum = self.headers.get("X-Install-Checksum","")
+                            def progress(phase,done=0,total=0):
+                                owner.updater = dict(phase=phase,done=done,total=total)
+                            def launch(path):
+                                if not core._MUTATION_LOCK.acquire(blocking=False):
+                                    raise ValueError("Finish the current operation and retry.")
+                                try:
+                                    if owner.active_aider() or owner.stopping.is_set():
+                                        raise ValueError("Finish Aider or shutdown and retry.")
+                                    windows_launch(path)
+                                finally:
+                                    core._MUTATION_LOCK.release()
+                            progress("Checking")
+                            install_stable(tag,owner.folder / "installers",checksum,progress,launch)
+                            progress("Installer opened")
+                            return self._json({"ok":True})
+                        except Exception:
+                            owner.updater={}
+                            raise
+                        finally:
+                            owner.upgrade.release()
+                    except ValueError as exc:
+                        return self._json({"error":str(exc)},409)
                     except Exception:
                         return self._json({"error":"Could not verify or open the latest stable Windows installer. Check GitHub Releases and retry."},502)
                 if self.path == "/desktop/panel":
@@ -306,6 +344,7 @@ class Host:
         self.controls = None
         self.stopping = threading.Event()
         self.upgrade = threading.Lock()
+        self.updater = {}
         self.pairing = Pairing(folder)
         self.sockets = []
         try:

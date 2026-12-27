@@ -71,6 +71,7 @@ document.addEventListener('keydown', function (e) {
 function route(){
   let page = (location.hash || '#status').slice(1);
   if (!PAGES.includes(page)) page = 'status';
+  if(page==='bashrc'&&!window._lastStatus?.capabilities?.usesBashrc)page='status';
   // The Dev page is reachable only in effective dev mode; otherwise fall back.
   if (page === 'dev' && !(window._devState && window._devState.mode === 'dev')) page = 'status';
   document.querySelectorAll('.page').forEach((s) => { s.hidden = s.dataset.page !== page; });
@@ -102,23 +103,20 @@ window.addEventListener('resize', function () { if (typeof setStickyOffsets === 
 // suppressed. Reused by the header #devToggle and the Settings tab #setDevToggle.
 function devToggleAction() {
   var st = window._devState || {};
-  if (!st.available) return;
-  if (!st.suppressed) {
-    lkConfirm({
-      heading: 'Suppress developer mode?',
-      detail: 'Dev surfaces (the diagnostics card and any dev panels) will hide, simulating user mode. Availability is unchanged — you can switch them back on from here any time.',
-      confirmLabel: 'Suppress',
-      onConfirm: function () {
-        lkApi('system/dev-suppress', {}, { source: 'dev' }).then(function (r) {
-          if (r) { notify({ msg: 'developer mode suppressed', level: 'ok', source: 'dev' }); poll(); }
-        });
-      },
-    });
-  } else {
-    lkApi('system/dev-enable', {}, { source: 'dev' }).then(function (r) {
-      if (r) { notify({ msg: 'developer mode enabled', level: 'ok', source: 'dev' }); poll(); }
-    });
-  }
+  const enable=st.mode!=='dev';
+  const action=enable?'dev-opt-in':'dev-suppress';
+  lkConfirm({
+    heading:enable?'Enable developer diagnostics?':'Turn off developer mode?',
+    detail:enable?'This service will show local paths, tool versions, redacted settings and request diagnostics to connected dashboards. Use on a trusted device. Git and credential protections stay active.':'Hides diagnostics for all connected dashboards. You can enable them again from Settings.',
+    confirmLabel:enable?'Enable locally':'Turn off',
+    onConfirm: async()=>{
+      const r=await lkApi('system/'+action,{confirm:true},{source:'dev'});
+      if(!r)return;
+      await poll();
+      if(location.hash==='#settings')await settingsEnter();
+      if(enable&&window._devState?.mode==='dev')location.hash='dev';
+    }
+  });
 }
 (function devToggleWire() {
   var dt = document.getElementById('devToggle');
@@ -297,8 +295,12 @@ async function poll(){
 
   // Persistent dev affordance: shown whenever dev is *available*, even while
   // suppressed, so it can always be switched back on from the UI. Availability
-  // (the DEV sentinel) is file-only; this control only flips suppression.
+  // is determined by a local opt-in or an existing legacy marker.
+  const firstStatus=!window._lastStatus;
   window._lastStatus = d;
+  const bash=!!d.capabilities?.usesBashrc;
+  document.querySelector('a[href="#bashrc"]').hidden=!bash;
+  if(location.hash==='#bashrc'&&!bash)location.hash='status';
   Harbour.status(d);
   window._devState = { available: !!d.devAvailable, suppressed: !!d.devSuppressed, mode: d.mode };
   window.DeskPanel?.status(d);
@@ -309,13 +311,15 @@ async function poll(){
     devT.className = 'devtoggle ' + (on ? 'on' : 'off');
     devT.textContent = on ? 'dev: on' : 'dev: off';
     devT.title = on
-      ? 'Developer mode is on — tap to suppress (hide dev surfaces)'
+      ? 'Developer mode is on — turn off diagnostics'
       : 'Developer mode available but suppressed — tap to enable';
   }
   var isDev = (d.mode === 'dev');
   // Dev nav item: visible only in effective dev mode (mirrors how dev surfaces gate).
   var navDev = document.getElementById('navDev');
   if (navDev) navDev.hidden = !isDev;
+  if(firstStatus&&((isDev&&location.hash==='#dev')||(bash&&location.hash==='#bashrc')))route();
+  window.LayaDiagnostics?.inspect(isDev);
   // If dev mode dropped while parked on the Dev page, route away.
   if (!isDev && location.hash === '#dev') { location.hash = '#status'; }
 
@@ -482,13 +486,11 @@ function settingsHTML(d) {
     + '</div>';
   var devState = window._devState || {};
   var devOn = devState.available && !devState.suppressed;
-  var dev = devState.available
-    ? ('<div class="card"><div class="card-h">Developer</div>'
+  var dev = ('<div class="card"><div class="card-h">Developer</div>'
         + '<div class="set-row"><span>Developer mode <i class="opt">dev surfaces &amp; diagnostics</i></span>'
         +   '<button type="button" class="devtoggle ' + (devOn ? 'on' : 'off') + '" id="setDevToggle">' + (devOn ? 'dev: on' : 'dev: off') + '</button></div>'
-        + '<p class="gmuted set-note">Same control as the header toggle — switch dev surfaces on or off. Availability (the DEV sentinel) is unchanged.</p>'
-        + '</div>')
-    : '';
+        + '<p class="gmuted set-note">Optional local diagnostics, layout checks, API activity, tool versions and a support report. Enable only on trusted services.</p>'
+        + '</div>');
   var rows = (d && d.paths || []).map(function (p) {
     return '<div class="set-path"><span class="set-plabel">' + esc(p.label) + '</span>'
       + '<span class="mono set-pval' + (p.exists ? '' : ' missing') + '">' + esc(p.path) + '</span></div>';
@@ -698,6 +700,11 @@ function integrityCard(d,epoch){
     '</div><button type="button" data-snapshot="'+i+'">'+
     (i?'Review staged':'Review working files')+' · '+r.checked+'</button></div>').join(''):
       '<p>'+esc(d.reviewError||'Refresh Git to review these files.')+'</p>')+'</section>';
+  if(reports.length&&!reports.some(r=>FileReview.needs(r))){
+    const details=document.createElement('details'),label=document.createElement('summary');
+    label.textContent='File integrity · no pending warnings';
+    details.append(label,box.firstElementChild);box.append(details);
+  }
   box.querySelectorAll('button').forEach(b=>b.onclick=()=>reviewSnapshot(reports[+b.dataset.snapshot],epoch));
 }
 
@@ -826,7 +833,7 @@ function wireRow(unit) {
   }
 }
 
-var GITSEL = {};      // untracked file -> 'leave' | 'commit' | 'ignore' (local until Commit)
+var useBatch=false, GITSEL = {};      // untracked file -> 'leave' | 'commit' | 'ignore' (local until Commit)
 
 var changeRequest = 0, fileViewRequest = 0, commitRequest = 0;
 async function gitLoadChanges() {
@@ -835,6 +842,21 @@ async function gitLoadChanges() {
   var d = await repoFetch('/api/git/changes?review=1').then(function (r) { return r.json(); }).catch(function () { return null; });
   if (epoch !== repoEpoch || request !== changeRequest) return;
   window._gitChanges = d;
+  const panel=document.getElementById('batchPlan'), details=document.getElementById('reviewFiles');
+  panel.replaceChildren();
+  const plan=d?.plan;
+  useBatch=!!(plan?.files.length && !plan.paused && !d.staged.length && !details.open && d.reports && plan.token);
+  details.hidden=!d?.repo;
+  if(plan){
+    const count=plan.files.length;
+    panel.innerHTML='<strong>'+esc(d.branch)+' · '+(d.staged.length?d.staged.length+' staged':count+' ready to stage')+'</strong>'+
+      '<p>'+(plan.paused?'Git operation in progress. Review conflicts before continuing.':d.staged.length?'Only staged files will be committed.': 'New files follow the current .gitignore, including pending edits. Already tracked changes and deletions are included.')+'</p>'+
+      (plan.excluded.length?'<details><summary>'+plan.excluded.length+' excluded from quick staging</summary>'+plan.excluded.map(x=>'<p>'+esc(x.file)+' · '+esc(x.reason)+'</p>').join('')+'</details>':'')+
+      (count&&!plan.paused&&!d.staged.length&&d.reports?'<button type="button" data-write class="clink">Stage '+count+' eligible files</button>':'');
+    const stage=panel.querySelector('button');
+    if(stage)stage.onclick=async()=>{stage.disabled=true;await gitPost('stage-reviewed',{token:plan.token},epoch);if(epoch===repoEpoch)gitLoadChanges();};
+    details.querySelector('summary').textContent='Review files · '+d.modified.length+' changed · '+d.untracked.length+' new · '+d.staged.length+' staged';
+  }else { details.hidden=false; details.open=true; }
   integrityCard(d,epoch);
   if (!d || !d.repo) {
     var canInit = !!(d && d.can_init && d.path);
@@ -936,6 +958,12 @@ function updateCommitSummary() {
     var s = GITSEL[f] || 'leave';
     if (s === 'commit') nCommit++; else if (s === 'ignore') nIgnore++; else nLeave++;
   });
+  if(useBatch){
+    sum.hidden=true;
+    cb.disabled=false;
+    cb.textContent='Stage & commit '+d.plan.files.length;
+    return;
+  }
   var willCommit = d.staged.length + nCommit;
   if (sum) {
     if (willCommit || nIgnore || nLeave) {
@@ -1348,6 +1376,13 @@ function renderHistory() {
 function gitEnter() { gitLoadChanges(); gitLoadLog(); }
 
 (function gitWire() {
+  const details=document.getElementById('reviewFiles');
+  details.addEventListener('toggle',()=>{
+    const d=window._gitChanges;
+    if(!d?.plan)return;
+    useBatch=!details.open&&!Object.keys(GITSEL).length&&!d.staged.length&&!d.plan.paused&&!!d.plan.files.length&&!!d.reports&&!!d.plan.token;
+    updateCommitSummary();
+  });
   document.querySelectorAll('.gtab').forEach(function (t) {
     t.addEventListener('click', function () {
       var name = t.dataset.gtab;
@@ -1355,7 +1390,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
       document.querySelectorAll('.gpanel').forEach(function (p) { p.hidden = p.dataset.gpanel !== name; });
     });
   });
-  document.getElementById('commitBtn').addEventListener('click', function () {
+  document.getElementById('commitBtn').addEventListener('click', async function () {
     var epoch = repoEpoch;
     var d = window._gitChanges;
     // Defensive: if the changes state isn't loaded for any reason, fall back to a
@@ -1365,6 +1400,17 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
       var m0 = document.getElementById('commitMsg').value.trim();
       if (!m0) { gitToast('enter a commit message', false); return; }
       applyDecisions([], [], m0, epoch);
+      return;
+    }
+    if(useBatch){
+      const msg=document.getElementById('commitMsg').value.trim();
+      if(!msg){gitToast('Enter a commit message.',false);return;}
+      const button=document.getElementById('commitBtn');
+      button.disabled=true;
+      try{
+        const result=await gitPost('stage-reviewed',{token:d.plan.token},epoch);
+        if(epoch===repoEpoch&&result?.commitReview)await applyDecisions([],[],msg,epoch,result.commitReview);
+      }finally{if(epoch===repoEpoch)gitLoadChanges();}
       return;
     }
     var commits = [], ignores = [];
@@ -1398,7 +1444,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
   });
 
   // Apply the untracked decisions (ignore-adds + stage), then optionally commit.
-  async function applyDecisions(commits, ignores, msg, epoch) {
+  async function applyDecisions(commits, ignores, msg, epoch, stagedReview) {
     for (var i = 0; i < ignores.length; i++) {
       var ri = await filesPost('ignore-add', { path: ignores[i] }, epoch);
       if (!ri || !ri.ok) return;
@@ -1413,6 +1459,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     if (msg === null) { gitLoadChanges(); return; } // ignore-only path
     const current=await repoFetch('/api/git/changes?review=1').then(r=>r.json()).catch(()=>null);
     if(epoch!==repoEpoch)return;
+    if(stagedReview && stagedReview!==current?.commitReview){gitToast('Staging changed. Review again.',false);return;}
     if(!current?.commitReview||!current.reports){
       gitToast(current?.reviewError||'Cannot verify the staged files. Refresh Git.',false);return;
     }
@@ -1420,7 +1467,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     const approval=FileReview.needs(report)?await reviewSnapshot(report,epoch,'Commit'):'';
     if(approval===false){gitLoadChanges();return;}
     var r = await gitPost('commit', {message:msg,commitReview:current.commitReview,integrityConfirm:approval}, epoch);
-    if (r) { document.getElementById('commitMsg').value = ''; notify({ msg: 'committed', level: 'ok', source: 'git' }); gitLoadChanges(); gitLoadLog(); }
+    if (r) { document.getElementById('commitMsg').value = ''; notify({ msg: 'Committed locally. Review Sync before pushing.', level: 'ok', source: 'git' }); window.LayaAttention?.refresh('refresh'); location.hash='sync'; }
     else { gitLoadChanges(); }
   }
   var undoTrack = document.getElementById('undoTrack');
@@ -1518,7 +1565,9 @@ function repoChanged(active) {
   });
   document.getElementById('commitBtn').disabled = true;
   document.getElementById('commitMsg').value = '';
-  window._gitChanges = null; GITSEL = {};
+  window._gitChanges = null; GITSEL = {}; useBatch=false;
+  document.getElementById('batchPlan').replaceChildren();
+  document.getElementById('reviewFiles').open=false;
   H.commits = []; H.busy = false; H.skip = 0; H.done = false;
   SYNC.last = null; SYNC.lastInc = []; SYNC.lastOut = []; SYNC.lastBr = {local: [], remote: []};
   SYNC.pullMsg = SYNC.pushMsg = null;
@@ -1696,7 +1745,7 @@ function linkRepo(id, name) {
   });
 }
 
-async function switchRepo(p) {
+async function switchRepo(p, destination) {
   if (repoChangeBusy) return;
   repoChangeBusy = true;
   var res = await fetch('/api/repo', {
@@ -1705,7 +1754,16 @@ async function switchRepo(p) {
   repoChangeBusy = false;
   if (res && res.ok) {
     repoSelected(res.active);
-    return;
+    if(destination){location.hash=destination;}
+    else if(['#repos','#status',''].includes(location.hash)){
+      const scope=repoEpoch;
+      const changed=await repoFetch('/api/git/changes').then(r=>r.json()).catch(()=>null);
+      if(scope===repoEpoch&&['#repos','#status',''].includes(location.hash)&&changed?.repo){
+        if(changed.modified.length||changed.staged.length||changed.untracked.length)location.hash='git';
+        else if(changed.ahead||changed.behind||window.LayaAttention?.pending(res.active))location.hash='sync';
+      }
+    }
+    return true;
   }
   // Couldn't switch: if the target is a real folder without git — or a new path —
   // offer to create a repo there rather than dead-ending. Covers both selecting a
@@ -1806,6 +1864,7 @@ var QS = { items: [], filtered: [], sel: 0, release: null };
 function qsBuildItems() {
   var items = PAGES.filter(function (p) {
     // The Dev page is reachable only in effective dev mode (mirrors route()).
+    if (p === 'bashrc') return !!window._lastStatus?.capabilities?.usesBashrc;
     if (p === 'dev') return !!(window._devState && window._devState.mode === 'dev');
     return true;
   }).map(function (p) {
@@ -2027,6 +2086,7 @@ function renderReposTab() {
     : '<div class="gmuted">No repositories yet. <b>Add</b> one above (an existing folder, or create a new git).</div>';
   body.innerHTML = '<div class="repo-section"><div class="card-h">Repositories <span class="gmuted">' + repos.length + '</span></div>' + cards + '</div>';
   wireReposTab(body);
+  window.LayaAttention?.paint();
 }
 
 function wireReposTab(body) {
@@ -2691,6 +2751,7 @@ async function syncPost(action, body, quiet) {
     if (!res.ok && quiet) return {ok: false, output: j.output || j.reason || j.error || ('HTTP ' + res.status)};
     if (res.status === 423) { syncToast('locked — aider is running', false); return null; }
     if (!res.ok) { syncToast('failed: ' + (j.error || j.output || res.status), false); return null; }
+    if(j.ok&&['apply','fetch','push','pull','switch','github-setup'].includes(action))window.LayaAttention?.refresh('refresh');
     return j; // may carry ok:false (e.g. ff refused) with real output — caller decides
   } catch (e) { if (quiet) return {ok: false, output: 'The server did not respond.'}; syncToast('server error', false); return null; }
 }
@@ -4418,8 +4479,9 @@ async function loadSecurity(preserveEdits) {
   document.getElementById('scPatterns').textContent = 'Also scans for: ' + (snap.patterns || []).join(', ') + ', and non-local IPs.';
   document.getElementById('scScanAll').checked = !!snap.scanAll;
   renderSecRepos(snap);
-  var anyAuth = (snap.repos || []).some(function (r) { return r.authorized; });
-  document.getElementById('scRunAll').hidden = !(snap.scanAll && anyAuth);
+  const count=(snap.repos||[]).length;
+  document.getElementById('scRunAll').disabled = !snap.scanAll || !count;
+  document.getElementById('scanWhy').textContent = !count?'Add repositories first.':snap.scanAll?count+' managed · no individual checks required':'Enable scan all above first.';
 }
 
 function renderSecRepos(snap) {
@@ -4463,7 +4525,10 @@ function renderScanResults(data) {
 
 async function secRunScan(scope, path) {
   document.getElementById('scResults').innerHTML = '<div class="gmuted">scanning…</div>';
+  const all=document.getElementById('scRunAll');
+  all.disabled=true;
   var r = await secPost('run', { scope: scope, path: path }, { returnError: true });
+  all.disabled=!SEC.snap?.scanAll||!SEC.snap?.repos?.length;
   if (!r || r.ok === false) {
     document.getElementById('scResults').innerHTML = '<div class="gmuted">' + esc((r && (r.detail || r.error)) || 'scan failed') + '</div>';
     return;
@@ -5792,6 +5857,7 @@ function devInDevMode() { return !!(window._devState && window._devState.mode ==
 
 function devEnter() {
   DEV.open = true;
+  window.LayaDiagnostics?.draw();
   // Surface the API call log into this page's render target.
   if (window.lkRenderApiLog) window.lkRenderApiLog();
   devRenderErrors();

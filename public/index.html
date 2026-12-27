@@ -46,7 +46,7 @@
 <div class="drawer-head">Manage</div><a class="nav-item" href="#servers" title="Servers" aria-label="Servers"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v7H3zM3 14h18v7H3z M7 6.5h.1 M7 17.5h.1"/></svg><span>Servers</span></a>
 <a class="nav-item" href="#security" title="Security" aria-label="Security"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M7.5 12l3 3 6-6"/></svg><span>Security</span></a>
 <a class="nav-item" href="#system" title="System" aria-label="System"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 13h5l3-10 4 18 3-8h5"/></svg><span>System</span></a>
-<a class="nav-item" href="#bashrc" title="Bashrc" aria-label="Bashrc"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg><span>Bashrc</span></a>
+<a class="nav-item" href="#bashrc" hidden title="Bashrc" aria-label="Bashrc"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg><span>Bashrc</span></a>
 <a class="nav-item" href="#dev" title="Developer" aria-label="Developer" id="navDev" hidden><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 19v3m6-3v3"/></svg><span>Developer</span></a>
 <a class="nav-item" href="#settings" title="Settings" aria-label="Settings"><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h11m4 0h1M4 12h1m4 0h11M4 19h9m4 0h3 M15 3h4v4h-4zM5 10h4v4H5zM13 17h4v4h-4z"/></svg><span>Settings</span></a>
 </div>
@@ -133,9 +133,12 @@
     </div>
 
     <div class="gpanel" data-gpanel="changes">
-      <p class="page-intro">Select changes to stage them. For new files, choose <b>Commit</b>, <b>Ignore</b> (adds to <code>.gitignore</code>) or <b>Leave</b>.</p>
+      <div id="batchPlan" class="review-plan"></div>
       <div id="gitStub"></div>
-      <div class="files" id="gitFiles"><div class="gmuted">loading…</div></div>
+      <details id="reviewFiles"><summary>Review files and individual staging</summary>
+        <p class="page-intro">Stage individual tracked files or choose Commit, Ignore or Leave for new files. An existing staged selection is preserved.</p>
+        <div class="files" id="gitFiles"><div class="gmuted">loading…</div></div>
+      </details>
       <div class="commit-summary" id="commitSummary" role="status" aria-live="polite" hidden></div>
       <div class="commitbox">
         <input class="msg" id="commitMsg" placeholder="commit message" data-write>
@@ -381,9 +384,9 @@
 
     <div class="card">
       <div class="card-h">Run a scan
-        <button class="clink" id="scRunAll" data-write hidden>scan all repos</button>
+        <button class="clink" id="scRunAll" data-write disabled>Scan all repositories now</button><span id="scanWhy" class="gmuted"></span>
       </div>
-      <div id="scResults"><div class="gmuted">authorize a repo, then use its <b>scan</b> button.</div></div>
+      <div id="scResults"><div class="gmuted">Use a repository’s Scan button or enable Scan all above.</div></div>
     </div>
   </section>
   <section class="page" data-page="system" hidden>
@@ -396,7 +399,13 @@
     <div id="sysProcs"><div class="gmuted">loading…</div></div>  </section>
 
   <section class="page" data-page="dev" hidden>
-    <p class="page-intro">Read-only diagnostics for this installation. Use the developer toggle to hide these controls.</p>
+    <p class="page-intro">Developer diagnostics · local checks only. Review details before sharing.</p>
+    <div class="card dev-card">
+      <div class="card-h">Build and display <button class="clink" id="devCopyReport">Copy support report</button></div>
+      <div id="devHealth"></div>
+      <label><input id="devLayout" type="checkbox"> Highlight clipped results on visible pages</label>
+      <div id="devClipboard" role="status"></div>
+    </div>
 
     <div class="card dev-card">
       <div class="card-h">Environment &amp; paths <button class="clink" id="devInfoRefresh">refresh</button></div>
@@ -545,5 +554,6 @@
 <link rel="stylesheet" href="setup.css">
 <script src="setup.js" defer></script>
 <script src="app.js"></script>
+<script src="attention.js"></script>
 </body>
 </html>

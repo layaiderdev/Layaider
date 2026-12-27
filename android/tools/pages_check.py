@@ -16,7 +16,8 @@ REQUIRED = ("index.html", "desktop.js", "desktop.css", "palette.js", "colours.js
 def expected(root):
     files = {n: (root / n).read_bytes() for n in REQUIRED}
     if (not all(files.values()) or b'desktop.js' not in files["index.html"]
-            or b'__RELEASE__' in files["sw.js"] or json.loads(files["manifest.json"])["start_url"] != "./"):
+            or b'__RELEASE__' in files["sw.js"] or any(json.loads(files["manifest.json"]).get(k)!=v for k,v in
+                (("id","/Layaider/"),("start_url","./"),("scope","./")))):
         raise ValueError("Incomplete desktop build. Use desktop/build.py site.")
     files[""] = files["index.html"]
     return files

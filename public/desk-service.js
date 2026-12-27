@@ -1,7 +1,7 @@
 /* Shared workspace views for the selected Layaider server. */
 'use strict';
 window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
-                       notify,reload,head,select,advanced,ctx}) => {
+                       notify,reload,head,select,advanced,ctx,navigate}) => {
   const source = () => JSON.stringify([ctx.port, ctx.boot, ctx.active]);
   const more = (key='serverRepos',label='Server repositories') => btn('svc-advanced',label,'link',key);
   const server = () => badge('Server', 'server');
@@ -128,8 +128,11 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       (changes.reports?card('File integrity review',changes.reports.map((r,i)=>
         row(i?'Staged for commit':'Working files',FileReview.summary(r),btn('svc-integrity','Review','link',i))).join('')):
         changes.reviewError?hint(changes.reviewError,true):'')+
-      card('Changes',working || hint('No unstaged changes.'),badge(changes.modified.length + changes.untracked.length)) +
-      card('Staged',staged ? staged + actions(button('commit','Review commit')) : hint('Stage a file to include it in the next commit.'),
+      card('Changes', (changes.plan?.files.length&&!staged&&!changes.plan.paused?
+        hint('New files follow the current .gitignore. Tracked changes and deletions are included.')+actions(button('batch','Stage '+changes.plan.files.length+' files',changes.plan.token)):'')+
+        (changes.plan?.excluded.length?hint(changes.plan.excluded.length+' excluded from quick staging.',true):'')+
+        (working?'<details><summary>Review individual files</summary>'+working+'</details>':hint('No unstaged changes.')),badge(changes.modified.length + changes.untracked.length)) +
+      card('Staged',staged ? '<details><summary>Review staged files</summary>'+staged+'</details>' + actions(button('commit','Review commit')) : hint('Stage a file to include it in the next commit.'),
         badge(changes.staged.length)) + '</div>' +
       card('Recent commits',history(log.commits) || hint('No commits yet.')) + '</div>';
   }
@@ -149,7 +152,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
     if (!s.name || !s.email) return identity(s);
     if (!before.staged.length) throw new Error('Stage files before committing.');
     prompt('Commit on ' + before.branch, row(path(),author(s),server()) +
-      join(before.staged,item => row(item.file,item.add == null ? 'Binary' : '+' + item.add + '  −' + item.del)) +
+      '<details><summary>'+before.staged.length+' staged files</summary>'+join(before.staged,item => row(item.file,item.add == null ? 'Binary' : '+' + item.add + '  −' + item.del))+'</details>' +
       field('svc-message','Commit message'), 'Commit staged files', async () => {
         const message = required('svc-message','a commit message');
         if (message.length > 500) throw new Error('Keep the message to 500 characters.');
@@ -162,6 +165,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
         if(approval===false)return false;
         await post('git/commit',{message,commitReview:before.commitReview,integrityConfirm:approval});
         await finish('Committed on ' + before.branch);
+        await navigate('sync');
       });
   }
   function identity(s) {
@@ -259,6 +263,10 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
     }
     pending = null;
     switch (act) {
+      case 'svc-batch':
+        await post('git/stage-reviewed',{token:arg});
+        await reload();
+        return commit();
       case 'svc-new': return init();
       case 'svc-clone': return github(true);
       case 'svc-setup': return github(false);

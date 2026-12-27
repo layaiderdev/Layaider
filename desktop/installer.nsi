@@ -12,7 +12,7 @@ Icon "payload\desktop\layaider.ico"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "Open desktop setup and choose the IP, port and repository folder"
+!define MUI_FINISHPAGE_RUN_TEXT "Open Layaider using saved settings or set up this PC"
 !define MUI_FINISHPAGE_RUN_FUNCTION Setup
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -54,7 +54,7 @@ Function un.onInit
 FunctionEnd
 
 Function Setup
-  Exec '"$NewRoot\py\pythonw.exe" -B -X utf8 "$NewRoot\desktop\host.py" settings'
+  Exec '"$NewRoot\py\pythonw.exe" -B -X utf8 "$NewRoot\desktop\host.py" open'
 FunctionEnd
 
 !macro StopDesktop

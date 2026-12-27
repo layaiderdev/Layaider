@@ -72,7 +72,7 @@ NEVER_COMMIT_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
 _KEY_SUFFIXES = (".pem", ".key", ".pfx", ".p12")
 
 
-def _commit_block_reason(rel):
+def _commit_block_reason(rel, repo=None):
     """Return a human reason if ``rel`` must never be committed, else None."""
     base = rel.rsplit("/", 1)[-1]
     low = base.lower()
@@ -81,9 +81,9 @@ def _commit_block_reason(rel):
     if low.endswith(_KEY_SUFFIXES):
         return base + " looks like a private key/certificate and must never be committed"
     # *.env (prod.env, staging.env, …) but allow the safe templates.
-    if low.endswith(".env") and low not in (".env.example", ".env.sample"):
+    if (low.endswith(".env") or low.startswith(".env.")) and low not in (".env.example", ".env.sample", ".env.template"):
         return base + " looks like an environment/secrets file and must never be committed"
-    if base in NEVER_COMMIT_SELF and _is_self_repo():
+    if base in NEVER_COMMIT_SELF and (_is_self_repo() if repo is None else Path(repo).resolve() == Path(config.install_path()).resolve()):
         return base + " is a Layaider config/secret file and is gitignored in this repo"
     return None
 
@@ -142,10 +142,57 @@ def git_status():
     }
 
 
+def _stage_plan(changes):
+    """Use Git's working-tree excludes, including a pending .gitignore."""
+    root = Path(config.active_repo())
+    paths = sorted(set([v["file"] for v in changes["modified"]] + changes["untracked"]))
+    blocked, eligible, stats = [], [], []
+    for name in paths:
+        reason = _commit_block_reason(name)
+        path = root / name
+        if not valid_file(name) or path.is_absolute() and not path.is_relative_to(root):
+            reason = "Review this filename in Git"
+        if not reason:
+            try:
+                st = path.lstat()
+                if not path.is_file() or path.is_symlink():
+                    reason = "Review this link or directory separately"
+                stats.append((name,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
+            except FileNotFoundError:
+                stats.append((name,None))
+            except OSError:
+                reason = "Cannot read this file"
+        if reason:
+            blocked.append({"file":name,"reason":reason})
+        else:
+            eligible.append(name)
+    index = changes.get("commitReview")
+    token = hashlib.sha256(json.dumps([index,stats]).encode()).hexdigest() if index else ""
+    return {"files":eligible,"excluded":blocked,"token":token,
+            "paused":bool(_operation_in_progress(str(root)) or sh(["git","ls-files","-u"]))}
+
+
+def _stage_reviewed(body):
+    current = git_changes()
+    if not current.get("repo"):
+        return 409, {"ok":False,"error":"Select a repository."}
+    plan = _stage_plan(current)
+    if (plan["paused"] or not plan["token"] or body.get("token") != plan["token"]
+            or current["staged"] or not plan["files"]):
+        return 409, {"ok":False,"error":"Files or staging changed. Refresh Git and review the selection."}
+    data = b"".join(p.encode("utf-8")+b"\0" for p in plan["files"])
+    result = subprocess.run(["git","--literal-pathspecs","add","--pathspec-from-file=-","--pathspec-file-nul"],
+                            cwd=config.active_repo(),input=data,capture_output=True,timeout=90)
+    if result.returncode:
+        return 409, {"ok":False,"error":"Could not stage the review. Refresh Git and check permissions and ignore rules."}
+    return 200, {"ok": True, "commitReview":_commit_review()}
+
+
 def review_changes():
     changes = git_changes()
     if changes.get("repo"):
         try:
+            changes["plan"] = _stage_plan(changes)
             review = integrity.Review()
             changes["reports"] = [review.scan("working"), review.scan("staged")]
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -1889,6 +1936,8 @@ def do_write(action, body):
     f = body.get("file")
     h = body.get("hash")
 
+    if action == "stage-reviewed":
+        return _stage_reviewed(body)
     if action == "stage":
         if not valid_file(f):
             return 400, {"ok": False, "error": "bad file"}

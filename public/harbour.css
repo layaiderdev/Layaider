@@ -366,3 +366,64 @@ body.live-zen #dock,body.live-zen #drawer{display:none}
 .desktop-actions [data-control=stop]{background:var(--bad-bg);color:var(--bad)}
 .desktop-actions :disabled{opacity:.6;cursor:default}
 .desktop-actions [hidden]{display:none}
+
+/* Repository review and the Git / Sync queues */
+.nav-item:has(.attention-count){position:relative}
+.attention-count,.repo-number{display:grid;place-items:center;background:var(--nav-selection);color:var(--nav-active);min-width:1.65em;min-height:1.65em;font-size:.8rem;border-radius:1em;padding-inline:5px;margin-left:auto}
+.here-pending .attention-count{background:var(--accent);color:var(--on-accent)}
+#dock .attention-count{position:absolute;right:6%;top:0}
+.attention-line{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;margin-block:10px;min-width:0}
+.attention-line small,.attention-pop small{color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+.attention-line label{display:flex;align-items:center;gap:6px;font-size:.86rem}
+.attention-pop{position:fixed;z-index:90;width:min(350px,calc(100vw - 16px));max-height:min(70dvh,520px);padding:14px;overflow:auto;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 32px var(--shadow-color)}
+.attention-pop>strong{padding:5px 8px;display:block}
+.attention-pop .clink{display:grid;text-align:left;width:100%;padding:10px;gap:3px;border:0;border-radius:9px;white-space:normal;overflow-wrap:anywhere}
+.attention-pop .clink:hover,.attention-pop .selected{background:var(--tint)}
+.review-plan,#reviewFiles{border:1px solid var(--line);border-radius:14px;background:var(--surface);padding:14px;margin:12px 0;overflow-wrap:anywhere}
+.review-plan:empty{display:none}
+.review-plan p{margin:6px 0;color:var(--muted);font-size:.9rem}
+.review-plan button{margin-top:6px}
+#reviewFiles summary,.review-plan summary{cursor:pointer;font-weight:650}
+#reviewFiles .files{padding:0}
+#devHealth,#devClipboard{white-space:pre-wrap;overflow-wrap:anywhere;font: .86rem/1.65 var(--mono);margin-block:10px}
+.layout-flag{outline:2px solid var(--warn)!important;outline-offset:-2px}
+.page :is(.repo-name,.repo-path,.dfname,.sc-repo-name,.sc-find,.sc-res-h,.srvmeta .mono,.conn-preview,.conn-result,.fname,.syncstate,.set-pval,.auth-meta,.state-text,.git-init-path,.kv dd,.kv dt,.dev-tools td,.dev-json,.ir-line,.repo-branch,.devnote,.sync-result,.gmuted,.fgroup-h,.card-h){min-width:0;overflow-wrap:anywhere;word-break:normal;white-space:normal}
+.page :is(.dev-json,.srv-logs,.conn-result,.sync-result,.sc-find pre){white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.page .kv{grid-template-columns:fit-content(38%) minmax(0,1fr);align-items:baseline}
+.page :is(.set-row,.sc-repo,.sc-res-h,.sync-pin,.repo-head,.fgroup-h,.dev-probe,.desktop-actions,.sc-actions,.desktop-server,.card-h){flex-wrap:wrap;row-gap:8px}
+.page :is(.set-row,.sync-pin,.repo-head,.desktop-server,.card-h,.sc-repo,.sc-res-h,.fgroup-h,.conn-actions)>*{min-width:0;max-width:100%}
+.page .set-row>span:first-child{flex:1 1 180px}
+.page .commitbox{display:flex;flex-flow:row wrap;gap:8px}
+.page .commitbox .msg{flex:1 1 220px;min-width:0}
+.page .commitbox .commit{white-space:normal;min-height:44px;width:auto}
+.page .commitbox .msg{min-height:44px}
+.page :is(.pcmd,.barlabel){white-space:normal;overflow-wrap:anywhere;word-break:normal;text-align:left;line-height:1.48}
+.page .pcmd{max-height:7.5em;overflow:auto}
+.page .barlabel{max-width:30%}
+#gitStub>details{font-size:.9rem;color:var(--muted);padding:4px}
+#gitStub>details summary{cursor:pointer}
+#gitStub>details[open] summary{margin-bottom:9px}
+.page .dev-tools{width:100%;table-layout:fixed}
+.page .dev-tools td{vertical-align:top}
+.page .dev-tools th{overflow-wrap:anywhere}
+#scRunAll{min-height:44px}
+#scRunAll:disabled{opacity:.65;cursor:not-allowed}
+#scanWhy{display:block;flex:1 1 160px;font-size:.84rem}
+@media(min-width:761px) and (max-width:1100px){
+.drawer .attention-count{position:absolute;right:0;top:0}
+}
+@media(max-width:560px){
+ .page .commitbox .commit{flex:1 1 100%}
+ .page .desktop-server.harbour-card{align-items:stretch;flex-direction:column}
+ .page .desktop-actions{justify-content:flex-start}
+ .page .funit.untracked3 .frow{grid-template-columns:minmax(0,1fr)}
+ .page .funit.untracked3 .fmain{grid-row:1}
+ .page .fmain{flex-wrap:wrap;gap:5px}
+ .page .fmain .fname{flex:1 1 110px;text-align:left}
+ .page :is(.dev-card,.sync-group,.repo-card,.files,.fgroup,.commitbox,.card){min-width:0;max-width:100%}
+ .page .sc-repo label{flex:1 1 140px}
+ .page .kv{column-gap:8px}
+}
+
+.desktop-server label{display:flex;align-items:flex-start;gap:7px;line-height:1.45;font-size:.9rem}
+.desktop-server label input{flex:none;margin:.12em 0}

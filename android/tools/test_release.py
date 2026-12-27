@@ -127,13 +127,15 @@ class ReleaseTests(unittest.TestCase):
           for(const k of DeskNav.toolKeys){
             assert.equal(access(k),false,k);
             assert(DeskNav.details(k,s).includes('Setup guide'));
-            assert(DeskNav.sidebar(s,'home').includes('data-go="'+k+'"'));
+            assert.equal(DeskNav.sidebar(s,'home').includes('data-go="'+k+'"'), k!=='bashrc');
           }
           for(const k of ['files','git','sync'])assert(access(k));
           s.enabled=s.online=s.compatible=true;
           s.status={aider:{active:false}};
           assert(!access('live')&&!access('aider'));
           const caps=s.status.capabilities={panelVersion:1,tmux:false,repo:true,git:true,shell:true,aider:true,blueprintReady:false};
+          caps.usesBashrc=true;assert(DeskNav.sidebar(s,'home').includes('data-go="bashrc"'));
+          caps.usesBashrc=false;assert(!DeskNav.sidebar(s,'home').includes('data-go="bashrc"'));
           assert(access('aider')&&access('system')&&!access('live')&&!access('chathistory'));
           s.serverCopy=true;s.active='/sample';
           assert(access('chathistory')&&!access('live')&&!access('dev'));

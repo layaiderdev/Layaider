@@ -124,6 +124,69 @@ async function run(fn){
   }
 }
 function menu(open){document.body.classList.toggle('menu',open);$('veil').hidden=!open;}
+const overview=new Map();
+const flyout=document.createElement('aside');
+flyout.id='projectFlyout';flyout.hidden=true;
+document.body.append(flyout);
+let flyTimer;
+const hideSoon=()=>{clearTimeout(flyTimer);flyTimer=setTimeout(()=>{flyout.hidden=true;},250);};
+flyout.onpointerenter=()=>clearTimeout(flyTimer);
+flyout.onpointerleave=hideSoon;
+flyout.onclick=()=>{flyout.hidden=true;};
+document.addEventListener('keydown',event=>{if(event.key==='Escape')flyout.hidden=true;});
+document.addEventListener('pointerdown',event=>{if(!flyout.contains(event.target))flyout.hidden=true;});
+function openQueue(node,tab){
+  const rows=catalogue().filter(r=>overview.get(keyOf(r))?.[tab==='git'?'changes':'sync']);
+  if(!rows.length)return;
+  clearTimeout(flyTimer);
+  flyout.innerHTML='<strong>'+E(nav[tab][0])+' · '+rows.length+'</strong>'+rows.map(r=>
+    btn('jump-'+tab,keys[r.kind]+' · '+leaf(r.path)+' · '+labelFor(overview.get(keyOf(r))),'',keyOf(r))).join('');
+  flyout.hidden=false;
+  const pos=node.getBoundingClientRect();
+  flyout.style.top=Math.max(5,Math.min(innerHeight-flyout.offsetHeight-6,pos.top))+'px';
+  flyout.style.left=Math.min(innerWidth-flyout.offsetWidth-6,pos.right+4)+'px';
+}
+function labelFor(r){
+  if(!r)return '';
+  return [r.changes?r.changes+' to review':'',r.sync,r.issue].filter(Boolean).join(' · ');
+}
+function refreshMarkers(){
+  for(const tab of ['git','sync']){
+    const count=catalogue().filter(r=>overview.get(keyOf(r))?.[tab==='git'?'changes':'sync']).length;
+    document.querySelectorAll('[data-route="'+tab+'"]').forEach(node=>{
+      node.onpointerenter=e=>{if(e.pointerType==='mouse')openQueue(node,tab);};
+      node.onpointerleave=hideSoon;
+      node.querySelector('.repo-number')?.remove();
+      if(!count)return;
+      const n=document.createElement('b');n.className='repo-number';n.textContent=count;
+      n.setAttribute('aria-label',count+' repositories pending');node.append(n);
+    });
+  }
+}
+async function checkProjects(live,serverOnly=false){
+  await directory();
+  if(active()){
+    try{
+      const data=await apiAt(server,'attention',{mode:live?'refresh':'local'});
+      for(const r of data.repos){
+        const sync=r.action||(r.ahead&&r.behind?'Diverged':r.ahead?r.ahead+' ahead':r.behind?r.behind+' behind':r.fetch?'Fetch':'');
+        overview.set(keyOf({kind:'server',site:number,path:r.path}),{changes:r.changes,sync,issue:r.checking?'Checking GitHub…':r.issue||r.source});
+      }
+      if(data.repos.some(r=>r.checking))setTimeout(()=>{if(!busy&&current==='repos')run(()=>checkProjects(false,true));},4000);
+    }catch{for(const r of catalogue().filter(x=>x.kind==='server'))overview.set(keyOf(r),{issue:'Check the matching server version'});}
+  }
+  if(!serverOnly)for(const r of catalogue().filter(x=>x.kind==='phone')){
+    const key=keyOf(r);
+    if($('checkNote'))$('checkNote').textContent='Checking '+r.path;
+    try{
+      const v=await rpc('overview',{...phoneRef(r.path,null),online:live});
+      const sync=live?[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
+      overview.set(key,{changes:v.changes,sync,issue:v.issue||(!v.linked?'Local only':live?'Compared':'Local check')});
+    }catch{overview.set(key,{issue:'Folder unavailable'});}
+  }
+  await reload(false);
+  if($('checkNote'))$('checkNote').textContent='Checked '+new Date().toLocaleTimeString();
+}
 function chrome(){
   const access=availability();
   const rail='<div class="brand">'+I('layers',28)+' Layaider</div>'+navigation.sidebar(access,current)+
@@ -134,6 +197,7 @@ function chrome(){
     if(focus)$('rail').querySelector('[data-route="'+focus+'"]')?.focus({preventScroll:true});
   }
   $('tabs').innerHTML=navigation.dock(access,current);
+  refreshMarkers();
   $('menu').innerHTML=I('menu');
   $('switcher').innerHTML=I(selected?(isPhone()?'phone':'server'):'repo',17)+'<b>'+E(title())+'</b>'+(selected?source(selected):'')+I('chev',14);
   const unread=notes.filter(n=>!n.read).length;
@@ -177,7 +241,7 @@ function accessInfo(key){
   }else{
     if(navigation.forRepo.includes(key)&&(!s.serverCopy||status.capabilities.repo===false))jump.push(go('repos','Choose server copy'));
     if(key==='live'&&!aider)jump.push(go('aider','Aider setup'));
-    if(key==='dev'&&status.devSuppressed)jump.push(go('serviceSettings','Server settings'));
+    if(key==='dev')jump.push(go('serviceSettings','Server settings'));
     if(key==='live'&&state.label==='Check Aider')jump.push(btn('shellCheck','Check in Live'));
     if(key!=='services')jump.push(go('services','All checks'));
     if(state.open&&navigation.isTool(key))jump.push(go(key,'Open '+nav[key][0],'primary'));
@@ -221,7 +285,7 @@ function commonTools(){
 function toolsPage(){
   return head('Tools','Tap a grey tool to see what it needs.',go('services','Check connections','','activity'))+
     group('Assistant',navigation.groups[1][1],aider?'Aider is running.':online?'Configure Aider before launching a session.':'Requires a Layaider service.')+
-    group('Server',navigation.groups[2][1],online?'Connected to '+(native?'127.0.0.1:'+number:location.host):enabled?'Server unavailable':'Connection off')+
+    group('Server',navigation.groups[2][1].filter(k=>k!=='bashrc'||status?.capabilities?.usesBashrc),online?'Connected to '+(native?'127.0.0.1:'+number:location.host):enabled?'Server unavailable':'Connection off')+
     card('Setup & recovery','<p>Install optional services, check this device, configure startup and restore backups.</p>'+
       actions(btn('guide','Open setup','primary'),btn('guide','Health & backups','','health')));
 }
@@ -229,7 +293,7 @@ function service(ctx){
   return window.ServiceDesk({api:(path,body)=>{
     required(active()&&same(ctx,server),'The server or its selected repository changed. Reconnect and select it again.');
     return apiAt(ctx,path,body);
-  },E,I,btn,card,row,actions,hint,badge,field,dialog,close,value,notify,reload,head,select,advanced:enterPanel,ctx});
+  },E,I,btn,card,row,actions,hint,badge,field,dialog,close,value,notify,reload,head,select,advanced:enterPanel,ctx,navigate});
 }
 function catalogue(){
   return (native?dir.folders.map(path=>({kind:'phone',site:dir.workspace,path})):[]).concat(cached.map(r=>({kind:'server',path:r.path,site:String(number),branch:r.branch})));
@@ -287,7 +351,7 @@ async function background(){
     await run(()=>reload(false));
   }
 }
-async function select(path){
+async function select(path,destination){
   const was=server;
   await probe();
   required(active(),'Connect to the updated Layaider server first.');
@@ -301,16 +365,24 @@ async function select(path){
   required(active()&&server.boot===ctx.boot&&server.active===path,'The server could not confirm the selected repository.');
   bound={...server};svc=service(bound);
   remember({kind:'server',path,site:String(number)});
-  close();await navigate('home');
+  close();const row=overview.get(ident());
+  let next=destination;
+  if(!next){
+    const files=await apiAt(server,'git/changes').catch(()=>null);
+    next=files?.modified?.length||files?.staged?.length||files?.untracked?.length?'git':files?.ahead||files?.behind||row?.sync?'sync':'home';
+  }
+  await navigate(next);
 }
 async function directory(){
   if(!native)return;
   try{dir=await rpc('directory');folderError='';}catch(e){folderError=e.message;dir={folders:[],label:''};}
 }
-async function choosePhone(name){
+async function choosePhone(name,destination){
   await directory();required(dir.folders.includes(name),'Refresh the phone folder first.');
   remember({kind:'phone',site:dir.workspace,path:name});
-  close();await navigate('home');
+  close();
+  const info=await rpc('overview',phoneRef(name,null)).catch(()=>null);
+  await navigate(destination||(info?.changes?'git':overview.get(ident())?.sync?'sync':'home'));
 }
 
 
@@ -374,7 +446,7 @@ function repoRows(recentOnly=false){
     .slice(0,recentOnly?4:all.length).map(r=>{
       const pin=pinned.includes(r.key),off=r.kind==='server'&&!active();
       return '<div class="row"><button class="grow plain" data-act="choose" data-arg="'+E(r.key)+'"><span class="marker">'+I(r.kind)+'</span><span class="grow"><b>'+
-      E(leaf(r.path))+'</b><small>'+E((r.kind==='phone'?dir.label:r.path)+(r.branch?' · '+r.branch:''))+'</small></span></button>'+
+      E(leaf(r.path))+'</b><small>'+E((r.kind==='phone'?dir.label:r.path)+(r.branch?' · '+r.branch:''))+'</small><small>'+E(labelFor(overview.get(r.key)))+'</small></span></button>'+
       source(r)+(off?badge('Offline','off'):r.key===ident()&&ready()?I('check',16):'')+
       (recentOnly?'':'<button aria-label="'+(pin?'Unpin':'Pin')+'" class="icon star" data-act="pin" data-arg="'+E(r.key)+'">'+(pin?'★':'☆')+'</button>')+'</div>';
     }).join('');
@@ -385,6 +457,7 @@ function repos(){
   if(active())buttons.push(btn('svc-new','New on server'),btn('svc-clone','Clone on server'));
   return head('Repositories','Open the working copy you intend to change.',actions(...buttons))+
     (native&&!dir.label?setupPhone():'')+
+    card('Repository checks',hint('Phone checks compare working files with GitHub. Server checks compare Git commits. No files are applied.')+actions(btn('checkProjects','Check all projects','primary'),btn('checkLocal','Local changes'))+'<small id="checkNote" role="status"></small>')+
     card('Working copies','<div class="filters">'+['All',...(native?['Phone']:[]),'Server','Pinned','Recent'].map(t=>btn('filter',t,filter===t?'current':'',t)).join('')+'</div>'+
     field('findRepo','Find a project',query,'search','Name or path')+'<div id="repoList">'+(repoRows()||small('No matching repositories.'))+'</div>')+
     grid(serverInfo()+actions(toolLink('serverRepos','Server repositories')),copyTools());
@@ -506,7 +579,7 @@ function phoneGit(){
   const review=phoneReview(s.changes);
   const changes=card('File integrity review',hint(FileReview.summary(review.report))+
     actions(btn('phoneReview','Review working files')))+card('Changes · '+s.changes.length,changeRows().length?
-    pickTools()+choices(changeRows(),false,true)+actions(btn('commit','Review commit','primary','','commit')):
+    '<details><summary>Review files · '+s.changes.length+' selected · '+s.ignored.length+' ignored</summary>'+pickTools()+choices(changeRows(),true,true)+'</details>'+actions(btn('commit','Review commit','primary','','commit')):
     small('Working copy is clean.'),go('files','Files','link'));
   const branches=card('Branches',s.branches.map(r=>row(r,r===s.branch?'Current':'',r===s.branch?I('check'):actions(btn('switch','Switch','link',r),btn('merge','Merge','link',r)),'git')).join('')+
     (!s.head?small('Make a first commit on '+s.branch+' to create more branches.'):actions(btn('branch','New branch','','','plus'))));
@@ -520,6 +593,7 @@ function phoneSync(){
   const s=summary;
   return head('Sync',locationText(),source(selected))+grid(
     card('GitHub',row(s.remote||'Choose a repository',s.remote?s.ref+' · '+(short(s.last)||'No commits yet'):'Public or private · GitHub.com','','link')+
+    (overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
     '<p>Compare the current files with a branch. Publishing creates a separate GitHub commit. Phone commits and branches stay on this device.</p>'+
     actions(btn('hub','Review pull','','pull','down'),btn('hub','Review push','primary','push','upload'))+
     actions(btn('phoneAccounts','Phone connections','link'),btn('hub',s.remote?'Change target':'Connect','link','connect'),btn('hub','Create private repo','link','create'),s.remote?btn('unlink','Disconnect','link'):''))
@@ -663,6 +737,10 @@ async function applyPlan(){
   const finish=async reviewed=>{
     let result;
     try{result=await rpc(link?'link':'apply',reviewed);}finally{plan=null;close();}
+    if(['push','pull','connect'].includes(action)){
+      overview.delete(ident());
+      if(action==='push'&&r.rows.some(x=>!x.ignored&&!fields.paths.includes(x.path)))overview.set(ident(),{sync:'Review remaining files'});
+    }
     if(!a.project)await choosePhone(result);
     else await reload();
     const transferred=a.boot?(' · '+(action==='toPhone'?a.active+' → '+(a.project||result):a.project+' → '+a.active)):'';
@@ -720,6 +798,10 @@ function settings(){
     grid(colours.cardHTML()+card('Display','<label class="field">Text size · <span id="scaleValue">'+scale+'%</span>'+
       '<input id="scale" type="range" min="85" max="130" step="5" value="'+scale+'"></label>'+check('compact','Compact layout',load('compact',false)))+
       (native&&active()?card('Share a theme','<p>Apply a theme saved on the connected server or send a new copy there.</p>'+actions(btn('transferTheme','Server themes'))):''),
+      card('Developer',check('workspaceDev','Workspace diagnostics',load('workspaceDev',false))+
+       (load('workspaceDev',false)?hint(['App '+(app.version||'web'),'Service '+(server.version||'offline'),innerWidth+' × '+innerHeight,
+        'Theme '+document.documentElement.dataset.palette,dir.folders.length+' phone projects',cached.length+' server copies',navigator.onLine?'Online':'Offline'].join(' · '))+
+        actions(toolLink('dev','Service diagnostics')):small('Show build, display, connection and workspace details.')))+
       (native?setupPhone():'')+serverInfo()+actions(toolLink('serviceSettings','Server settings'))+(native?card('App & recovery',actions(go('updates','Updates'),btn('recovery','Recovery tools'))):''));
 }
 function display(){
@@ -812,8 +894,15 @@ async function reload(read=true){
       }
     }
   }catch(e){html=head(nav[current][0],locationText())+hint(e.message,true)+actions(btn('refresh','Try again'),go('repos','Repositories'),go('settings','Settings'));}
+  if(ready()&&isPhone()&&summary&&['home','files','git','sync'].includes(current)){
+    const item=overview.get(ident())||{};
+    overview.set(ident(),{...item,changes:summary.changes.length});
+  }
   page.innerHTML='<section>'+html+'</section>';
   if(current==='settings')colours.wire();
+  if(current==='repos'&&read&&catalogue().some(r=>!overview.has(keyOf(r))))setTimeout(()=>{
+    if(current==='repos'&&!busy&&!modal.open&&!$('findRepo')?.matches(':focus'))run(()=>checkProjects(false));
+  },350);
   chrome();
 }
 async function navigate(key){
@@ -836,7 +925,18 @@ let themeContext;
 async function act(name,arg){
   if(name.startsWith('svc-')){
     if(name==='svc-clone'||name==='svc-new')svc=service({...server});
-    return svc.action(name,arg);
+    const result=await svc.action(name,arg);
+    if(active()&&ready()&&!isPhone()&&['svc-confirm','svc-fetch','svc-unstage','svc-stage'].includes(name)){
+      const key=ident(),snap={...server};
+      apiAt(snap,'attention',{mode:'local'}).then(data=>{
+        if(!same(snap,server))return;
+        const r=data.repos.find(x=>x.path===snap.active);
+        if(!r)return;
+        overview.set(key,{changes:r.changes,sync:r.action||(r.ahead&&r.behind?'Diverged':r.ahead?r.ahead+' ahead':r.behind?r.behind+' behind':''),issue:r.issue});
+        refreshMarkers();
+      }).catch(()=>{});
+    }
+    return result;
   }
   switch(name){
     case 'menu':return menu(true);
@@ -870,21 +970,27 @@ async function act(name,arg){
       if(dir.label&&!window.confirm('Choose a repository root? No files will be moved. Reopen the original folder to access its local history.'))return;
       dir=await rpc('pick',{kind:arg});folderError='';if(isPhone()&&selected.site!==dir.workspace)remember(null);
       return navigate('repos');
-    case 'choose':case 'pin':{
+    case 'checkProjects':return checkProjects(true);
+    case 'checkLocal':return checkProjects(false);
+    case 'jump-git':case 'jump-sync':case 'choose':case 'pin':{
+      const dest=name.startsWith('jump-')?name.slice(5):'';
+      if(dest&&editor&&value('editor')!==editor.original&&!window.confirm('Discard unsaved edits before switching?'))return;
+      if(dest)editor=null;
       const r=catalogue().find(r=>keyOf(r)===arg);
       required(r,'Repository list changed. Refresh the list.');
       if(name==='pin'){
         const pins=load('pins',[]);save('pins',pins.includes(arg)?pins.filter(k=>k!==arg):[arg,...pins]);
         return reload(false);
       }
-      if(r.kind==='phone')return choosePhone(r.path);
+      if(r.kind==='phone')return choosePhone(r.path,dest);
       if(!active())return navigate('services');
       if(server.active!==r.path&&server.active){
         return dialog('Switch server repository?',row('Current',server.active)+row('Open',r.path)+hint('Other clients connected to this service also use its active repository.'),
-          btn('select','Switch repository','primary',r.path));
+          btn(dest?'select-'+dest:'select','Switch repository','primary',r.path));
       }
-      return select(r.path);
+      return select(r.path,dest);
     }
+    case 'select-sync':case 'select-git':return select(arg,name.slice(7));
     case 'select':return select(arg);
     case 'filter':filter=arg;return reload(false);
     case 'new':return dialog('New phone repository',small(dir.label)+field('project','Folder name')+small('Local Git starts on main. You can connect GitHub in Sync.'),btn('create','Create','primary'));
@@ -912,7 +1018,7 @@ async function act(name,arg){
     case 'phoneReview':return phoneReview(summary.changes).open();
     case 'commit':{
       const paths=picks(page,changeRows());required(paths.length,'Select files to commit.');
-      return dialog('Commit on '+summary.branch,small(locationText())+field('message','Commit message')+profile()+paths.map(p=>row(p)).join(''),
+      return dialog('Commit on '+summary.branch,small(locationText())+field('message','Commit message')+profile()+'<details><summary>'+paths.length+' files selected</summary>'+paths.map(p=>row(p)).join('')+'</details>',
         btn('makeCommit',changeRows().some(r=>r.ignored&&paths.includes(r.path))?'Review ignore override':'Commit '+paths.length+' files','primary'));
     }
     case 'ignoreNext':return pendingOverride?.();
@@ -924,7 +1030,8 @@ async function act(name,arg){
       if(fields.integrityConfirm===false)return;
       return confirmIgnored(changeRows(),fields,'Commit on '+summary.branch,async reviewed=>{
         const sha=await rpc('commit',reviewed);
-        close();await reload();return notify('Committed '+short(sha)+' on this phone.');
+        overview.set(ident(),{changes:0,sync:'Review phone changes for GitHub'});
+        close();await navigate('sync');return notify('Committed '+short(sha)+' on this phone. Review Sync before publishing.');
       });
     }
     case 'branch':case 'stash':
@@ -1022,10 +1129,15 @@ document.addEventListener('click',e=>{
   run(()=>el.dataset.go?navigate(el.dataset.go):act(el.dataset.act,el.dataset.arg||''));
 });
 document.addEventListener('input',e=>{
+  if(e.target.matches('#page .pick')&&current==='git'){
+    const summaryNode=page.querySelector('details summary');
+    if(summaryNode)summaryNode.textContent='Review files · '+page.querySelectorAll('.pick:checked').length+' selected · '+summary.ignored.length+' ignored';
+  }
   if(e.target.id==='findRepo'){query=e.target.value;$('repoList').innerHTML=repoRows()||small('No matching repositories.');}
   if(e.target.id==='scale'){save('scale',Number(e.target.value));$('scaleValue').textContent=e.target.value+'%';display();}
 });
 document.addEventListener('change',e=>{
+  if(e.target.id==='workspaceDev'){save('workspaceDev',e.target.checked);run(()=>reload(false));}
   if(e.target.id==='compact'){save('compact',e.target.checked);display();}
   if(e.target.id==='automatic')run(()=>refreshUpdates('automatic',{enabled:e.target.checked}));
 });

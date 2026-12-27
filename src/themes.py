@@ -10,7 +10,7 @@ from threading import Lock
 import config
 
 THEME_VERSION = 2
-_PRESETS = ("harbour", "dark", "paper")
+_PRESETS = ("harbour", "dark", "paper", "midnight", "ember", "meadow")
 _NAME_RE = re.compile(r"[A-Za-z0-9 _-]{1,60}")
 _COLOUR_RE = re.compile(r"#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?")
 _PALETTE = Path(__file__).resolve().parent.parent / "public" / "palette.js"

@@ -32,3 +32,7 @@
 #setupGuide details pre{max-height:240px;overflow:auto;white-space:pre-wrap}
 #setupGuide section{grid-template-columns:minmax(0,1fr)}
 #setupGuide summary{cursor:pointer}
+
+#setupGuide :is(.sg-run,.sg-row,details,.sg-approval,p,li,dd,dt,code,small,button){min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:normal}
+#setupGuide :is(.sg-run,.sg-row) button{white-space:normal;line-height:1.35}
+#setupGuide pre{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}

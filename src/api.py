@@ -339,6 +339,9 @@ def _capabilities(repo):
                 bashrc=_check(lambda: (Path.home() / ".bashrc").is_file()),
                 termux=_check(config.native_termux))
     caps["windowsSession"] = os.name == "nt"
+    caps["usesBashrc"] = bool(not caps["windowsSession"] and caps["bash"] and caps["bashrc"] and
+                               (Path(os.environ.get("SHELL","")).name == "bash" or
+                                Path(config.session_shell()[0]).name == "bash"))
     caps["debian"] = False if caps["termux"] else _check(_debian_host)
     flags = _check(_blueprint_checks) or (None,) * 4
     caps.update(zip(("blueprint", "model", "providerKeys", "blueprintReady"), flags))
@@ -350,6 +353,7 @@ def build_status():
     st = {
         "time": int(time.time() * 1000),
         "mode": config.app_mode(),
+        "version":core.update.VERSION,
         "devAvailable": config.dev_available(),
         "devSuppressed": config.dev_suppressed(),
         "system": system_status(), "disk": disk_status(),
@@ -502,10 +506,7 @@ def do_system(action, body):
             return 200, {"ok": False, "output": str(e)}
         return 200, {"ok": True}
     if action in ("dev-suppress", "dev-enable"):
-        # Suppression toggles dev surfaces off/on *within* an available install.
-        # Availability (the DEV sentinel) is file-only and is never raised here,
-        # so the UI can flip suppression both ways but can never bootstrap dev
-        # from user mode: if dev isn't available, both actions are refused.
+        # Initial opt-in is restricted to the local device by the HTTP handler.
         if not config.dev_available():
             return 403, {"ok": False, "error": "dev mode not available",
                          "detail": "set the DEV sentinel file to enable it"}

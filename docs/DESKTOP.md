@@ -4,7 +4,7 @@
 
 Open **https://layaiderdev.github.io/Layaider/** after publishing Pages. The Chrome app installs from that page. Its offline workspace can inspect a folder you choose. Windows users can go straight to the x64 installer from the latest stable GitHub release. Python and MinGit are bundled. Neither a checkout of Layaider nor administrator access is needed for the per-user installation.
 
-At the end of installation, leave **Open desktop setup** selected. The setup page opens in your default browser. Choose the listen IP, port and repository folder. **127.0.0.1:7070** and **%USERPROFILE%\Layaider\Repositories** are recommended. Choose another port if it is occupied. You can select a specific local IPv4 or IPv6 interface. The helper reserves the same port on 127.0.0.1 for browser pairing, and accepts requests from this PC only. For an independently administered server use **Open a server by address**.
+At the end of installation, leave **Open Layaider** selected. New installations open setup in your default browser. Upgrades reuse the saved configuration. To change it, open **Desktop setup** in the Start menu. Choose the listen IP, port and repository folder. **127.0.0.1:7070** and **%USERPROFILE%\Layaider\Repositories** are recommended. Choose another port if it is occupied. You can select a specific local IPv4 or IPv6 interface. The helper reserves the same port on 127.0.0.1 for browser pairing, and accepts requests from this PC only. For an independently administered server use **Open a server by address**.
 
 * **Separate window.** Open the Layaider shortcut or click **Start in a separate window** on the website. The helper starts or reuses the server and opens the full dashboard in your default browser. Choose Chrome as your default to use it for this route.
 * **Same Chrome window.** Open **Pair the Chrome app → Get pairing code on this PC**. Enter the port and the eight digits displayed by Layaider and allow Chrome to connect to this PC. Future visits can use **Connect in this window**, or **Start server for this window** if it is stopped. A new pairing replaces the previous browser. The code expires after three minutes. Git and provider credentials stay on the desktop service. The paired view is supported on the official Pages origin.
@@ -28,6 +28,10 @@ Starting with 2026.12.27.2, even a same-version repair gets a separate `%LOCALAP
 * **System tray** — Click the Layaider icon to restore the controls. Right-click to use the menu. Windows may place the icon under the overflow arrow. **Start with Windows** launches the server at sign-in without opening a browser and is off by default.
 * **Dashboard** — Use **Home → Desktop server → Show server controls** to open the Windows panel even when the tray icon is hidden. You can also restart or stop the server directly from Home. Confirm the requested action. If Aider is running the confirmation explains that the session will end. The paired Chrome view reconnects after a restart. After a stop, start Layaider again with the shortcut or the website.
 * **Updates** — End active Aider sessions before installing a new version. The Windows installer is unsigned. Windows may show an unknown publisher warning. Compare the installer checksum from `Get-FileHash` with the release checksum file.
+
+## Chrome installation identity
+
+Open the [published app](https://layaiderdev.github.io/Layaider/) and use **Install Layaider** when offered. The app ID is `/Layaider/`, with the start URL, scope and service worker under that folder. See the [installation checklist](PLATFORM_REVIEW.md) for earlier installations. The Windows package is separate and supplies the local server.
 
 ## Publish
 

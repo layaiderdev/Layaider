@@ -141,7 +141,7 @@ function fileSummary(changes,repo){
    map.set(item.file,{...item,state:previous?'Partial':state==='staged'?'Staged':state==='untracked'?'New':'Changed'});
   }
  }
- const all=[...map.values()],counts=[id('homeCount'),id('navChanges')];
+ const all=[...map.values()],counts=[id('homeCount')];
  counts.forEach(n=>{n.hidden=!repo||!changes?.repo||(!all.length&&n.id==='navChanges');text(n,String(all.length))});
  text(id('homeStaged'),repo&&changes?.repo?(changes.staged||[]).length+' staged':'');
  id('homeReview').textContent=repo?'Review changes':'Manage repositories';
@@ -235,7 +235,7 @@ function goGit(tab,path){
    if(context!==REPO_CACHE.active||location.hash!=='#git')return;
    const row=Array.from(target.querySelectorAll('.funit')).find(u=>decodeURIComponent(u.dataset.file)===path);
    const opener=row?.querySelector('.fmain');
-   if(opener){opener.focus({preventScroll:true});opener.click();row.scrollIntoView({block:'center'})}
+   if(opener){id('reviewFiles').open=true;opener.focus({preventScroll:true});opener.click();row.scrollIntoView({block:'center'})}
   });
   obs.observe(target,{childList:true});setTimeout(()=>obs.disconnect(),7500);
  }

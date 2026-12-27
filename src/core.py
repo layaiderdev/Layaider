@@ -577,6 +577,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return self._json({"ok": False, "error": "Expected a JSON object."}, 400)
+        if path == "/api/attention":
+            if self.headers.get_content_type() != "application/json" or body.get("mode") not in ("auto","local","refresh"):
+                return self._json({"error": "Invalid overview request."},400)
+            import attention
+            return self._json(attention.overview(body["mode"]))
         with _MUTATION_LOCK:
             repo = config.active_repo()
             if not self._matches_source(repo, required=path == "/api/workcopy"):
@@ -716,6 +721,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 code, payload = 500, {"ok": False, "error": str(e)}
             return self._json(payload, code)
+        if path == "/api/system/dev-opt-in":
+            peer=self.client_address[0]
+            if (self.headers.get_content_type()!="application/json" or body.get("confirm") is not True
+                    or peer not in ("127.0.0.1","::1",self.connection.getsockname()[0])):
+                return self._json({"ok":False,"error":"Enable diagnostics on the device running Layaider."},403)
+            flag=config.state_dir() / "developer.local"
+            if flag.is_symlink():
+                return self._json({"ok":False,"error":"Invalid developer preference."},409)
+            if not write_json_secure(flag,True) or not config.set_dev_suppressed(False):
+                return self._json({"ok":False,"error":"Check device state permissions."},409)
+            return self._json({"ok":True})
         if path.startswith("/api/system/"):
             action = path[len("/api/system/"):]
             try:
@@ -734,6 +750,9 @@ class Handler(BaseHTTPRequestHandler):
             action = path[len("/api/sync/"):]
             try:
                 code, payload = git.do_sync(action, body)
+                if payload.get("ok") and action in ("apply","fetch","pull","push","github-setup","target-save","switch"):
+                    import attention
+                    attention.invalidate(config.active_repo())
             except Exception as e:
                 code, payload = 500, {"ok": False, "error": str(e)}
             return self._json(payload, code)

@@ -9,7 +9,7 @@
   const isMap = obj => obj && typeof obj === 'object' && !Array.isArray(obj);
   const isHex = v => typeof v === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v);
   const esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const presets = {harbour: 'Harbour', dark: 'Dark', paper: 'Paper'};
+  const presets = {harbour: 'Harbour', dark: 'Dark', paper: 'Paper', midnight: 'Midnight', ember: 'Ember', meadow: 'Meadow'};
   const isPreset = value => typeof value === 'string' && own(presets,value);
   const groups = [...new Set(keys.map(k => palette[k][0]))];
   const storeKey = 'layaider_theme_v2';
@@ -68,7 +68,7 @@
       if (v !== colours[k]) root.style.setProperty(k, v);
       colours[k] = v;
     }
-    root.style.colorScheme = state.preset === 'dark' ? 'dark' : 'light';
+    root.style.colorScheme = ['dark','midnight','ember'].includes(state.preset) ? 'dark' : 'light';
     root.dataset.palette = state.preset;
     if (window.DesktopPalette) window.DesktopPalette.changed(snapshot('Active'));
     if (window.DesktopFrameTheme) window.DesktopFrameTheme(snapshot('Desktop'));

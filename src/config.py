@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# DEV-AWARE: defines dev mode (app_mode) and gates dev-only behavior. Active only
-# when the gitignored DEV sentinel contains "true"; otherwise this is a no-op.
+# Diagnostics are opt-in per service. The original DEV marker remains supported.
 """Layaider configuration and first-time initialization.
 
 Handles config.json read/writes, environment path setup, the interactive
@@ -42,14 +41,12 @@ def _truthy_sentinel(path):
 
 
 def dev_available(install_path=None):
-    """Whether developer mode is *available* on this install.
-
-    Availability is the gitignored ``DEV`` sentinel (a truthy value, e.g.
-    ``true``) in the install root. Because ``DEV`` is never committed, everyone
-    who installs Layaider is in user mode automatically; a developer makes dev
-    available on their own copy by creating that file. Availability is the outer
-    gate and is *only* controllable through the file — the UI can never raise it.
-    """
+    """Local opt-in or the legacy install marker. Never shipped in a release."""
+    try:
+        if _truthy_sentinel(state_dir() / "developer.local"):
+            return True
+    except (OSError, RuntimeError, RecursionError):
+        pass
     roots = []
     if install_path:
         roots.append(Path(install_path))
@@ -661,7 +658,7 @@ def run_first_time_init(app_root=None, interactive=True, answers=None):
     # Self-repo hygiene (isolating Layaider inside an enclosing checkout) is only
     # for people developing Layaider itself. End users install it as an appliance
     # and never push it, so this never runs for them.
-    if app_mode(install_path) == "dev":
+    if _truthy_sentinel(Path(install_path) / "DEV") and not dev_suppressed():
         guard = protect_parent_gitignore(install_path)
     else:
         guard = {"nested": False, "skipped": "user mode"}

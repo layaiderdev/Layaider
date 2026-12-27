@@ -1789,6 +1789,72 @@ class GitSyncStatusTests(unittest.TestCase):
         _git(["add", name], where)
         _git(["commit", "-m", "c " + body], where)
 
+    def test_batch_stage_preserves_index_and_pending_ignores(self):
+        self._commit(self.repo,"tracked","original")
+        (self.repo/"tracked").unlink()
+        (self.repo/".gitignore").write_text("ignored*\n")
+        (self.repo/"ignored.txt").write_text("private")
+        (self.repo/".env.local").write_text("private")
+        (self.repo/"file [1]").write_text("public")
+        plan=gitmod.review_changes()["plan"]
+        self.assertEqual(set(plan["files"]),{".gitignore","file [1]","tracked"})
+        self.assertEqual(plan["excluded"][0]["file"],".env.local")
+        (self.repo/"file [1]").write_text("changed after review")
+        self.assertEqual(gitmod.do_write("stage-reviewed",{"token":plan["token"]})[0],409)
+        plan=gitmod.review_changes()["plan"]
+        with mock.patch.object(session,"aider_status",return_value={"active":False}):
+            code,out=gitmod.do_write("stage-reviewed",{"token":plan["token"]})
+            self.assertEqual((code,out["ok"]),(200,True))
+            after=gitmod.review_changes()
+            self.assertEqual(set(x["file"] for x in after["staged"]),set(plan["files"]))
+            self.assertEqual(out["commitReview"],after["commitReview"])
+            (self.repo/"unrelated").write_text("leave")
+            self.assertEqual(gitmod.do_write("stage-reviewed",{"token":gitmod.review_changes()["plan"]["token"]})[0],409)
+
+    def test_queue_tracks_each_direction_and_leaves_selection_alone(self):
+        import attention
+        self._commit(self.repo)
+        branch=gitmod._branch()
+        _git(["remote","add","origin","https://github.com/example/demo.git"],self.repo)
+        ref="refs/remotes/origin/"+branch
+        _git(["update-ref",ref,"HEAD"],self.repo)
+        _git(["branch","-u","origin/"+branch],self.repo)
+        def summary():
+            row=attention._inspect((str(self.repo),"clone"),{},"local")
+            self.assertEqual(config.active_repo(),str(self.repo))
+            return row["ahead"],row["behind"]
+        self.assertEqual(summary(),(0,0))
+        self._commit(self.repo,"added")
+        self.assertEqual(summary(),(1,0))
+        _git(["update-ref",ref,"HEAD"],self.repo)
+        _git(["reset","--hard","HEAD~"],self.repo)
+        self.assertEqual(summary(),(0,1))
+        self._commit(self.repo,"different")
+        self.assertEqual(summary(),(1,1))
+        with mock.patch.object(attention,"_remote",return_value="a"*40):
+            row=attention._inspect((str(self.repo),"clone"),{},"refresh")
+            self.assertTrue(row["fetch"])
+            self.assertIn("Remote changed",row["action"])
+
+    def test_queue_rejects_changed_connection_before_contact(self):
+        import attention
+        row={}
+        with mock.patch.object(attention.github_ops,"request") as call:
+            tip=attention._remote(str(self.repo),"origin","main",{"owner":"old","repo":"repo","host":"github.com","method":"https"},
+                                  "https://github.com/other/repo.git","auto",row)
+            self.assertFalse(tip)
+            self.assertIn("differs",row["issue"])
+            call.assert_not_called()
+
+    def test_scan_all_does_not_require_individual_permissions(self):
+        import scan
+        self._commit(self.repo)
+        scan.set_scan_all(True)
+        code,result=scan.do_scan("run",{"scope":"all"})
+        self.assertEqual(code,200)
+        self.assertTrue(result["results"])
+        self.assertFalse(any(x["authorized"] for x in scan.snapshot()["repos"]))
+
     def test_no_remote(self):
         self.assertEqual(gitmod.git_sync_status()["state"], "no remote")
 
