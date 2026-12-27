@@ -81,3 +81,4 @@ LAYAIDER_SIGNER_SHA256.txt
 *.pfx.*
 keystore.properties
 signing.properties
+/docs\PLATFORM_REVIEW.md
