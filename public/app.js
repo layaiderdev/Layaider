@@ -398,26 +398,8 @@ async function poll(){
   }
 
   const banner = document.getElementById('stubBanner');
-  const hasStubs = !!(d.stubs && d.stubs.length);
-  if (hasStubs){
-    banner.className = 'stub-banner alert';
-    banner.innerHTML = stubBannerInner(d.stubs);
-  } else {
-    banner.className = 'stub-banner clean';
-    banner.textContent = '\u2713 no stubs detected';
-  }
-
-  const gs = document.getElementById('gitStub');
-  if (gs) {
-    if (hasStubs) {
-      gs.innerHTML = '<div class="stub-banner alert">' + stubBannerInner(d.stubs)
-        + '<button class="clink danger" id="stubToHistory" style="margin-top:8px">restore in history \u2192</button></div>';
-      var sb = document.getElementById('stubToHistory');
-      if (sb) sb.onclick = function () { var h = document.querySelector('.gtab[data-gtab="history"]'); if (h) h.click(); };
-    } else {
-      gs.innerHTML = '';
-    }
-  }
+  banner.className = '';
+  banner.innerHTML = d.git && d.git.repo ? '<a class="clink" href="#git">Review file integrity in Git →</a>' : '';
 
   document.getElementById('updated').textContent = new Date(d.time).toLocaleTimeString();
 }
@@ -696,11 +678,27 @@ document.addEventListener('click', function (e) {
 function esc(s) { return String(s).replace(/[&<>]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]; }); }
 function escAttr(s) { return esc(s).replace(/"/g, '&quot;'); }
 
-// One renderer for the stub-warning banner, shared by the Status card and the
-// Git changes panel (they previously hand-built near-identical, divergent markup).
-function stubBannerInner(stubs) {
-  return '⚠ ' + stubs.length + ' possible stub' + (stubs.length > 1 ? 's' : '') + ' detected'
-    + '<span class="files">' + stubs.map(function (f) { return esc(f.file) + ' (' + f.lines + ' line' + (f.lines === 1 ? '' : 's') + ')'; }).join('<br>') + '</span>';
+function reviewSnapshot(report,epoch,gate='') {
+  const repo=REPO_CACHE.active;
+  return FileReview.open(report, async params=>{
+    if(epoch!==repoEpoch)throw Error('Repository changed.');
+    const response=await fetch('/api/git/integrity',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...params,expectedRepo:repo})});
+    return response.json();
+  },{repo,gate,valid:()=>epoch===repoEpoch,changed:()=>{if(epoch===repoEpoch)gitLoadChanges();}});
+}
+
+function integrityCard(d,epoch){
+  const box=document.getElementById('gitStub');
+  box.replaceChildren();
+  if(!d?.repo)return;
+  const reports=d.reports||[];
+  box.innerHTML='<section class="ir-box"><strong>File integrity review</strong>'+
+    (reports.length?reports.map((r,i)=>'<div class="ir-line"><div><small>'+esc(FileReview.summary(r))+'</small>'+
+    '</div><button type="button" data-snapshot="'+i+'">'+
+    (i?'Review staged':'Review working files')+' · '+r.checked+'</button></div>').join(''):
+      '<p>'+esc(d.reviewError||'Refresh Git to review these files.')+'</p>')+'</section>';
+  box.querySelectorAll('button').forEach(b=>b.onclick=()=>reviewSnapshot(reports[+b.dataset.snapshot],epoch));
 }
 
 function gitToast(msg, ok) { notify({ msg: msg, level: ok ? 'ok' : 'error', source: 'git' }); }
@@ -834,9 +832,10 @@ var changeRequest = 0, fileViewRequest = 0, commitRequest = 0;
 async function gitLoadChanges() {
   var epoch = repoEpoch, request = ++changeRequest;
   var el = document.getElementById('gitFiles');
-  var d = await repoFetch('/api/git/changes').then(function (r) { return r.json(); }).catch(function () { return null; });
+  var d = await repoFetch('/api/git/changes?review=1').then(function (r) { return r.json(); }).catch(function () { return null; });
   if (epoch !== repoEpoch || request !== changeRequest) return;
   window._gitChanges = d;
+  integrityCard(d,epoch);
   if (!d || !d.repo) {
     var canInit = !!(d && d.can_init && d.path);
     el.innerHTML = canInit
@@ -1412,7 +1411,15 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     if (epoch !== repoEpoch) return;
     GITSEL = {};
     if (msg === null) { gitLoadChanges(); return; } // ignore-only path
-    var r = await gitPost('commit', { message: msg }, epoch);
+    const current=await repoFetch('/api/git/changes?review=1').then(r=>r.json()).catch(()=>null);
+    if(epoch!==repoEpoch)return;
+    if(!current?.commitReview||!current.reports){
+      gitToast(current?.reviewError||'Cannot verify the staged files. Refresh Git.',false);return;
+    }
+    const report=current.reports[1];
+    const approval=FileReview.needs(report)?await reviewSnapshot(report,epoch,'Commit'):'';
+    if(approval===false){gitLoadChanges();return;}
+    var r = await gitPost('commit', {message:msg,commitReview:current.commitReview,integrityConfirm:approval}, epoch);
     if (r) { document.getElementById('commitMsg').value = ''; notify({ msg: 'committed', level: 'ok', source: 'git' }); gitLoadChanges(); gitLoadLog(); }
     else { gitLoadChanges(); }
   }
@@ -1496,6 +1503,7 @@ function repoChanged(active) {
   if (repoDialogClose) { repoDialogClose(); repoDialogClose = null; }
   if (document.getElementById('ctSaveBtn')) toggleConnAddPanel(false);
   ['gitBranch', 'gitAB', 'gitChanges', 'gitLast'].forEach(function (id) { document.getElementById(id).textContent = '—'; });
+  document.getElementById('gitStub').replaceChildren();
   var stubs = document.getElementById('stubBanner');
   if (stubs) { stubs.textContent = ''; stubs.className = 'stub-banner'; }
   closeSheet();
@@ -3061,6 +3069,11 @@ async function reviewSync(operation, mode, button) {
       return;
     }
     var p = j.preview;
+    if(operation==='push' && FileReview.needs(j.report)){
+      const approval=await reviewSnapshot(j.report,epoch,'Push');
+      if(approval===false||epoch!==repoEpoch)return;
+      body.integrityConfirm=approval;
+    }
     var title = { pull: 'Apply pull', push: 'Push commits', populate: 'Fill empty repository' }[operation];
     var local = 'Local ' + s.repoPath + ' (' + p.local + ')';
     var remote = p.url + ' (' + p.remote + '/' + p.branch + ')';
@@ -3194,7 +3207,7 @@ var INFO_TEXT = {
   // --- general registry: keys reused across Status / Git / other tabs ---
   changes: { title: 'Working changes', body: '<code>staged</code> = ready to commit · <code>mod</code> = tracked files changed but not staged · <code>new</code> = untracked files git isn’t following yet. Stage and commit on the <strong>Git</strong> tab.' },
   aborigin: { title: 'vs origin', body: 'How far your branch is from its upstream: <code>↑N</code> commits ahead (yours, not pushed) and <code>↓N</code> behind (theirs, not pulled). Reconcile on the <strong>Sync</strong> tab.' },
-  stub: { title: 'Possible stubs', body: 'Files that look like placeholders — very short, or matching stub markers — which may be unfinished work accidentally committed. Review them before committing or restore a fuller version from history.' },
+  stub: { title: 'File integrity review', body: 'Open Git to compare changed files with the last commit. Very short files and compact libraries can be intentional.' },
   aiderlock: { title: 'aider lock', body: 'While an aider session is running, file and git writes are locked (HTTP 423) so the two can’t clobber each other. The lock clears when aider exits.' }
 };
 function closeInfo(which) {
@@ -3489,7 +3502,7 @@ function updateTreeBtn() {
 function fileBadges(e) {
   var b = '';
   if (e.status) b += '<span class="fbadge ' + statusCls(e.status) + '">' + statusShort(e.status) + '</span>';
-  if (e.stub) b += '<span class="fbadge stub">stub</span>';
+  if (e.stub) b += '<span class="fbadge stub">review</span>';
   if (e.ignored) b += '<span class="fbadge ign">ign</span>';
   return b;
 }

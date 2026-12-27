@@ -171,6 +171,69 @@ final class WorkspaceBridge {
     private static void checkFiles(JSONObject a,Map<String,byte[]> files) throws Exception {
         if(!stamp(files).equals(a.getString("revision"))) throw new IOException("Local files changed. Refresh and review again.");
     }
+    private static long bytes(Map<String,byte[]> files){
+        long n=0;for(byte[] value:files.values())n+=value.length;return n;
+    }
+
+    private static JSONObject checkChange(String path,int previous,byte[] data) throws Exception {
+        int size=data==null?-1:data.length;
+        JSONObject out=new JSONObject().put("prior",previous);
+        String ext=path.substring(path.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);
+        boolean source=ext.matches("js|mjs|cjs|jsx|tsx|ts|py|java|kt|css|html|htm|vue|svelte|rs|go|c|cpp|h|cs|php|rb|swift|sh|sql|ps1|xml|json|yaml|yml");
+        String text=null,kind="";
+        if(data!=null&&size<=2*1024*1024){
+            String value=new String(data,StandardCharsets.UTF_8);
+            if(value.indexOf(0)<0)text=value;
+        }
+        int lines=0;
+        if(text!=null){
+            for(String line:text.split("\\r\\n?|\\n"))if(!line.trim().isEmpty())lines++;
+        }
+        if(data==null)kind="removed";
+        else if(previous>0&&(size==0||text!=null&&text.trim().isEmpty()))kind="empty";
+        else if(text!=null&&text.contains("<<<<<<< ")&&(text.contains("=======")||text.contains(">>>>>>> ")))kind="conflict";
+        else if(source&&text!=null&&text.length()<1024&&lines<=8
+            &&text.matches("(?is).*\\b(remaining code|remaining functionality|rest of (the )?(code|file)|placeholder|implementation omitted|code omitted|unchanged|todo|stub|notimplementederror)\\b.*")
+            &&(text.replaceAll("(?s)/\\*.*?\\*/|<!--.*?-->|(?m:^\\s*(?://|#|--)[^\\n]*)","").trim().isEmpty()
+                ||previous>size*3&&lines<=3))kind="placeholder";
+        else if(previous>size*5L)kind="loss";
+        else if(text!=null&&lines<=2&&text.trim().length()>=350&&ext.matches("js|mjs|cjs|css|json|svg|html|xml"))kind="compact";
+        else if(source&&text!=null&&lines<=2&&text.trim().length()<120&&(previous<0||previous>size))kind="short";
+        if(data!=null&&text==null)out.put("limited",true);
+        if(!kind.isEmpty()){
+            out.put("issue",kind).put("version",kind+"-"+(data==null?"missing-"+previous:Hub.blob(data)));
+            if(text!=null)out.put("lines",lines).put("chars",text.length());
+        }
+        return out;
+    }
+
+    private static String preview(byte[] data){
+        if(data==null)return null;
+        String text=new String(data,0,Math.min(data.length,96000),StandardCharsets.UTF_8);
+        return text.indexOf(0)<0?text:null;
+    }
+
+    private static void verifyIntegrity(JSONObject a,Map<String,byte[]> from,Map<String,byte[]> next,
+                                        Hub.Snapshot remote,String expected) throws Exception {
+        long before=remote==null?bytes(from):remote.totalBytes(),after=before;
+        int removed=0;boolean critical=false;
+        JSONArray paths=a.getJSONArray("paths");
+        Set<String> seen=new HashSet<>();
+        for(int i=0;i<paths.length();i++){
+            String path=paths.getString(i);
+            if(!seen.add(path))continue;
+            int prior=remote!=null?remote.sizeOf(path):from.containsKey(path)?from.get(path).length:-1;
+            byte[] data=next.get(path);
+            after+=(data==null?0:data.length)-Math.max(0,prior);
+            if(data==null&&prior>=0)removed++;
+            if(checkChange(path,prior,data).optString("issue","").matches("empty|conflict|placeholder"))critical=true;
+        }
+        if(removed>=5||(removed>=3&&removed*4>=from.size())||(before>=4096&&after*10<=before*6))critical=true;
+        if(critical&&!expected.equals(a.optString("integrityConfirm","")))
+            throw new IOException("Review and confirm critical changes before continuing.");
+    }
+
+
     private static JSONArray changes(Map<String,byte[]> from,Map<String,byte[]> to,boolean deletes) throws Exception {
         Set<String> keys=new TreeSet<>(to.keySet());
         if(deletes) keys.addAll(from.keySet());
@@ -188,13 +251,15 @@ final class WorkspaceBridge {
         JSONArray rows=changes(base,files,true);
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
-            String reason=rules.reason(row.getString("path"),base.keySet());
+            String path=row.getString("path");
+            row.put("integrity",checkChange(path,base.containsKey(path)?base.get(path).length:-1,files.get(path)));
+            String reason=rules.reason(path,base.keySet());
             if(reason.isEmpty())normal.put(row);
             else ignored.put(row.put("ignored",reason));
         }
         JSONObject value=new JSONObject().put("head",g.head()).put("branch",g.branch())
             .put("branches",new JSONArray(g.branches())).put("stashes",new JSONArray(g.stashes()))
-            .put("revision",stamp(files)).put("changes",normal).put("ignored",ignored);
+            .put("priorCount",base.size()).put("priorBytes",bytes(base)).put("revision",stamp(files)).put("changes",normal).put("ignored",ignored);
         JSONArray items=new JSONArray(),log=new JSONArray();
         for(String path:files.keySet())items.put(new JSONObject().put("path",path).put("size",files.get(path).length)
                 .put("excluded",!rules.reason(path,base.keySet()).isEmpty()));
@@ -221,7 +286,7 @@ final class WorkspaceBridge {
             newProject(a,repo,WorkspaceFiles.projectName(project),Collections.emptyMap());return true;
         }
         if("review".equals(op))return review(a,project);
-        if("apply".equals(op)||"strip".equals(op)||"link".equals(op))return finishPlan(op,a);
+        if("pushFile".equals(op)||"apply".equals(op)||"strip".equals(op)||"link".equals(op))return finishPlan(op,a);
         project=WorkspaceFiles.projectName(project);
         if("unlink".equals(op)){
             String k=key()+project+"|";
@@ -248,6 +313,24 @@ final class WorkspaceBridge {
         PhoneIgnore rules=new PhoneIgnore(files);
         for(String path:files.keySet())if(!base.containsKey(path)&&!rules.reason(path,base.keySet()).isEmpty())working.remove(path);
         String head=g.head(),ref=a.optString("ref",""),author=a.optString("author",""),email=a.optString("email","");
+        if("reviewFile".equals(op)){
+            String path=a.getString("path");WorkspaceFiles.validate(path);
+            return new JSONObject().put("previous",preview(base.get(path))).put("current",preview(files.get(path)));
+        }
+        if("recoverFile".equals(op)){
+            String path=a.getString("path");WorkspaceFiles.validate(path);
+            if(!base.containsKey(path))throw new IOException("This file is not in HEAD.");
+            String backup="";
+            if(files.containsKey(path)){
+                File dir=new File(app.getFilesDir(),"integrity-backups");
+                if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Could not create a backup.");
+                File file=new File(dir,UUID.randomUUID().toString());
+                try(FileOutputStream stream=new FileOutputStream(file)){stream.write(files.get(path));}
+                backup=file.toString();
+            }
+            repo.apply(project,files,Collections.singletonMap(path,base.get(path)));
+            return new JSONObject().put("backup",backup);
+        }
         if("diff".equals(op)){
             String path=a.getString("path");
             return new JSONObject().put("before",WorkspaceFiles.text(base.containsKey(path)?base.get(path):new byte[0]))
@@ -262,6 +345,7 @@ final class WorkspaceBridge {
                 if(files.containsKey(path)) next.put(path,files.get(path));
                 else next.remove(path);
             }
+            verifyIntegrity(a,base,next,null,a.getString("revision"));
             return g.commitReviewed(next,a.getString("message"),author,email,head);
         }
         if("branch".equals(op)){g.createBranch(ref,head);return true;}
@@ -304,10 +388,13 @@ final class WorkspaceBridge {
             JSONArray rows=changes(from,incoming,checkout);
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);
-                String reason=ignored.get(row.getString("path"));
+                String path=row.getString("path");
+                if(action.equals("push"))row.put("integrity",checkChange(path,remote.sizeOf(path),incoming.get(path)));
+                String reason=ignored.get(path);
                 if(reason!=null)row.put("ignored",reason);
             }
             JSONObject view=new JSONObject().put("ticket",ticket).put("rows",rows).put("wrapper",wrapper).put("action",action);
+            if(remote!=null)view.put("priorCount",remote.blobs.size()).put("priorBytes",remote.totalBytes());
             if(remote!=null) view.put("remote",remote.repo).put("branch",remote.branch)
                 .put("head",remote.head).put("user",remote.user);
             return view;
@@ -377,6 +464,12 @@ final class WorkspaceBridge {
         if(p==null||!p.ticket.equals(a.getString("ticket"))||!p.project.equals(a.optString("project",""))
                 ||!p.workspace.equals(workspace())||System.currentTimeMillis()-p.created>10*60*1000)
             throw new IOException("Review expired. Compare again.");
+        if(op.equals("pushFile")&&p.action.equals("push")){
+            String path=a.getString("path");WorkspaceFiles.validate(path);
+            if(!p.incoming.containsKey(path))throw new IOException("Refresh the push.");
+            return new JSONObject().put("previous",preview(p.hub.reviewFile(p.remote,path)))
+                .put("current",preview(p.incoming.get(path)));
+        }
         if(op.equals("strip")&&p.action.equals("import")){
             p.incoming=WorkspaceFiles.strip(p.incoming,p.wrapper);p.wrapper="";return p.describe();
         }
@@ -429,6 +522,7 @@ final class WorkspaceBridge {
         }
         if(p.action.equals("push")){
             if(!WorkspaceFiles.equal(p.local,root.read(name))) throw new IOException("Phone files changed.");
+            verifyIntegrity(a,p.from,selected,p.remote,p.ticket);
             String sha=p.hub.push(p.remote,selected,a.getString("message"),p.ignored.keySet());remember(name,p.remote,sha);return sha;
         }
         if(p.remote!=null){

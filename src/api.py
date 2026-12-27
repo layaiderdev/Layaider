@@ -349,7 +349,7 @@ def build_status():
         "devSuppressed": config.dev_suppressed(),
         "system": system_status(), "disk": disk_status(),
         "aider": session.aider_status(),
-        "servers": _native_services(), "git": git.git_status(), "stubs": git.stub_scan(),
+        "servers": _native_services(), "git": git.git_status(), "stubs": [],
     }
     st["capabilities"] = _capabilities(st["git"].get("repo"))
     try:

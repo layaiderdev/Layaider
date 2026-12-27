@@ -1,5 +1,5 @@
 name: Layaider stable release
-run-name: Layaider · stable release · ${{ github.ref_name }}
+run-name: Layaider · stable release · ${{ github.ref_name }} · ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      build: ${{ steps.preflight.outputs.build }}
       tag: ${{ steps.preflight.outputs.tag }}
       artifact: ${{ steps.preflight.outputs.artifact }}
     steps:
@@ -39,6 +40,7 @@ jobs:
         id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
+          INCLUDE_WINDOWS: ${{ inputs.windows }}
           HAS_STORE: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 != '' }}
           HAS_PASSWORD: ${{ secrets.LAYAIDER_KEYSTORE_PASSWORD != '' }}
           PIN: ${{ vars.LAYAIDER_SIGNER_SHA256 }}
@@ -46,6 +48,23 @@ jobs:
         run: |
           set -euo pipefail
           python3 android/tools/release.py --check-sources
+          tag="v$(python3 android/tools/release.py)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "### Release check · $tag · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          releases="$RUNNER_TEMP/releases.json"
+          refs="$RUNNER_TEMP/tag-refs.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate | jq -s 'add' > "$releases"
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" > "$refs"
+          plan=$(python3 android/tools/release.py --plan "$releases" "$refs")
+          if [[ "$plan" == published ]]; then
+            link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
+            echo "::notice::$tag already published for this commit. No artifacts or tags changed."
+            echo "[Already published]($link). No rebuild needed. For new changes, push a new version and start a new run." >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$plan" == build ]]
+          echo "build=true" >> "$GITHUB_OUTPUT"
           if [[ "$HAS_STORE" != true || "$HAS_PASSWORD" != true || ! "$PIN" =~ ^[a-f0-9]{64}$ ]]; then
             echo "::error::Set both Android secrets and the public LAYAIDER_SIGNER_SHA256 variable. See android/README.md."
             exit 1
@@ -53,16 +72,10 @@ jobs:
           if [[ "$PRIVATE_REPO" == true ]]; then
             echo "::warning::The APK can only check public releases. Install private releases manually while signed into GitHub."
           fi
-          tag="v$(python3 android/tools/release.py)"
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
-            | jq -c '.[] | {tag_name,draft,prerelease}' | python3 android/tools/release.py --check-previous
-          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
-            | jq -e --arg tag "refs/tags/$tag" 'all(.[]; .ref != $tag)' >/dev/null ||
-            { echo '::error::Could not verify a free release tag. Check tags and API access.'; exit 1; }
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "artifact=Layaider-$tag-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
       - name: Use the runner's JDK and Android SDK
+        if: steps.preflight.outputs.build == 'true'
         run: |
           set -euo pipefail
           test -x "$JAVA_HOME_21_X64/bin/javac"
@@ -78,6 +91,7 @@ jobs:
           git --version
 
       - name: Validate service and public files
+        if: steps.preflight.outputs.build == 'true'
         run: |
           set -euo pipefail
           bash scripts/validate.sh
@@ -85,10 +99,11 @@ jobs:
           python3 android/tools/test_release.py
 
       - name: Check updater and assemble APK
+        if: steps.preflight.outputs.build == 'true'
         run: bash android/tools/assemble.sh
 
       - name: Sign and verify permanent release identity
-        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+        if: steps.preflight.outputs.build == 'true' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
         env:
           TAG: ${{ steps.preflight.outputs.tag }}
           LAYAIDER_KEYSTORE_BASE64: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 }}
@@ -97,6 +112,7 @@ jobs:
         run: bash android/tools/sign.sh
 
       - name: Transfer verified release files
+        if: steps.preflight.outputs.build == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.preflight.outputs.artifact }}
@@ -110,7 +126,7 @@ jobs:
 
   windows:
     needs: android
-    if: inputs.windows
+    if: inputs.windows && needs.android.outputs.build == 'true'
     uses: ./.github/workflows/windows.yml
 
   publish:
@@ -118,7 +134,7 @@ jobs:
     needs: [android, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: always() && !cancelled() && needs.android.result == 'success' && (needs.windows.result == 'success' || (!inputs.windows && needs.windows.result == 'skipped')) && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: always() && !cancelled() && needs.android.result == 'success' && needs.android.outputs.build == 'true' && (needs.windows.result == 'success' || (!inputs.windows && needs.windows.result == 'skipped')) && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
     permissions:
       actions: read
       contents: write

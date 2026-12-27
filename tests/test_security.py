@@ -1785,6 +1785,21 @@ class GitSyncStatusTests(unittest.TestCase):
             "id": 1, "remoteName": name, "branch": branch, "localBranch": gitmod._branch(),
         }]}})
 
+    def test_push_reviews_outgoing_tree_even_with_local_fix(self):
+        self._commit(self.repo, "main.js", "run();")
+        self._track()
+        self.assertTrue(gitmod.do_sync("apply", self._review("push"))[1]["ok"])
+        self._commit(self.repo, "main.js", "// rest of the code unchanged")
+        (self.repo / "main.js").write_text("repaired();")
+        request = self._review("push")
+        self.assertIn("integrity", request["preview"])
+        for token in ("", "wrong"):
+            _, blocked = gitmod.do_sync("apply", dict(request, integrityConfirm=token))
+            self.assertFalse(blocked["ok"])
+            self.assertIn("critical", blocked["output"])
+        request["integrityConfirm"] = request["preview"]["integrity"]
+        self.assertTrue(gitmod.do_sync("apply", request)[1]["ok"])
+
     def test_first_publish_uses_selected_remote_and_branch(self):
         self._commit(self.repo)
         decoy = self.tmp / "decoy.git"
@@ -2701,6 +2716,111 @@ class TargetsAllTests(unittest.TestCase):
         self.assertEqual(a["connectionLabel"], "GH")
         self.assertEqual(a["default"]["owner"], "me")
         self.assertEqual(a["count"], 1)
+
+
+
+class IntegrityReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        config.set_config(_base_config(self.tmp))
+        self.repo = self.tmp / "repo"
+        _init_repo(self.repo)
+        config.set_active(str(self.repo))
+
+    def tearDown(self):
+        _reset_config()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def change(self, path, text):
+        p = self.repo / path
+        p.parent.mkdir(exist_ok=True, parents=True)
+        p.write_text(text, encoding="utf8")
+        return p
+
+    def save(self):
+        _git(["add","."],self.repo)
+        _git(["commit","-m","test"],self.repo)
+
+    def scan(self, scope="working"):
+        return gitmod.integrity.Review().scan(scope)
+
+    def test_minified_and_remembered(self):
+        p=self.change("vendor/fflate.js","const x=1;"*120)
+        self.change("icons.js","export default {}")
+        r=self.scan()
+        f=next(x for x in r["items"] if x["file"]=="vendor/fflate.js")
+        self.assertEqual(f["level"],"info")
+        self.assertEqual(next(x for x in r["items"] if x["file"]=="icons.js")["level"],"review")
+        args=dict(kind="minified",scope="working",token=r["token"],id=f["id"])
+        self.assertTrue(gitmod.do_write("integrity",args)[1]["ok"])
+        self.assertEqual(self.scan()["items"][1]["decision"],"minified")
+        p.write_text("const y=1;"*120)
+        self.assertFalse(self.scan()["items"][1]["decision"])
+        self.assertFalse(gitmod.do_write("integrity",args)[1]["ok"])
+        self.save()
+        self.assertEqual(self.scan()["items"],[])
+
+    def test_index_not_working_and_requires_confirmation(self):
+        p=self.change("app.js","f();\n"*200)
+        self.save()
+        p.write_text("// remaining functionality unchanged")
+        _git(["add","."],self.repo)
+        p.write_text("g();\n"*200)
+        self.assertFalse(self.scan()["critical"])
+        r=self.scan("staged")
+        self.assertTrue(r["critical"])
+        args={"message":"confirmed"}
+        self.assertEqual(gitmod.do_write("commit",args)[0],409)
+        args["integrityConfirm"]=r["token"]
+        self.assertTrue(gitmod.do_write("commit",args)[1]["ok"])
+        self.assertTrue(gitmod.integrity.Review().scan("push", r["base"],gitmod.integrity.Review().head)["critical"])
+
+    def test_restore_worktree_only(self):
+        p=self.change("service.py","print(1)\n"*100)
+        self.save()
+        p.write_bytes(b"")
+        _git(["add","."],self.repo)
+        r=self.scan()
+        self.assertTrue(r["critical"])
+        action=dict(id=r["items"][0]["id"],scope="working",token=r["token"])
+        details=gitmod.do_write("integrity",dict(action,kind="details"))[1]
+        self.assertIn("print",details["previous"])
+        self.assertEqual(details["current"],"")
+        self.assertTrue(details["history"])
+        res=gitmod.do_write("integrity",dict(action,kind="restore"))[1]
+        self.assertEqual(Path(res["backup"]).read_bytes(),b"")
+        self.assertTrue(p.read_text().startswith("print"))
+        self.assertTrue(self.scan("staged")["critical"])
+        self.assertFalse(gitmod.do_write("integrity",dict(action,kind="restore"))[1]["ok"])
+
+    def test_mass_deletion_and_conflicts(self):
+        for i in range(5):
+            self.change(str(i)+".js","f();\n"*400)
+        self.save()
+        for i in range(4):
+            (self.repo/(str(i)+".js")).unlink()
+        self.change("4.js","x();\n"*20)
+        self.change("test.txt","<<<<<<< a\nfoo\n=======\nbar\n>>>>>>> b")
+        r=self.scan()
+        self.assertEqual(len(r["project"]),2)
+        self.assertIn("Unresolved conflict",[x["title"] for x in r["items"]])
+        self.assertIn("Large reduction",[x["title"] for x in r["items"]])
+        self.assertEqual(sum(x["after"] is None for x in r["items"]),4)
+
+    def test_trust_never_hides_empty_or_protected(self):
+        self.change("vendor/test.js","run()")
+        self.change(".env","secret")
+        r=self.scan()
+        self.assertEqual(len(r["items"]),1)
+        key=r["items"][0]["id"]
+        gitmod.do_write("integrity",dict(kind="folder",scope="working",token=r["token"],id=key))
+        self.assertEqual(self.scan()["items"][0]["decision"],"trusted")
+        _git(["add","vendor"],self.repo)
+        _git(["commit","-m","vendor"],self.repo)
+        self.change("vendor/test.js","")
+        self.assertFalse(self.scan()["items"][0]["decision"])
+        self.assertTrue(self.scan()["critical"])
+
 
 
 if __name__ == "__main__":

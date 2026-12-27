@@ -23,6 +23,7 @@ from pathlib import Path
 import config
 import session
 import workcopy
+import integrity
 from core import (safe_path, PathValidationError, sh, sh_full, sh_raw,
                   read_json, write_json_secure)
 
@@ -140,38 +141,15 @@ def git_status():
     }
 
 
-# stub_scan runs on every /api/status poll; cache the per-file line count keyed
-# by (mtime, size) so unchanged files are stat'd but not re-read each tick.
-_STUB_CACHE = {}
-
-
-def stub_scan():
-    listing = sh(["git", "ls-files"])
-    if not listing:
-        return []
-    repo = config.active_repo()
-    exts = config.stub_exts()
-    maxl = config.stub_max_lines()
-    flagged = []
-    for rel in listing.splitlines():
-        if not rel.endswith(exts):
-            continue
+def review_changes():
+    changes = git_changes()
+    if changes.get("repo"):
         try:
-            p = Path(repo) / rel
-            stt = p.stat()
-            key = str(p)
-            cached = _STUB_CACHE.get(key)
-            if cached and cached[0] == stt.st_mtime and cached[1] == stt.st_size:
-                lines = cached[2]
-            else:
-                txt = p.read_text(errors="ignore")
-                lines = sum(1 for l in txt.splitlines() if l.strip())
-                _STUB_CACHE[key] = (stt.st_mtime, stt.st_size, lines)
-            if lines <= maxl:
-                flagged.append({"file": rel, "lines": lines})
-        except Exception:
-            pass
-    return flagged
+            review = integrity.Review()
+            changes["reports"] = [review.scan("working"), review.scan("staged")]
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            changes["reviewError"] = str(exc)
+    return changes
 
 
 def _commit_review():
@@ -786,23 +764,18 @@ def _work_status_map():
     return m
 
 
-def _is_stub(p):
-    if p.suffix.lower() not in (".js", ".mjs"):
-        return False
-    try:
-        txt = p.read_text(errors="replace")
-    except Exception:
-        return False
-    nonblank = [l for l in txt.splitlines() if l.strip()]
-    return len(nonblank) <= 2
-
-
 def files_list(rel, show):
     base = safe_fs(rel)
     if base is None or not base.is_dir():
         return {"error": "bad path"}
     root = _files_root()
     status = _work_status_map()
+    flagged = set()
+    if status:
+        try:
+            flagged = {f["file"] for f in integrity.Review().scan("working")["items"] if not f["decision"]}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     entries = []
     try:
         for ch in base.iterdir():
@@ -820,7 +793,7 @@ def files_list(rel, show):
                 except Exception:
                     ent["size"] = ent["mtime"] = None
                 ent["status"] = status.get(relpath)
-                ent["stub"] = _is_stub(ch)
+                ent["stub"] = ch.relative_to(root).as_posix() in flagged
             entries.append(ent)
     except Exception as e:
         return {"error": str(e)}
@@ -1483,8 +1456,17 @@ def _sync_remote(action, body):
                "connectionRevision": conn.get("revision") if conn else None, "head": head, "tip": tip,
                "ahead": ahead, "behind": behind, "dirty": dirty,
                "operation": operation, "mode": mode, "tag": tag}
+    report = None
+    if operation == "push" and ahead:
+        try:
+            report = integrity.Review().scan("push", tip or "", head)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return _remote_result(False, "File review failed. " + str(exc))
+        preview["integrity"] = report["token"]
     if action != "apply":
-        return _remote_result(True, "Git validation completed.", preview=preview, dry=True)
+        return _remote_result(True, "Git validation completed.", preview=preview, report=report, dry=True)
+    if report and report["critical"] and body.get("integrityConfirm") != report["token"]:
+        return _remote_result(False, "Review and confirm the critical findings before pushing.")
     if body.get("preview") != preview:
         return _remote_result(False, "The branch, remote or working state changed since preview. Review a fresh preview.")
     if session.aider_status()["active"]:
@@ -1844,6 +1826,15 @@ def _do_sync(action, body):
 
 @_repo_write
 def do_write(action, body):
+    if action == "integrity":
+        if body.get("kind") == "restore" and session.aider_status()["active"]:
+            return 423, {"ok": False, "error": "End the Aider session before restoring a file."}
+        try:
+            if not _is_work_tree():
+                raise ValueError("Select a Git repository.")
+            return 200, integrity.Review().handle(body)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+            return 409, {"ok": False, "error": str(exc)}
     if session.aider_status()["active"]:
         return 423, {"ok": False, "error": "locked", "reason": "aider is running"}
 
@@ -1885,6 +1876,14 @@ def do_write(action, body):
             names = ", ".join(b["file"] for b in blocked)
             return 200, {"ok": False, "error": "protected-staged", "protected": blocked,
                          "output": "refused — unstage protected file(s) first: " + names}
+        try:
+            report = integrity.Review().scan("staged")
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            return 409, {"ok": False, "error": "File review failed. " + str(exc)}
+        if report["critical"] and body.get("integrityConfirm") != report["token"]:
+            return 409, {"ok": False, "error": "Review critical staged changes and confirm again."}
+        if "commitReview" in body and body["commitReview"] != _commit_review():
+            return 409, {"ok": False, "error": "The Git index changed during review. Refresh Git."}
         ok, out = sh_full(["git", "commit", "-m", msg[:500]])
         return 200, {"ok": ok, "output": out}
 
@@ -1898,8 +1897,9 @@ def do_write(action, body):
     if action == "restore":
         if not valid_file(f) or not (h and HEX.match(h)):
             return 400, {"ok": False, "error": "bad args"}
-        sh(["git", "stash", "push", "-m", "pre-restore " + f, "--", f])
-        return 200, {"ok": sh(["git", "checkout", h, "--", f]) is not None}
+        if sh(["git", "--literal-pathspecs", "stash", "push", "-m", "pre-restore " + f, "--", f]) is None:
+            return 409, {"ok": False, "error": "Could not save the current file. Restore cancelled."}
+        return 200, {"ok": sh(["git", "--literal-pathspecs", "checkout", h, "--", f]) is not None}
 
     if action == "reset-hard":
         if not (h and HEX.match(h)):

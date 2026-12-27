@@ -26,11 +26,11 @@ APP_SOURCES = {
 }
 # Only these files may be served on the WebView origin with the native message port.
 HARBOUR_ASSETS = {
-    "desk.html", "desk.css", "desk.js", "desk-service.js", "desk-nav.js", "desk-nav.css", "type.css",
+    "integrity.js", "integrity.css", "desk.html", "desk.css", "desk.js", "desk-service.js", "desk-nav.js", "desk-nav.css", "type.css",
     "palette.js", "colours.css", "colours.js", "harbour.js",
 }
 REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {"public/" + name for name in HARBOUR_ASSETS} | {
-    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "src/workcopy.py", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
+    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
     "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java", "android/tests/WorkspaceFilesTest.java",
     "android/tests/PhoneGitTest.java",
     "android/res/drawable/ic_layaider.xml", "android/res/values/styles.xml",
@@ -58,6 +58,35 @@ def check_previous(releases):
             continue
         if number(tag[1:]) >= current:
             raise ValueError("Increment VERSION in src/update.py before the next release.")
+
+
+def release_plan(releases, refs, commit, windows):
+    """Only a complete stable release of this exact commit may be skipped."""
+    if not isinstance(releases, list) or not isinstance(refs, list):
+        raise ValueError("Unable to verify releases and tags. Check GitHub API access.")
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError("Expected the full GitHub commit ID.")
+    tag = "v" + VERSION
+    matches = [item for item in releases if item["tag_name"] == tag]
+    tags = [entry["object"] for entry in refs if entry["ref"] == "refs/tags/" + tag]
+    check_previous([item for item in releases if item["tag_name"] != tag])
+    if not matches and not tags:
+        return "build"
+    if len(matches) != 1 or matches[0]["draft"] or matches[0]["prerelease"]:
+        raise ValueError(f"{tag} is reserved or unfinished. Check Releases and Tags before retrying.")
+    if len(tags) != 1 or tags[0]["type"] != "commit" or tags[0]["sha"] != commit:
+        raise ValueError(f"{tag} does not point to this commit. Increment VERSION in src/update.py, "
+                         "push the commit and start a new workflow run.")
+    expected = {f"Layaider-Release-{tag}.apk", f"Layaider-Service-{tag}.zip", "SHA256SUMS.txt"}
+    if windows:
+        expected.add(f"Layaider-Windows-x64-{tag}.exe")
+    uploaded = {asset["name"] for asset in matches[0]["assets"]
+                if asset["state"] == "uploaded" and asset["size"] > 0}
+    missing = expected - uploaded
+    if missing:
+        raise ValueError(f"{tag} is missing requested downloads: " + ", ".join(sorted(missing)) +
+                         ". Check the published release and use a new version for new files.")
+    return "published"
 
 
 def tracked():
@@ -137,6 +166,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--code", action="store_true")
     parser.add_argument("--check-sources", action="store_true")
+    parser.add_argument("--plan", nargs=2, type=Path, metavar=("RELEASES", "REFS"))
     parser.add_argument("--check-previous", action="store_true")
     parser.add_argument("--zip", type=Path)
     parser.add_argument("--stage", type=Path)
@@ -149,6 +179,15 @@ def main():
         except ValueError as exc:
             parser.exit(1, str(exc) + "\n")
         print(f"Release sources verified, including {len(APP_SOURCES)} Android app Java files.")
+    elif args.plan:
+        try:
+            releases, refs = (json.loads(path.read_text(encoding="utf-8")) for path in args.plan)
+            windows = os.environ["INCLUDE_WINDOWS"]
+            if windows not in ("true", "false"):
+                raise ValueError("Choose whether to include Windows.")
+            print(release_plan(releases, refs, os.environ["GITHUB_SHA"], windows == "true"))
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            parser.exit(1, f"::error::Release preflight failed. {exc}\n")
     elif args.check_previous:
         check_previous([json.loads(line) for line in sys.stdin if line.strip()])
     elif args.zip:

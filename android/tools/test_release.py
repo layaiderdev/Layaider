@@ -191,6 +191,40 @@ class ReleaseTests(unittest.TestCase):
         self.assertLess(calls.index("configureInsets(root);"), calls.index("loadDashboard();"))
         self.assertNotIn("getInsetsController()", startup)
 
+    def test_duplicate_release_plan(self):
+        tag = "v" + release.VERSION
+        sha = "a" * 40
+        ref = {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": sha}}
+        assets = [{"name": name, "size": 10, "state": "uploaded"} for name in (
+            f"Layaider-Release-{tag}.apk", f"Layaider-Service-{tag}.zip",
+            "SHA256SUMS.txt", f"Layaider-Windows-x64-{tag}.exe")]
+        item = dict(tag_name=tag, draft=False, prerelease=False, assets=assets)
+        self.assertEqual(release.release_plan([], [], sha, True), "build")
+        self.assertEqual(release.release_plan([], [dict(ref, ref=ref["ref"]+"0")], sha, True), "build")
+        self.assertEqual(release.release_plan([item], [ref], sha, True), "published")
+        phone = dict(item, assets=assets[:-1])
+        self.assertEqual(release.release_plan([phone], [ref], sha, False), "published")
+        for existing, tags, head in [
+            ([], [ref], sha), ([item], [], sha), ([item], [ref], "b" * 40),
+            ([dict(item, draft=True)], [ref], sha), ([dict(item, prerelease=True)], [ref], sha),
+            ([phone], [ref], sha), ([dict(item, assets=assets[1:])], [ref], sha),
+            ([dict(item, assets=assets[:-1]+[dict(assets[-1], size=0)])], [ref], sha),
+            ([dict(item, assets=assets[:-1]+[dict(assets[-1], state="starter")])], [ref], sha),
+            ([item, dict(item, tag_name="v2099.12.31.999")], [ref], sha),
+            (None, [], sha), ([], None, sha),
+        ]:
+            with self.subTest(existing=existing, tags=tags, head=head), self.assertRaises(ValueError):
+                release.release_plan(existing, tags, head, True)
+
+    def test_publication_requires_a_fresh_build(self):
+        workflow = (release.ROOT / ".github/workflows/mobile.yml").read_text()
+        self.assertIn("release.py --plan", workflow)
+        self.assertIn("build=false", workflow)
+        self.assertEqual(workflow.count("steps.preflight.outputs.build == 'true'"), 5)
+        for name in ("windows", "publish"):
+            job = workflow.split("\n  "+name+":\n", 1)[1].split("\n  publish:", 1)[0]
+            self.assertIn("needs.android.outputs.build == 'true'", job)
+
     def test_release_workflow_and_signing_boundaries(self):
         workflow = (release.ROOT / ".github/workflows/mobile.yml").read_text()
         triggers = workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0].splitlines()

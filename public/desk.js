@@ -430,9 +430,82 @@ function confirmIgnored(rows,fields,target,perform){
 }
 const picks=(root,rows)=>Array.from(root.querySelectorAll('.pick:checked'),n=>rows[n.value].path);
 const pickTools=()=>actions(btn('all','Select all','link'),btn('none','Clear','link'));
+const integrityMessages={
+  empty:['critical','File emptied','A populated file is now empty or contains only whitespace.'],
+  placeholder:['critical','Possible placeholder','A short note may have replaced working code.'],
+  conflict:['critical','Unresolved conflict','Resolve the conflict and remove the Git markers.'],
+  removed:['warning','Removed file','Check for a move or an incomplete copy.'],
+  loss:['warning','Large reduction','More than 80% of the previous bytes are gone. Check the replacement.'],
+  compact:['info','Likely minified','Compact code may be complete on one line. Check the library size and source.'],
+  short:['review','Short source file','Small modules can be valid. Check that the code is complete.']
+};
+function phoneReview(rows,remote=null,gate=''){
+  const ref=phoneRef(), key='integrity.'+JSON.stringify([ref.workspace,ref.project]);
+  const saved=load(key,{}), previous=remote||summary;
+  function scan(){
+    const items=[],project=[];
+    let removed=0,after=previous.priorBytes,limited=0;
+    for(const row of rows){
+      const meta=row.integrity;
+      if(!meta)continue;
+      after+=row.size-Math.max(0,meta.prior);
+      if(row.kind==='Remove')removed++;
+      if(meta.limited)limited++;
+      if(!meta.issue)continue;
+      const [level,title,why]=integrityMessages[meta.issue];
+      const file=row.path,folder=file.includes('/')?file.slice(0,file.lastIndexOf('/')):'';
+      const ext=(file.match(/(\.[^./]+)$/)?.[1]||'').toLowerCase();
+      const id=JSON.stringify([file,meta.version]),rule=saved['file:'+file];
+      let decision=rule?.id===id?rule.kind:'';
+      if(!decision&&['review','info'].includes(level)&&(saved['type:'+ext]||saved['folder:'+folder]))decision='trusted';
+      items.push({id,file,folder,ext,level,title,why,decision,lines:meta.lines,chars:meta.chars,
+        before:meta.prior<0?null:meta.prior,after:row.kind==='Remove'?null:row.size,
+        restorable:!remote&&meta.prior>=0});
+    }
+    if(removed>=5||(removed>=3&&removed*4>=previous.priorCount))project.push(removed+' files will be removed. Check the selection.');
+    if(previous.priorBytes>=4096&&after*10<=previous.priorBytes*6)project.push('Project size drops by at least 40%. Check for missing code.');
+    const order=['critical','warning','review','info'];
+    items.sort((a,b)=>order.indexOf(a.level)-order.indexOf(b.level));
+    return {phone:true,scope:remote?'push':gate?'staged':'phone',base:previous.head,remoteLabel:remote?remote.remote+' · '+remote.branch:'',
+      checked:rows.length,items,project,before:previous.priorBytes,after,limited,token:remote?remote.ticket:ref.revision,
+      critical:!!project.length||items.some(f=>f.level==='critical')};
+  }
+  const initial=scan();
+  async function open(){
+    if(gate&&!FileReview.needs(initial))return '';
+    let restored=false;
+    const answer=await FileReview.open(initial,async args=>{
+      const kind=args.kind, f=initial.items.find(x=>x.id===args.id);
+      if(kind==='scan')return {report:scan(),rules:Object.keys(saved)};
+      if(kind==='details'){
+        const data=args.historyOnly?{}:await rpc(remote?'pushFile':'reviewFile',{...ref,ticket:remote?.ticket,path:f.file});
+        return {...data,history:summary.history.map(([id,msg,,seconds])=>[id,new Date(+seconds*1000).toLocaleDateString(),msg]),
+          historyLabel:'Recent phone commits for this project'};
+      }
+      if(kind==='restore'){
+        const result=await rpc('recoverFile',{...ref,path:f.file});
+        restored=true;return {...result,restored:true};
+      }
+      if(kind==='forget')delete saved[args.rule];
+      else if(kind==='folder'||kind==='type')saved[kind+':'+(kind==='folder'?f.folder:f.ext)]=true;
+      else saved['file:'+f.file]={id:f.id,kind};
+      save(key,saved);return {ok:true};
+    },{gate,repo:ref.project,valid:()=>isPhone()&&ref.revision===summary?.revision&&selected.path===ref.project});
+    if(!gate){
+      await reload(restored);
+      if(restored)notify('Restored the last phone commit. The previous copy was backed up in app storage.');
+    }
+    return answer;
+  }
+  return {report:initial,open};
+}
+
+
 function phoneGit(){
   const s=summary;
-  const changes=card('Changes · '+s.changes.length,changeRows().length?
+  const review=phoneReview(s.changes);
+  const changes=card('File integrity review',hint(FileReview.summary(review.report))+
+    actions(btn('phoneReview','Review working files')))+card('Changes · '+s.changes.length,changeRows().length?
     pickTools()+choices(changeRows(),false,true)+actions(btn('commit','Review commit','primary','','commit')):
     small('Working copy is clean.'),go('files','Files','link'));
   const branches=card('Branches',s.branches.map(r=>row(r,r===s.branch?'Current':'',r===s.branch?I('check'):actions(btn('switch','Switch','link',r),btn('merge','Merge','link',r)),'git')).join('')+
@@ -565,6 +638,11 @@ async function applyPlan(){
     const transferred=a.boot?(' · '+(action==='toPhone'?a.active+' → '+(a.project||result):a.project+' → '+a.active)):'';
     notify(verbs[action]+' complete'+(action==='push'?' · '+short(result):transferred));
   };
+  if(action==='push'){
+    const marked=new Set(fields.paths);
+    fields.integrityConfirm=await phoneReview(r.rows.filter(x=>marked.has(x.path)),r,'Push').open();
+    if(fields.integrityConfirm===false)return;
+  }
   return action==='push'?confirmIgnored(r.rows,fields,'Push to '+r.remote+' · '+r.branch,finish):finish(fields);
 }
 function compare(){
@@ -801,6 +879,7 @@ async function act(name,arg){
     }
     case 'all':case 'none':
       (modal.open?modal:page).querySelectorAll('.pick').forEach(c=>{if(name==='none'||!c.hasAttribute('data-ignored'))c.checked=name==='all';});return;
+    case 'phoneReview':return phoneReview(summary.changes).open();
     case 'commit':{
       const paths=picks(page,changeRows());required(paths.length,'Select files to commit.');
       return dialog('Commit on '+summary.branch,small(locationText())+field('message','Commit message')+profile()+paths.map(p=>row(p)).join(''),
@@ -810,6 +889,9 @@ async function act(name,arg){
     case 'makeCommit':{
       const fields={...phoneRef(),...readProfile(),message:value('message').trim(),paths:picks(page,changeRows())};
       required(fields.message,'Enter a commit message.');
+      const marked=new Set(fields.paths);
+      fields.integrityConfirm=await phoneReview(changeRows().filter(r=>marked.has(r.path)),null,'Commit').open();
+      if(fields.integrityConfirm===false)return;
       return confirmIgnored(changeRows(),fields,'Commit on '+summary.branch,async reviewed=>{
         const sha=await rpc('commit',reviewed);
         close();await reload();return notify('Committed '+short(sha)+' on this phone.');
@@ -893,6 +975,8 @@ document.addEventListener('change',e=>{
 });
 modal.addEventListener('cancel',e=>{e.preventDefault();if(!busy)close();});
 window.deskBack=()=>{
+  const review=document.querySelector('.ir-dialog[open]');
+  if(review){review.querySelector('[data-ir="cancel"]').click();return true;}
   if(busy)return true;
   if($('hcPickShield')){$('hcPickShield').querySelector('button').click();return true;}
   if($('hcEditor')?.open){$('hcClose').click();return true;}

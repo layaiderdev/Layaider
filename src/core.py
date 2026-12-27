@@ -459,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
                                "env": config.current_env(), "envLabel": config.env_label(),
                                "environments": config.known_environments()})
         if path == "/api/git/changes":
-            return self._json(git.git_changes())
+            return self._json(git.review_changes() if q.get("review") == ["1"] else git.git_changes())
         if path == "/api/git/log":
             def gv(k):
                 v = q.get(k, [""])[0].strip()

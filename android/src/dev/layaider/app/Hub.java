@@ -40,6 +40,8 @@ final class Hub {
         private final Map<String, String> modes;
         private final Map<String, Integer> sizes;
 
+        int sizeOf(String path){return sizes.containsKey(path)?sizes.get(path):-1;}
+        long totalBytes(){long total=0;for(int n:sizes.values())total+=n;return total;}
         private Snapshot(String repo, String repoId, String branch, String head,
                          String user, String tree, Files files) {
             this.repo = repo;
@@ -290,6 +292,15 @@ final class Hub {
     private void requireTarget(Snapshot snapshot) throws Problem {
         if (!repo.equalsIgnoreCase(snapshot.repo) || (!branch.isEmpty() && !branch.equals(snapshot.branch)))
             throw new Problem("Repository or branch changed. Review again.");
+    }
+
+    byte[] reviewFile(Snapshot snapshot,String path) throws Exception {
+        requireTarget(snapshot);
+        String id=snapshot.blobs.get(path);
+        if(id==null||snapshot.sizeOf(path)>2*1024*1024)return null;
+        byte[] content=request("GET",endpoint+"/git/blobs/"+id,null,"application/vnd.github.raw+json",snapshot.sizeOf(path));
+        if(!id.equals(blob(content)))throw new Problem("Could not verify GitHub's version.");
+        return content;
     }
 
     Map<String, byte[]> pull(Snapshot snapshot) throws Exception {

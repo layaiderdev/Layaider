@@ -108,9 +108,14 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
     return row(file,summary,actions(diff,
       btn(staged ? 'svc-unstage' : 'svc-stage',staged ? 'Unstage' : 'Stage','',file)));
   }
+  function review(report,gate=''){
+    const id=source();
+    return FileReview.open(report,body=>post('git/integrity',body),
+      {repo:path(),gate,valid:()=>source()===id,changed:()=>{if(id===source())reload();}});
+  }
   async function git() {
     if (!path()) return empty('Git');
-    const changes = await api('git/changes');
+    const changes = await api('git/changes?review=1');
     if (!changes.repo) return empty('Git');
     const log = await api('git/log?n=8');
     const staged = join(changes.staged, item => change(item,true));
@@ -120,6 +125,9 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       card(changes.branch, hint(count(changes)) + actions(btn('svc-branches','Branches'),
         btn('svc-identity','Commit identity'),more('serverGit','Git tools'))) +
       '<div class="grid"><div class="stack">' +
+      (changes.reports?card('File integrity review',changes.reports.map((r,i)=>
+        row(i?'Staged for commit':'Working files',FileReview.summary(r),btn('svc-integrity','Review','link',i))).join('')):
+        changes.reviewError?hint(changes.reviewError,true):'')+
       card('Changes',working || hint('No unstaged changes.'),badge(changes.modified.length + changes.untracked.length)) +
       card('Staged',staged ? staged + actions(button('commit','Review commit')) : hint('Stage a file to include it in the next commit.'),
         badge(changes.staged.length)) + '</div>' +
@@ -135,7 +143,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       (result.diff ? '<div class="diff">' + lines + '</div>' : hint('No diff available.')));
   }
   async function commit() {
-    const before = await api('git/changes');
+    const before = await api('git/changes?review=1');
     if (!before.commitReview) throw new Error('Unable to verify the Git index. Refresh Git.');
     const s = await api('sync/status');
     if (!s.name || !s.email) return identity(s);
@@ -145,10 +153,14 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       field('svc-message','Commit message'), 'Commit staged files', async () => {
         const message = required('svc-message','a commit message');
         if (message.length > 500) throw new Error('Keep the message to 500 characters.');
-        const now = await api('git/changes');
+        const now = await api('git/changes?review=1');
         if (now.branch !== before.branch || JSON.stringify(now.staged) !== JSON.stringify(before.staged))
           throw new Error('The branch or staged changes have moved. Review the commit again.');
-        await post('git/commit',{message,commitReview:before.commitReview});
+        if(now.reviewError)throw Error(now.reviewError);
+        const report=now.reports?.[1];
+        const approval=FileReview.needs(report)?await review(report,'Commit'):'';
+        if(approval===false)return false;
+        await post('git/commit',{message,commitReview:before.commitReview,integrityConfirm:approval});
         await finish('Committed on ' + before.branch);
       });
   }
@@ -210,7 +222,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
   async function preview(operation) {
     if (!['pull','populate','push'].includes(operation)) throw new Error('Choose pull or push.');
     const request = {operation,mode:'ff'};
-    const {preview:p} = await post('sync/preview',request);
+    const {preview:p,report} = await post('sync/preview',request);
     if (!p || p.operation !== operation || p.repo !== path()) throw new Error('Refresh the server and review again.');
     const pushing = operation === 'push';
     const n = pushing ? p.ahead : p.behind;
@@ -222,7 +234,10 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
     if (!n) return dialog(title + ' review',review + hint('No commits to transfer.'));
     const label = title + ' ' + n + (n === 1 ? ' commit' : ' commits');
     prompt(label + '?',review,label,async () => {
-      await post('sync/apply',{...request,preview:p});
+      const approval=pushing&&FileReview.needs(report)?await FileReview.open(report,body=>post('git/integrity',body),
+        {gate:'Push',repo:path(),valid:()=>p.repo===path()}):'';
+      if(approval===false)return false;
+      await post('sync/apply',{...request,preview:p,integrityConfirm:approval});
       await finish(title + ' completed.');
     });
   }
@@ -232,7 +247,11 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
       if (!task || task.key !== arg || task.source !== source())
         throw new Error('Selection changed. Review this action again.');
       pending = null;
-      try { return await task.submit(); }
+      try {
+        const result=await task.submit();
+        if(result===false && !pending && task.source===source())pending=task;
+        return result;
+      }
       catch (error) {
         if (!pending && task.source === source()) pending = task;
         throw error;
@@ -260,6 +279,11 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
         return reload();
       case 'svc-diff':
       case 'svc-staged-diff': return diff(arg,act === 'svc-staged-diff');
+      case 'svc-integrity': {
+        const d=await api('git/changes?review=1');
+        if(!d.reports)throw Error(d.reviewError||'Update the server for file review.');
+        return review(d.reports[Number(arg)||0]);
+      }
       case 'svc-commit': return commit();
       case 'svc-fetch':
         await post('sync/fetch');
