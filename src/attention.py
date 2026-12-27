@@ -1,0 +1,168 @@
+"""Read-only repository overview. Never select a project, fetch refs or run a merge here."""
+import concurrent.futures
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+from urllib.parse import quote
+
+import git
+import github_ops
+import scan
+
+_lock = threading.Lock()
+_cache = {}
+_pending = set()
+_workers = concurrent.futures.ThreadPoolExecutor(3, thread_name_prefix="github-head")
+
+
+def invalidate(path):
+    if not path:
+        return
+    resolved = str(Path(path).resolve())
+    with _lock:
+        for key in list(_cache):
+            if key[0] == resolved:
+                del _cache[key]
+
+
+def _probe(key, slug, branch, cid, revision):
+    # Only query GitHub's API, and only unlock the connection bound to this target.
+    tip, error = "", ""
+    started = time.time()
+    try:
+        profile = git._connection(cid) if cid is not None else {}
+        if cid is not None and (not profile or profile.get("revision") != revision
+                                or profile.get("host", "").lower() != "github.com"
+                                or profile.get("method") not in ("manual", "https")):
+            raise ValueError()
+        info = github_ops.request("/repos/"+slug+"/branches/"+quote(branch, safe=""), profile.get("token"))
+        tip = info["commit"]["sha"]
+        if not re.fullmatch("[a-f0-9]{40}", tip):
+            raise ValueError()
+    except github_ops.Problem as exc:
+        error = "GitHub unavailable" if not exc.code else "GitHub HTTP "+str(exc.code)
+    except Exception:
+        error = "Check saved connection"
+    finally:
+        with _lock:
+            _cache[key] = (started, "" if error else tip, error)
+            _pending.discard(key)
+            if len(_cache) > 1024:
+                del _cache[next(iter(_cache))]
+
+
+def _remote(path, remote, branch, target, url, mode, row):
+    spec = git._parse_remote_url(url)
+    if not spec or spec["host"].lower() != "github.com":
+        return ""
+    slug = spec["owner"]+"/"+spec["repo"]
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[a-zA-Z0-9_.-]+", slug) or spec["repo"] in (".",".."):
+        return ""
+    cid = (target or {}).get("connectionId")
+    if target and any(str(target.get(k,"")).lower()!=spec[k].lower() for k in ("owner","repo","host","method")):
+        row["issue"] = "Remote differs from saved target"
+        return ""
+    if spec.get("user") or (cid is not None and url != git._build_url(target, spec["owner"], spec["repo"])):
+        row["issue"] = "Review remote URL in Sync"
+        return ""
+    revision = (git._profile(cid) or {}).get("revision") if cid is not None else None
+    key = (path,remote,slug,branch,cid,revision)
+    with _lock:
+        when, tip, issue = _cache.get(key, (0, "", ""))
+        age = time.time()-when
+        # Anonymous GitHub requests have a small hourly allowance.
+        timeout = 300 if cid is not None else 1800
+        if mode != "local" and (age >= timeout or (mode == "refresh" and age >= 10)) and key not in _pending:
+            _pending.add(key)
+            _workers.submit(_probe,key,slug,branch,cid,revision)
+        row.update(checking=key in _pending, checked=int(when), issue=issue)
+    return tip if age <= timeout and not issue else ""
+
+
+def _inspect(item, targets, mode):
+    path, name = item
+    row = dict(path=path, name=name, changes=0, ahead=None, behind=None, source="Local",
+               issue="", branch="", action="", checking=False, checked=0)
+    def read(*args):
+        r = subprocess.run(["git","--no-optional-locks","-c","core.fsmonitor=false",*args],
+                           cwd=path, timeout=10, capture_output=True,
+                           env=dict(os.environ,GIT_TERMINAL_PROMPT="0",GIT_NO_LAZY_FETCH="1"))
+        if r.returncode not in (0,1,128):
+            raise ValueError()
+        return r.stdout.decode("utf-8","replace").rstrip("\r\n") if not r.returncode else None
+    try:
+        raw = read("status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--branch")
+        if not raw or not raw.startswith("## "):
+            raise ValueError()
+        entries = raw.split("\0")[1:]
+        row["changes"] = sum(1 for x in entries if x and
+                             not (x.startswith("?? ") and git._commit_block_reason(x[3:], path)))
+        row["conflict"] = any(x[:2] in ("UU","AA","DD","UD","DU","AU","UA") for x in entries)
+        local = read("symbolic-ref","--short","HEAD")
+        row["branch"] = local or "Detached HEAD"
+        if not local:
+            row["issue"] = "Select a branch"
+            return row
+        target = git._default_target(targets.get(str(Path(path).resolve()), {}))
+        remote = (target or {}).get("remoteName")
+        upstream = read("rev-parse","--abbrev-ref","--symbolic-full-name","@{u}") or ""
+        up, _, ref = upstream.partition("/")
+        if not remote:
+            remotes = (read("remote") or "").splitlines()
+            remote = up or ("origin" if "origin" in remotes else next(iter(remotes),""))
+        head = read("rev-parse","--verify","--quiet","HEAD")
+        if not remote:
+            row["action"] = "Connect remote" if head else ""
+            return row
+        if target and target.get("localBranch") not in (None, "", local) and up != remote:
+            row["action"] = "Review branch target"
+            return row
+        bound = target and target.get("localBranch") in (None, "", local)
+        branch = (target.get("branch") if bound else "") or (ref if up==remote else "") or local
+        if not git.valid_remote_name(remote) or not git.valid_branch(branch):
+            raise ValueError()
+        row["target"] = remote+"/"+branch
+        url = read("remote","get-url",remote)
+        if not url:
+            row["action"] = "Reconnect remote"
+            return row
+        tracked = read("rev-parse","--verify","--quiet","refs/remotes/"+row["target"])
+        latest = _remote(path,remote,branch,target,url,mode,row)
+        # A sync may have finished after an in-flight check began.
+        if latest and latest != tracked:
+            stamp=read("rev-parse","--git-path","FETCH_HEAD")
+            if stamp and (Path(path)/stamp).is_file() and (Path(path)/stamp).stat().st_mtime > row["checked"]+1:
+                latest=""
+        tip = latest or tracked
+        row["source"] = "GitHub" if latest else "Last fetch" if tracked else "Local"
+        if tip and head:
+            if tip == head:
+                row.update(ahead=0,behind=0)
+            else:
+                counts = read("rev-list","--left-right","--count",head+"..."+tip)
+                if counts:
+                    row["ahead"], row["behind"] = map(int,counts.split())
+                else:
+                    row["action"] = ("GitHub changed · review pull" if latest and tracked == head else
+                                     "Remote changed · fetch to compare")
+        elif head:
+            row["action"] = "Preview first push or fetch"
+        elif tip:
+            row["action"] = "Incoming · review pull"
+        if latest and latest != tracked:
+            row["fetch"] = True
+        return row
+    except Exception:
+        row["issue"] = "Could not read repository"
+        return row
+
+
+def overview(mode):
+    targets = git.read_targets_all()
+    known = scan._known_repos()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        rows = list(pool.map(lambda item: _inspect(item, targets, mode), known.items()))
+    return {"ok":True, "repos":rows, "time":int(time.time())}
