@@ -30,12 +30,12 @@ HARBOUR_ASSETS = {
     "palette.js", "colours.css", "colours.js", "harbour.js",
 }
 REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {"public/" + name for name in HARBOUR_ASSETS} | {
-    ".gitignore", ".github/workflows/mobile.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "src/vault.py", "src/maintenance.py", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
+    ".gitignore", ".github/workflows/mobile.yml", ".github/workflows/pages.yml", ".github/workflows/windows.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "src/vault.py", "src/maintenance.py", "src/github_ops.py", "src/localtools.py", "docs/SETUP.md", "docs/ANDROID_WORKSPACE.md",
     "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java", "android/tests/WorkspaceFilesTest.java",
     "android/tests/PhoneGitTest.java",
     "android/res/drawable/ic_layaider.xml", "android/res/values/styles.xml",
     "android/res/xml/network_security_config.xml", "android/tools/assemble.sh", "android/tools/sign.sh",
-    "android/tools/release.py", "android/tools/signing_key.py", "android/tools/test_release.py",
+    "android/tools/release.py", "android/tools/pages_check.py", "android/tools/signing_key.py", "android/tools/test_release.py",
 }
 RELEASE = re.compile(r"20[0-9]{2}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,2}")
 
@@ -60,8 +60,8 @@ def check_previous(releases):
             raise ValueError("Increment VERSION in src/update.py before the next release.")
 
 
-def release_plan(releases, refs, commit, windows):
-    """Only a complete stable release of this exact commit may be skipped."""
+def release_plan(releases, refs, commit, windows, automatic=False):
+    """Skip a complete stable build. A later push with the same version updates only Pages."""
     if not isinstance(releases, list) or not isinstance(refs, list):
         raise ValueError("Unable to verify releases and tags. Check GitHub API access.")
     if not re.fullmatch("[0-9a-f]{40}", commit):
@@ -74,11 +74,14 @@ def release_plan(releases, refs, commit, windows):
         return "build"
     if len(matches) != 1 or matches[0]["draft"] or matches[0]["prerelease"]:
         raise ValueError(f"{tag} is reserved or unfinished. Check Releases and Tags before retrying.")
-    if len(tags) != 1 or tags[0]["type"] != "commit" or tags[0]["sha"] != commit:
+    if len(tags) != 1 or tags[0]["type"] != "commit" or not re.fullmatch("[0-9a-f]{40}", tags[0]["sha"]):
+        raise ValueError("Release has a missing or invalid tag. Review it before proceeding.")
+    unchanged = tags[0]["sha"] != commit
+    if unchanged and not automatic:
         raise ValueError(f"{tag} does not point to this commit. Increment VERSION in src/update.py, "
                          "push the commit and start a new workflow run.")
     expected = {f"Layaider-Release-{tag}.apk", f"Layaider-Service-{tag}.zip", "SHA256SUMS.txt"}
-    if windows:
+    if windows and not unchanged:
         expected.add(f"Layaider-Windows-x64-{tag}.exe")
     uploaded = {asset["name"] for asset in matches[0]["assets"]
                 if asset["state"] == "uploaded" and asset["size"] > 0}
@@ -86,7 +89,7 @@ def release_plan(releases, refs, commit, windows):
     if missing:
         raise ValueError(f"{tag} is missing requested downloads: " + ", ".join(sorted(missing)) +
                          ". Check the published release and use a new version for new files.")
-    return "published"
+    return "unchanged" if unchanged else "published"
 
 
 def tracked():
@@ -185,7 +188,7 @@ def main():
             windows = os.environ["INCLUDE_WINDOWS"]
             if windows not in ("true", "false"):
                 raise ValueError("Choose whether to include Windows.")
-            print(release_plan(releases, refs, os.environ["GITHUB_SHA"], windows == "true"))
+            print(release_plan(releases, refs, os.environ["GITHUB_SHA"], windows == "true", os.getenv("GITHUB_EVENT_NAME") == "push"))
         except (ValueError, KeyError, TypeError, OSError) as exc:
             parser.exit(1, f"::error::Release preflight failed. {exc}\n")
     elif args.check_previous:

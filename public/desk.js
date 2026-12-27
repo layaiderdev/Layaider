@@ -1031,6 +1031,7 @@ document.addEventListener('change',e=>{
 });
 modal.addEventListener('cancel',e=>{e.preventDefault();if(!busy)close();});
 window.deskBack=()=>{
+  const approval=document.querySelector('.sg-approval[open]');if(approval){approval.close();return true;}
   if($('setupGuide')?.open){$('setupGuide').close();return true;}
   const review=document.querySelector('.ir-dialog[open]');
   if(review){review.querySelector('[data-ir="cancel"]').click();return true;}

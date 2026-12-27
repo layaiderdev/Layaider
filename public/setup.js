@@ -47,18 +47,44 @@ window.SetupGuide=(()=>{
         'mkdir -p "$HOME/.config/layaider"','printf "%s\\n" "model: '+c.model+'" > "$HOME/.config/layaider/aider.yml"'].join('\n')
     };
   }
+  function approve(text){
+    return new Promise(resolve=>{
+      const box=document.createElement('dialog');
+      box.className='sg-approval';
+      box.innerHTML='<h3>Review action</h3><p></p><form method="dialog"><button value="cancel" autofocus>Cancel</button><button value="proceed">Confirm</button></form>';
+      box.querySelector('p').textContent=text;
+      box.onclose=()=>{resolve(box.returnValue==='proceed');box.remove();};
+      document.body.append(box);box.showModal();
+    });
+  }
+  async function transfer(raw,password,encrypt){
+    if(!window.crypto?.subtle)throw Error('Open on localhost or HTTPS for encrypted settings.');
+    if(password.length<12)throw Error('Use a transfer passphrase with at least 12 characters.');
+    const bytes=new TextEncoder();
+    const random=n=>crypto.getRandomValues(new Uint8Array(n));
+    const decode=x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0));
+    const encode=x=>btoa(String.fromCharCode(...new Uint8Array(x)));
+    const salt=encrypt?random(16):decode(raw.salt),iv=encrypt?random(12):decode(raw.iv);
+    if(salt.length!==16||iv.length!==12)throw Error('Invalid encrypted profile.');
+    const secret=await crypto.subtle.importKey('raw',bytes.encode(password),'PBKDF2',false,['deriveKey']);
+    const key=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},secret,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const format='layaider-locked-1', params={name:'AES-GCM',iv,additionalData:bytes.encode(format)};
+    if(encrypt)return {format,salt:encode(salt),iv:encode(iv),body:encode(await crypto.subtle.encrypt(params,key,bytes.encode(JSON.stringify(validate(raw)))))};
+    try{return validate(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt(params,key,decode(raw.body)))));}
+    catch{throw Error('Cannot open this profile. Check the passphrase and file.');}
+  }
   async function open(ctx){
     if(document.getElementById('setupGuide'))return;
     const d=document.createElement('dialog');
     d.id='setupGuide';d.setAttribute('aria-label','Setup and recovery');
     document.body.append(d);
-    let cfg=defaults(ctx.number), tab=tabs[ctx.tab]?ctx.tab:'guide', data, activity, working=false;
+    let cfg=defaults(ctx.number), tab=tabs[ctx.tab]?ctx.tab:'guide', data, activity, conflict, available, working=false;
     try{cfg=validate(JSON.parse(localStorage.getItem(store)));}catch{}
     const get=k=>d.querySelector('#sg-'+k);
     const tell=s=>{if(d.open)d.querySelector('[role=status]').textContent=s;};
     const checked=k=>localStorage.getItem(store+'.'+cfg.platform+'.'+k)==='yes';
     const mark=(k,name)=>'<label><input type="checkbox" data-step="'+k+'" '+(checked(k)?'checked':'')+'> '+esc(name)+'</label>';
-    const check=async()=>{data=await ctx.check();activity=null;};
+    const check=async()=>{data=await ctx.check();activity=null;conflict=null;};
     const post=(action,body={})=>ctx.post({action,...body,repo:data.repo||''});
     function guide(){
       const s=scripts(cfg), deb=cfg.platform==='debian';
@@ -82,7 +108,7 @@ window.SetupGuide=(()=>{
       return block('Android service profile','<p>Set these before using the installation commands. Saving changes updates this guide. It leaves running services alone. The phone connects to loopback only.</p>'+
         '<label>Environment<select id="sg-platform"><option value="termux">Termux</option><option value="debian" '+(cfg.platform==='debian'?'selected':'')+'>Debian in Termux</option></select></label>'+
         field('ip','Local IP',cfg.ip)+field('port','Port',cfg.port)+field('install','Service folder under home',cfg.install)+field('workspace','Repository folder under home',cfg.workspace)+field('model','Aider model',cfg.model)+
-        button('save','Save profile','',true)+button('export','Export saved JSON')+button('import','Review JSON import')+
+        button('save','Save profile','',true)+'<label>Transfer passphrase<input type="password" autocomplete="new-password" id="sg-pass" placeholder="12 or more characters"></label>'+button('secure','Export encrypted JSON')+button('export','Export plain JSON')+button('import','Review JSON import')+
         '<input hidden type="file" id="sg-file" accept=".json"><small>Only these settings are exported. No keys, account details, startup permissions or executable commands.</small>');
     }
     function startup(){
@@ -90,7 +116,7 @@ window.SetupGuide=(()=>{
       return block('Launch order','<p>Start Termux, then '+(cfg.platform==='debian'?'Debian, then ':'')+'Layaider. Managed services start in dependency order. Start a model session in Live when its repository is ready.</p>'+
         (ctx.native?button('terminal','Open Termux')+button('launch','Start installed service','',true):'')+
         button('connect','Retry connection')+button('check','Refresh startup log'))+
-        (data?data.managed.map((r,i)=>block(r.name+' · '+(r.up?'Running':'Stopped'),
+        automation()+(data?data.managed.map((r,i)=>block(r.name+' · '+(r.up?'Running':'Stopped'),
           '<label><input type="checkbox" id="sg-auto'+i+'" '+(r.auto?'checked':'')+'> Start with Layaider</label>'+
           '<label>Start after<select id="sg-after'+i+'"><option value="">No prerequisite</option>'+data.managed.filter(k=>k.id!==r.id).map(k=>'<option value="'+esc(k.id)+'" '+(r.after===k.id?'selected':'')+'>'+esc(k.name)+'</option>').join('')+'</select></label>'+
           button('startup','Save order',i)+(!r.up?button('start','Start or retry',i):''))).join('')+
@@ -104,21 +130,94 @@ window.SetupGuide=(()=>{
       const versions=Object.entries(data.tools).map(([k,v])=>[k,v.version||(v.present?'Available':'Missing')]);
       return block('Installed versions',facts([['Layaider',data.version],...(ctx.native?[['APK',ctx.app.version]]:[]),['Service',data.address+':'+data.port],['Storage',data.space+' MiB free'],['Credentials',data.vault],...versions])+
         '<p>Git is required for sync. Aider is optional. For missing tools, use the setup commands or run the Windows installer again.</p>'+button('check','Recheck')+button('repair','Retry credential migration')+link('releases','Stable releases'))+
-        block('Server repository',facts([['Workspace',data.workspace],['Active',data.repo||'None'],...data.health])+
+        repairs()+block('Server repository',facts([['Workspace',data.workspace],['Active',data.repo||'None'],...data.health])+
           '<small>Upstream counts use the last fetch. Use Sync to review changes. Resolve any conflicts in Git before continuing.</small>')+
         block('Git recovery','<p>Backups include committed history. Uncommitted work, external LFS objects and separate submodule repositories need their own backup. Restoring creates a new folder and keeps the original intact.</p>'+
           (data.repo?button('backup','Back up commits','',true):'<small>Select a server repository to back it up.</small>')+
           data.backups.map((b,i)=>button('restore','Restore '+b.name+' · '+Math.ceil(b.bytes/1024)+' KiB',i)).join('')+
           '<small>Keep a separate off-device copy. Git history may contain sensitive data.</small>');
     }
+    function automation(){
+      const x=data?.device;
+      if(!x)return '';
+      const a=x.auto;
+      return block('Aider at service startup',facts([['Current plan',a.blueprint?a.blueprint+' · '+a.repo:'Off'],['Last check',x.launch]])+
+        '<p>Runs only with the selected clean repository and saved blueprint. A model session can use paid services. Check the repository before enabling.</p>'+
+        '<label>Blueprint<select id="sg-blueprint"><option value="">Off</option>'+x.blueprints.map(name=>'<option '+(a.repo===data.repo&&a.blueprint===name?'selected':'')+' value="'+esc(name)+'">'+esc(name)+'</option>').join('')+'</select></label>'+
+        button('autoAider','Save startup choice'));
+    }
+    function repairs(){
+      const x=data.device;if(!x)return '';
+      const p=x.schedule;
+      return block('Update & repair',button('versions','Check stable versions')+
+        (available?facts([['Latest stable',available.tag],['Downloads',available.assets.join(' · ')],['Installed service','v'+data.version],['Update status',data.update?.phase||'Unknown']]):'')+
+        '<p>Use Windows updates on Home, Updates in the APK or Settings for the Python service. Install missing packages on the server only after reviewing the command.</p>'+
+        Object.entries(x.installers).map(([k,cmd])=>button('installTool',cmd,k)).join('')+
+        '<small>'+esc(x.installation||'If your package manager is unavailable, see Setup for manual commands.')+'</small>'+button('tab','Installation guide','guide'))+
+        (data.repo?block('Backup schedule','<p>'+esc(data.repo)+'</p><label>While the service runs<select id="sg-hours">'+[[0,'Off'],[1,'Hourly'],[6,'Every 6 hours'],[24,'Daily'],[168,'Weekly']].map(([v,t])=>'<option value="'+v+'" '+((p.hours||0)===v?'selected':'')+'>'+t+'</option>').join('')+'</select></label>'+
+          field('keep','Scheduled copies to keep · 1 to 50',p.keep||7)+button('schedule','Save schedule')+
+          '<small>Old scheduled copies are removed after a successful backup. Manual copies are kept. '+esc(p.message||'')+'</small>'+
+          (p.next?facts([['Next check',new Date(p.next*1000).toLocaleString()]]):'')):'')+
+        (data.conflicts?.length?block('Unresolved Git files','<p>Choose a file to review both sides. Edits need a separate stage and continue in Git.</p>'+
+          data.conflicts.map((path,i)=>button('conflict',path,i)).join('')):'')+
+        (conflict?block(conflict.name,'<p>During rebase, stage 2 is the destination and stage 3 is the replayed change. Review both before saving.</p>'+
+          ['ours','theirs'].map((name,i)=>'<details><summary>Stage '+(i+2)+' · '+name+'</summary><pre>'+esc(conflict[name])+'</pre>'+button('take','Use this version in editor',name)+'</details>').join('')+
+          '<label>Proposed text<textarea id="sg-resolution" rows="12">'+esc(conflict.current)+'</textarea></label>'+button('resolve','Review and save file')):'');
+    }
     function github(){
       const a=activity;
-      return block('GitHub Actions & releases','<p>Check the selected server target with its saved connection. GitHub handles workflow retries and release publication. Private repositories require read access to Actions and releases.</p>'+
-        (data?facts([['Server repository',data.repo||'Select one first']]):'')+
-        button('activity','Refresh GitHub','',true))+
-        (a?block(a.slug, facts([['Latest stable',a.tag||a.releaseIssue||'None']])+
-          (a.issue?'<p>'+esc(a.issue)+'</p>':'')+a.runs.map(r=>button('github',r.title+' · '+r.status,'actions/runs/'+r.id)).join('')+
-          button('github','Manage workflows','actions')+button('github','Release history','releases')+button('github','Draft on GitHub','releases/new')):'');
+      const intro=block('GitHub Actions & releases','<p>Inspect the current server target. To run workflows, save a GitHub HTTPS connection with Actions write access. Publishing requires Contents write access.</p>'+
+        (data?facts([['Server copy',data.repo||'Select one first']]):'')+button('activity','Refresh GitHub','',true));
+      if(!a)return intro;
+      const own=a.slug.toLowerCase()==='layaiderdev/layaider';
+      return intro+block(a.slug,facts([['Branch',a.branch],['Commit',a.head?.slice(0,12)||'Unknown'],['Account',a.login],['Token expiry',a.credential.expiry],
+        ['Reported scopes',a.credential.scopes],['Repository roles',a.permissions.join(', ')||'Unknown'],['Stable release',a.tag||'None found']])+
+        '<small>Repository roles can exceed the permissions of a fine-grained token. GitHub may omit the expiry date.</small>'+
+        a.issues.map(x=>'<p>'+esc(x)+'</p>').join(''))+
+        block('GitHub Pages',facts([['Source',a.pages],['Build',a.pageStatus]])+
+          (a.pages==='legacy'?'<p>Branch publishing can overwrite a custom deployment. Switch only if a Pages workflow exists. Then run that workflow.</p>'+button('pagesSwitch','Review switch to GitHub Actions'):'')+
+          (own?'<small>The stable pipeline checks the deployed homepage and files before releasing.</small>':''))+
+        block('Recent runs',a.runs.map((r,i)=>'<div class="sg-run"><strong>'+esc(r.title)+'</strong><p>'+esc([r.status,r.branch,r.sha?.slice(0,8)].join(' · '))+'</p>'+
+          button('jobs','Steps',i)+button('github','Open run','actions/runs/'+r.id)+(r.status==='failure'?button('retry','Retry failed jobs',i):'')+
+          (r.jobs?facts(r.jobs.map(j=>[j.name,[j.state,...j.steps].join(' · ')])):'')+'</div>').join('')+button('github','All runs','actions'))+
+        block('Run a workflow','<p>Only workflows with manual dispatch enabled accept requests. Use non-secret inputs. Leave blank to use defaults.</p>'+
+          '<label>Inputs · JSON<textarea id="sg-inputs" rows="2" placeholder="{}"></textarea></label>'+
+          a.workflows.map((w,i)=>button('dispatch',w.name,i)).join(''))+
+        block('Stable releases',(own?'<p>Layaider publishes through the stable workflow after Pages, Android signing and Windows checks.</p>':
+          field('tag','New version tag','')+'<label>Release notes<textarea rows="3" id="sg-notes"></textarea></label>'+button('draft','Create draft')+
+          a.drafts.filter(r=>r.target===a.head).map(r=>button('publishDraft','Review publication of '+r.tag,r.id)).join(''))+
+          button('github','Release history','releases'));
+    }
+    async function githubAction(op,k){
+      const a=activity,r=a.runs[k],w=a.workflows[k];
+      const payload={slug:a.slug,branch:a.branch,head:a.head,login:a.login,connection:a.connection,revision:a.revision,repoId:a.repoId};
+      let label='';
+      if(op==='jobs'){
+        r.jobs=(await post('jobs',{...payload,id:r.id})).jobs;
+        const scroll=d.scrollTop;draw();d.scrollTop=scroll;return;
+      }
+      if(op==='dispatch'){
+        const inputs=JSON.parse(get('inputs').value.trim()||'{}');
+        Object.assign(payload,{id:w.id,path:w.path,inputs});
+        label='Run '+w.name+' ('+w.path+') with '+JSON.stringify(inputs)+'? This can publish builds and use Actions minutes.';
+      }else if(op==='retry'){
+        Object.assign(payload,{id:r.id,sha:r.sha});
+        label='Retry failed jobs for '+r.title+' at '+r.sha+' on '+r.branch+'?';
+      }else if(op==='pagesSwitch'){
+        label='Change Pages publishing from branch to GitHub Actions? The site will depend on its deployment workflow.';
+      }else if(op==='draft'){
+        Object.assign(payload,{tag:get('tag').value.trim(),notes:get('notes').value});
+        label='Create a draft for '+payload.tag+'?';
+      }else{
+        const release=a.drafts.find(r=>String(r.id)===k);
+        Object.assign(payload,{id:release.id,tag:release.tag});
+        label='Publish '+release.tag+' as a stable release? This makes the draft and its assets public in a public repository.';
+      }
+      const summary=a.slug+' · @'+a.login+'\n'+a.branch+' · '+a.head+'\n\n'+label;
+      if(!await approve(summary)){tell('Cancelled.');return;}
+      tell('Requesting GitHub action…');
+      const result=await post(op,{...payload,confirm:true});
+      activity=null;draw();tell(result.message);
     }
     function draw(){
       const view={guide,config:configuration,startup,health,github};
@@ -127,9 +226,12 @@ window.SetupGuide=(()=>{
         '</div><div role="status" aria-live="polite"></div></header><div class="guideBody">'+view[tab]()+'</div>';
       d.scrollTop=0;
     }
-    function adopt(raw){
-      const next=validate(raw);
-      if(!confirm('Use '+next.platform+' at '+next.ip+':'+next.port+'?\nInstall ~/'+next.install+'\nWorkspace ~/'+next.workspace+'\nModel '+next.model+'\nThis replaces only guide settings.'))return;
+    function password(){
+      const p=get('pass');const v=p.value;p.value='';return v;
+    }
+    async function adopt(raw){
+      const next=raw?.format==='layaider-locked-1'?await transfer(raw,password(),false):validate(raw);
+      if(!await approve('Use '+next.platform+' at '+next.ip+':'+next.port+'?\nInstall ~/'+next.install+'\nWorkspace ~/'+next.workspace+'\nModel '+next.model+'\nThis replaces only guide settings.'))return;
       cfg=next;localStorage.setItem(store,JSON.stringify(cfg));draw();tell('Profile imported. Review the setup commands before applying.');
     }
     async function run(b){
@@ -170,10 +272,13 @@ window.SetupGuide=(()=>{
         next.port=Number(next.port);
         cfg=validate(next);localStorage.setItem(store,JSON.stringify(cfg));draw();tell('Saved on this device. Open Setup for your commands.');return;
       }
-      if(op==='export'){
-        if(ctx.native)return ctx.rpc('pick',{kind:'saveJSON',name:'Layaider-setup',document:cfg});
-        const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(cfg,null,2)],{type:'application/json'}));
-        a.download='Layaider-setup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);return;
+      if(op==='export'||op==='secure'){
+        if(op==='export'&&!await approve('Export saved service settings in plain text? Credentials are always excluded.'))return;
+        const payload=op==='secure'?await transfer(cfg,password(),true):cfg;
+        const file=op==='secure'?'Layaider-setup-locked':'Layaider-setup';
+        if(ctx.native)return ctx.rpc('pick',{kind:'saveJSON',name:file,document:payload});
+        const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+        a.download=file+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);return;
       }
       if(op==='import'){
         if(ctx.native)return adopt(await ctx.rpc('pick',{kind:'readJSON'}));
@@ -183,10 +288,38 @@ window.SetupGuide=(()=>{
       if(op==='check'){await check();draw();return;}
       if(op==='activity'){
         await check();
+        if(!data?.device)throw Error('Connect the matching Layaider service to use GitHub controls. Update older services with the service ZIP.');
         if(!data.repo)throw Error('Select a server repository first.');
         activity=await post('activity');draw();return;
       }
+      if(['jobs','dispatch','retry','draft','publishDraft','pagesSwitch'].includes(op))return githubAction(op,k);
+      if(op==='versions'){available=await post(op);draw();tell('Latest stable release · '+available.tag);return;}
+      if(op==='conflict'){
+        const name=data.conflicts[k];conflict={name,...await post('conflict',{name})};draw();get('resolution').focus();return;
+      }
+      if(op==='take'){
+        if(await approve('Replace the editor draft with '+k+'? The working file stays unchanged until Save.'))get('resolution').value=conflict[k];
+        tell('');return;
+      }
       let args={};
+      if(op==='resolve'){
+        args={name:conflict.name,stamp:conflict.stamp,content:get('resolution').value};
+        if(!await approve('Write your proposed resolution to '+conflict.name+' in '+data.repo+'? The index will stay unresolved until you stage the file.'))return tell('Cancelled.');
+      }
+      if(op==='autoAider'){
+        const blueprint=get('blueprint').value;
+        if(blueprint&&!await approve('Automatically launch '+blueprint+' in '+data.repo+' on service startup? Only enable this for a trusted checkout. Provider fees may apply.'))return tell('Cancelled.');
+        args={blueprint};
+      }
+      if(op==='installTool'){
+        const command=data.device.installers[k];
+        if(!await approve('Install packages in the server environment? Review the package manager command.\\n'+command))return tell('Cancelled.');
+        args={tool:k,command};
+      }
+      if(op==='schedule'){
+        args={hours:Number(get('hours').value),keep:Number(get('keep').value)};
+        if(args.hours&&!await approve('Back up commits from '+data.repo+' every '+args.hours+' hours and keep the latest '+args.keep+' scheduled copies? Older scheduled copies will be deleted after a successful backup.'))return tell('Cancelled.');
+      }
       if(op==='restore'){
         const folder=prompt('Restore '+data.backups[k].name+' to a new folder under '+data.workspace+'? Enter a new folder name.');
         if(!folder){tell('Restore cancelled.');return;}
@@ -207,8 +340,8 @@ window.SetupGuide=(()=>{
       const el=e.target;
       if(el.dataset.step){localStorage.setItem(store+'.'+cfg.platform+'.'+el.dataset.step,el.checked?'yes':'no');const scroll=d.scrollTop;draw();d.scrollTop=scroll;}
       if(el.id==='sg-file'&&el.files?.length){
-        try{if(el.files[0].size>65536)throw Error();adopt(JSON.parse(await el.files[0].text()));}
-        catch{tell('Invalid settings export. Check the file and values.');}finally{el.value='';}
+        try{if(el.files[0].size>65536)throw Error("File too large.");await adopt(JSON.parse(await el.files[0].text()));}
+        catch(e){tell(e.message||'Check file and settings.');}finally{el.value='';}
       }
     };
     d.onclose=()=>d.remove();draw();d.showModal();

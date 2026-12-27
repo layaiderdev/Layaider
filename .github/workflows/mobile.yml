@@ -1,6 +1,8 @@
 name: Layaider stable release
 run-name: Layaider · stable release · ${{ github.ref_name }} · ${{ github.sha }}
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       windows:
@@ -16,7 +18,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  website:
+    name: Desktop prerequisite
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+
   android:
+    needs: website
+    if: needs.website.result == 'success' && (github.event_name == 'workflow_dispatch' || vars.LAYAIDER_AUTO_RELEASE != 'off')
     name: Test, build and sign one release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -40,13 +53,20 @@ jobs:
         id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
-          INCLUDE_WINDOWS: ${{ inputs.windows }}
+          INCLUDE_WINDOWS: ${{ github.event_name == 'push' || inputs.windows }}
           HAS_STORE: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 != '' }}
           HAS_PASSWORD: ${{ secrets.LAYAIDER_KEYSTORE_PASSWORD != '' }}
           PIN: ${{ vars.LAYAIDER_SIGNER_SHA256 }}
           PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$latest" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Superseded by a new commit. The latest run will handle release." >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           python3 android/tools/release.py --check-sources
           tag="v$(python3 android/tools/release.py)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -56,6 +76,11 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate | jq -s 'add' > "$releases"
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" > "$refs"
           plan=$(python3 android/tools/release.py --plan "$releases" "$refs")
+          if [[ "$plan" == unchanged ]]; then
+            echo "$tag is already published. The website is current. Increment VERSION for the next full release." >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$plan" == published ]]; then
             link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
             echo "::notice::$tag already published for this commit. No artifacts or tags changed."
@@ -107,7 +132,7 @@ jobs:
         run: bash android/tools/assemble.sh
 
       - name: Sign and verify permanent release identity
-        if: steps.preflight.outputs.build == 'true' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+        if: steps.preflight.outputs.build == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
         env:
           TAG: ${{ steps.preflight.outputs.tag }}
           LAYAIDER_KEYSTORE_BASE64: ${{ secrets.LAYAIDER_KEYSTORE_BASE64 }}
@@ -130,7 +155,7 @@ jobs:
 
   windows:
     needs: android
-    if: inputs.windows && needs.android.outputs.build == 'true'
+    if: (github.event_name == 'push' || inputs.windows) && needs.android.outputs.build == 'true'
     uses: ./.github/workflows/windows.yml
 
   publish:
@@ -138,7 +163,7 @@ jobs:
     needs: [android, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: always() && !cancelled() && needs.android.result == 'success' && needs.android.outputs.build == 'true' && (needs.windows.result == 'success' || (!inputs.windows && needs.windows.result == 'skipped')) && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: always() && !cancelled() && needs.android.result == 'success' && needs.android.outputs.build == 'true' && (needs.windows.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.windows && needs.windows.result == 'skipped')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
     permissions:
       actions: read
       contents: write
@@ -149,7 +174,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.android.outputs.tag }}
           ARTIFACT: ${{ needs.android.outputs.artifact }}
-          INCLUDE_WINDOWS: ${{ inputs.windows }}
+          INCLUDE_WINDOWS: ${{ github.event_name == 'push' || inputs.windows }}
           WINDOWS_ATTEMPT: ${{ needs.windows.outputs.attempt }}
         run: |
           set -euo pipefail
@@ -179,6 +204,12 @@ jobs:
             sha256sum "$win" >> SHA256SUMS.txt
             extra+=("$win")
             windows_note="The Windows x64 installer is unsigned. Windows may show an unknown publisher warning. SHA256SUMS.txt includes its checksum. "
+          fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$latest" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Newer commit detected. Superseded build will not be published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           gh release create "$TAG" "$apk" "$service" "${extra[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Layaider $TAG" --latest \

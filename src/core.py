@@ -591,6 +591,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_response(self, path, body):
         if path == "/api/maintenance":
+            if self.headers.get_content_type() != "application/json" or update.status(config.state_dir()).get("phase") in update.IN_PROGRESS:
+                return self._json({"error": "Review again after the service update."}, 409)
             import maintenance
             try:
                 with config.repository_snapshot():
@@ -816,7 +818,9 @@ def run_server(cfg=None):
     # environment instead of a repo so a phone config can't print a phone path.
     print("Layaider: http://%s:%d   [env: %s]" % (host, port, config.current_env()))
     try:
-        started = servers.boot()   # start autostart-enabled managed servers
+        started = servers.boot()
+        import localtools
+        localtools.boot()
         if started:
             print("Layaider: autostarted %d server(s)" % len(started))
     except Exception as e:

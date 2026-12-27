@@ -1,42 +1,86 @@
 name: Layaider desktop website
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'site/**'
-      - 'desktop/build.py'
-      - 'src/update.py'
-      - 'public/colours.*'
-      - 'public/palette.js'
-      - 'public/type.css'
-      - '.github/workflows/pages.yml'
+
 permissions:
   contents: read
+
 concurrency:
   group: layaider-pages
   cancel-in-progress: false
+
 jobs:
   build:
-    if: github.ref_name == github.event.repository.default_branch
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact: ${{ steps.site.outputs.artifact }}
     steps:
+      - name: Confirm Pages uses GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type | grep -qx workflow; then
+            echo "::error::Open Settings → Pages → Build and deployment → Source → GitHub Actions. Check Pages permissions, then retry the failed jobs."
+            echo "[Check Pages source]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/settings/pages)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA" || { echo "::error::Superseded commit. Use the latest run."; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: python3 desktop/build.py site "$RUNNER_TEMP/site"
+      - id: site
+        run: |
+          set -euo pipefail
+          node --check site/desktop.js
+          node --check site/sw.js
+          python3 desktop/build.py site "$RUNNER_TEMP/site"
+          python3 android/tools/pages_check.py "$RUNNER_TEMP/site"
+          echo "artifact=pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         with:
+          name: ${{ steps.site.outputs.artifact }}
           path: ${{ runner.temp }}/site
   deploy:
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 8
     permissions:
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.publish.outputs.page_url }}
+    outputs:
+      url: ${{ steps.publish.outputs.page_url }}
     steps:
       - id: publish
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}
+  verify:
+    name: Verify live desktop files
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check live homepage, scripts, styling, manifest and offline cache
+        env:
+          PAGE_URL: ${{ needs.deploy.outputs.url }}
+        run: |
+          set -euo pipefail
+          test -n "$PAGE_URL"
+          python3 desktop/build.py site "$RUNNER_TEMP/site"
+          python3 android/tools/pages_check.py "$RUNNER_TEMP/site" "$PAGE_URL"
+          echo "Verified desktop app for $GITHUB_SHA at $PAGE_URL" >> "$GITHUB_STEP_SUMMARY"

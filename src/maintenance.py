@@ -8,6 +8,8 @@ import time
 import uuid
 
 import api
+import github_ops
+import localtools
 import config
 import core
 import git
@@ -72,6 +74,8 @@ def diagnostics():
                                               auto=row["autostart"], after=row["after"]))
     except Exception:
         result["serviceError"] = "Cannot read the service registry. Check storage and service settings."
+    result["device"] = localtools.options(repo)
+    result["conflicts"] = localtools.conflicts(repo) if repo else []
     return result
 
 
@@ -82,12 +86,12 @@ def _git(folder, *args):
         raise ValueError("Git could not verify this backup operation. Check committed history, permissions and available space.")
 
 
-def backup(repo):
+def backup(repo, prefix=""):
     root = _root()
     if root.is_symlink() or Path(repo).resolve() in root.resolve().parents or root.resolve() == Path(repo).resolve():
         raise ValueError("Keep the private backup folder outside this repository.")
     root.mkdir(mode=0o700, exist_ok=True)
-    name = time.strftime("%Y%m%d-%H%M%S-") + re.sub("[^a-zA-Z0-9_-]", "_", Path(repo).name)[:48]
+    name = prefix + time.strftime("%Y%m%d-%H%M%S-") + re.sub("[^a-zA-Z0-9_-]", "_", Path(repo).name)[:48]
     bundle = root / (name + "-" + uuid.uuid4().hex[:10] + ".bundle")
     try:
         _git(repo, "bundle", "create", bundle, "--all")
@@ -97,7 +101,7 @@ def backup(repo):
     except Exception:
         bundle.unlink(missing_ok=True)
         raise
-    return {"message": "Verified " + bundle.name}
+    return {"message": "Verified " + bundle.name, "name": bundle.name}
 
 
 def restore(body):
@@ -117,26 +121,6 @@ def restore(body):
     return {"message": "Restored to " + str(dest) + ". Open it in Repositories and connect GitHub before syncing. The backup remote is local."}
 
 
-def activity(repo):
-    dest, error = git._sync_destination(repo)
-    if error:
-        raise ValueError(error)
-    _, _, _, url, conn = dest
-    target = git._parse_remote_url(url)
-    if not target or target["host"].lower() != "github.com":
-        raise ValueError("Connect a GitHub.com target first.")
-    slug = target["owner"] + "/" + target["repo"]
-    if not re.fullmatch(r"[a-zA-Z0-9-]+/[\w.-]+", slug) or target["repo"] in (".", ".."):
-        raise ValueError("Check the GitHub repository address.")
-    token = (conn or {}).get("token", "")
-    base = "/repos/" + slug
-    runs, problem = git._github_api(base + "/actions/runs?per_page=5", token)
-    release, missing = git._github_api(base + "/releases/latest", token)
-    return dict(slug=slug, issue=problem, releaseIssue=missing, tag=(release or {}).get("tag_name", ""),
-                runs=[dict(id=int(r["id"]), title=r.get("name"), status=r.get("conclusion") or r["status"])
-                      for r in (runs or {}).get("workflow_runs", [])])
-
-
 def run(body):
     action = body.get("action")
     repo = config.active_repo()
@@ -146,8 +130,16 @@ def run(body):
         return backup(repo)
     if action == "restore":
         return restore(body)
-    if action == "activity" and repo:
-        return activity(repo)
+    if action in ("activity","retry","jobs","dispatch","draft","publishDraft","pagesSwitch") and repo:
+        return github_ops.run(body,repo)
+    if action in ("schedule","autoAider") and (repo or (action=="autoAider" and not body.get("blueprint"))):
+        return localtools.configure(body,repo)
+    if action in ("conflict","resolve") and repo:
+        return localtools.resolve(body,repo)
+    if action=="installTool":
+        return localtools.install(body)
+    if action=="versions":
+        return localtools.versions()
     if action == "repair":
         core.migrate_credentials()
         return {"message": credentials()}

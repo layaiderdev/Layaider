@@ -21,3 +21,14 @@
 #setupGuide progress{width:100%;accent-color:var(--primary)}
 #setupGuide input[type=checkbox]{vertical-align:middle;accent-color:var(--check);width:18px;height:18px}
 @media(max-width:480px){#setupGuide{max-height:97dvh}#setupGuide .guideBody{padding:10px}#setupGuide section{padding:12px}#setupGuide .guideTabs button{padding:7px 9px}}
+.sg-approval{box-sizing:border-box;max-width:min(94vw,470px);padding:20px;border:1px solid var(--input-line);border-radius:16px;background:var(--bg);color:var(--text);overflow-wrap:anywhere}
+.sg-approval::backdrop{background:var(--scrim)}
+.sg-approval p{margin:16px 0;white-space:pre-wrap;line-height:1.45}
+.sg-approval form{display:flex;justify-content:flex-end;gap:10px}
+.sg-approval button{border:1px solid var(--button-edge);background:var(--secondary);color:var(--secondary-text);padding:10px 18px;min-height:44px;border-radius:10px;cursor:pointer}
+.sg-approval [value=proceed]{background:var(--primary);color:var(--primary-text)}
+#setupGuide .sg-run{border-top:1px solid var(--input-line);padding-top:12px;min-width:0}
+#setupGuide .sg-run button{margin:6px 6px 6px 0}
+#setupGuide details pre{max-height:240px;overflow:auto;white-space:pre-wrap}
+#setupGuide section{grid-template-columns:minmax(0,1fr)}
+#setupGuide summary{cursor:pointer}

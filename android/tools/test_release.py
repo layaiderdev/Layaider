@@ -13,6 +13,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import release
+import pages_check
+import io
 
 
 class ReleaseTests(unittest.TestCase):
@@ -191,6 +193,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertLess(calls.index("configureInsets(root);"), calls.index("loadDashboard();"))
         self.assertNotIn("getInsetsController()", startup)
 
+    def test_live_pages_rejects_readme_and_stale_resources(self):
+        table={"":"homepage","desktop.js":"script"}
+        expected={k:v.encode() for k,v in table.items()}
+        def fetch(req,timeout):
+            name=req.full_url.split("?")[0].split("/")[-1]
+            f=io.BytesIO(table[name].encode())
+            f.status=200
+            f.geturl=lambda:req.full_url
+            return f
+        url="https://example.invalid/Layaider/"
+        self.assertFalse(pages_check.check(url,expected,fetch))
+        table[""]="README"
+        self.assertEqual(pages_check.check(url,expected,fetch),["homepage"])
+        table["desktop.js"]="stale"
+        self.assertEqual(set(pages_check.check(url,expected,fetch)),{"homepage","desktop.js"})
+
     def test_duplicate_release_plan(self):
         tag = "v" + release.VERSION
         sha = "a" * 40
@@ -202,6 +220,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(release.release_plan([], [], sha, True), "build")
         self.assertEqual(release.release_plan([], [dict(ref, ref=ref["ref"]+"0")], sha, True), "build")
         self.assertEqual(release.release_plan([item], [ref], sha, True), "published")
+        self.assertEqual(release.release_plan([item], [ref], "b"*40, True, True), "unchanged")
+        for bad in (dict(item, draft=True),dict(item, prerelease=True),dict(item, assets=assets[1:])):
+            with self.assertRaises(ValueError):
+                release.release_plan([bad],[ref],"b"*40, True, True)
         phone = dict(item, assets=assets[:-1])
         self.assertEqual(release.release_plan([phone], [ref], sha, False), "published")
         for existing, tags, head in [
@@ -229,9 +251,20 @@ class ReleaseTests(unittest.TestCase):
         workflow = (release.ROOT / ".github/workflows/mobile.yml").read_text()
         triggers = workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0].splitlines()
         self.assertEqual([line.strip() for line in triggers if line.startswith("  ") and not line.startswith("   ")],
-                         ["workflow_dispatch:"])
+                         ["push:", "workflow_dispatch:"])
         self.assertIn("      windows:", triggers)
-        self.assertIn("    if: inputs.windows", workflow)
+        self.assertIn("    branches: [main]", triggers)
+        self.assertIn("    if: (github.event_name == 'push' || inputs.windows)", workflow)
+        self.assertIn("needs: website",workflow)
+        self.assertIn("needs.website.result == 'success'",workflow)
+        self.assertIn("vars.LAYAIDER_AUTO_RELEASE != 'off'",workflow)
+        self.assertEqual(workflow.count('commits/$GITHUB_REF_NAME'),2)
+        self.assertNotIn("schedule:",workflow)
+        site=(release.ROOT / ".github/workflows/pages.yml").read_text()
+        self.assertIn("workflow_call:",site)
+        self.assertNotIn("push:",site)
+        self.assertIn('needs: deploy',site)
+        self.assertIn('pages_check.py "$RUNNER_TEMP/site" "$PAGE_URL"',site)
         self.assertIn("        default: true", triggers)
         windows = (release.ROOT / ".github/workflows/windows.yml").read_text()
         self.assertNotIn("WINDOWS_PFX", workflow + windows)

@@ -355,6 +355,8 @@ class Host:
         write_json(path, self.record)
         try:
             core.servers.boot()
+            import localtools
+            localtools.boot()
         except Exception:
             pass
         try:

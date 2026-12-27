@@ -1,6 +1,16 @@
 # Layaider
 
-## Saved GitHub connections · 2026.12.27.6
+## Automatic stable builds · 2026.12.27.7
+
+Before pushing to `main`, select **Settings → Pages → Build and deployment → Source → GitHub Actions**. Keep the existing Android signing secrets and signer fingerprint. Review the full source tree including the hidden `.github` directory. Protect the default branch because an approved change with a new version can publish a release.
+
+1. A push runs **Layaider stable release**. It deploys the desktop site and compares the live homepage and assets with the build for that commit.
+2. A new version in `src/update.py` triggers the Android tests and signed APK, then the Windows build and install checks. Publication waits for all of them and checks the branch head again. The stable release includes the unsigned Windows installer, signed APK, matching service ZIP and checksums.
+3. Pushing the same published version updates the site and skips the app builds. If Pages was misconfigured, fix the source and choose **Re-run failed jobs** on the latest commit. If the commit changed, follow its new run.
+
+For manual releases only, set the Actions repository variable `LAYAIDER_AUTO_RELEASE` to `off`. Pushes still update Pages. Run **Layaider stable release** on the default branch for a full build or **Layaider desktop website** for a site-only repair.
+
+## Saved GitHub connections
 
 - **Android phone projects** — In **Sync → Phone connections**, add a named account or choose **Add and save a token** during a review. GitHub verifies the login before Android saves it. Applying a link, pull or push remembers the selection for the project. Both Android workspace views use the same encrypted store.
 - **Server projects** — Use **GitHub accounts** to save one HTTPS connection per identity, then choose it when linking or cloning. Leaving the token blank during edits keeps it. Replace it or select **Forget stored token** to clear it. Account lists never reveal saved values.
@@ -24,7 +34,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.27.6
+## Harbour · 2026.12.27.7
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -54,7 +64,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.27.6` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.27.7` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 
@@ -100,7 +110,7 @@ separate [update procedure](docs/UPDATES.md). Use **Save service ZIP** to
 get the service version included with the app.
 
 For a release build, use the full source tree including the hidden `.github`
-folder. Start the workflow manually on the default branch. See [Android
+folder. Push a new version to `main`. See [Android
 signing, release and installation](android/README.md).
 
 ## Layout

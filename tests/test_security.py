@@ -53,6 +53,8 @@ import api               # noqa: E402
 import update
 import vault
 import maintenance
+import github_ops
+import localtools
 import scan              # noqa: E402
 import themes            # noqa: E402
 
@@ -2824,6 +2826,121 @@ class TargetsAllTests(unittest.TestCase):
         self.assertEqual(a["default"]["owner"], "me")
         self.assertEqual(a["count"], 1)
 
+
+
+
+class ReleaseControlsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        config.set_config(_base_config(self.tmp))
+        self.repo = self.tmp / "Test"
+        _init_repo(self.repo)
+        config.set_active(str(self.repo))
+
+    def tearDown(self):
+        _reset_config()
+        shutil.rmtree(self.tmp,ignore_errors=True)
+
+    def test_scheduled_retention_isolated(self):
+        repo=str(self.repo)
+        maintenance.backup(repo)
+        localtools.configure(dict(action="schedule",hours=1,keep=1),repo)
+        start=int(localtools.time.time())+1
+        localtools.due(start)
+        self.assertEqual(len(maintenance._backups()),2)
+        localtools.due(start+5)
+        self.assertEqual(len(maintenance._backups()),2)
+        localtools.due(start+3601)
+        names=[r["name"] for r in maintenance._backups()]
+        self.assertEqual(len(names),2)
+        self.assertEqual(sum(n.startswith("scheduled-") for n in names),1)
+        localtools.configure(dict(action="schedule",hours=0,keep=7),repo)
+        self.assertFalse(localtools.prefs()["schedules"])
+        with self.assertRaises(ValueError):
+            localtools.configure(dict(action="schedule",hours=1,keep=0),repo)
+
+    def test_aider_only_for_opted_in_clean_copy(self):
+        with mock.patch.object(storage,"read_blueprints",return_value=[{"name":"Demo"}]), \
+                mock.patch.object(session,"aider_status",return_value={"active":False}), \
+                mock.patch.object(session,"do_aider_launch",return_value=(200,{"ok":True})) as launch:
+            localtools._auto_launch()
+            launch.assert_not_called()
+            localtools.configure(dict(action="autoAider",blueprint="Demo"),str(self.repo))
+            localtools._auto_launch()
+            launch.assert_called_once_with({"blueprint":"Demo"})
+            (self.repo/"README.md").write_text("uncommitted")
+            localtools._auto_launch()
+            self.assertEqual(launch.call_count,1)
+            self.assertIn("protect",localtools.prefs()["launch"])
+            other=self.tmp/"Other"
+            _init_repo(other)
+            config.set_active(str(other))
+            localtools._auto_launch()
+            self.assertEqual(launch.call_count,1)
+
+    def test_resolve_review_stale_and_stage_separate(self):
+        p=self.repo/"README.md"
+        branch=core.sh(["git","branch","--show-current"],cwd=self.repo)
+        _git(["checkout","-b","other"],self.repo)
+        p.write_text("other\n")
+        _git(["commit","-am","incoming"],self.repo)
+        _git(["checkout",branch],self.repo)
+        p.write_text("local\n")
+        _git(["commit","-am","local"],self.repo)
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git(["merge","other"],self.repo)
+        review=localtools.resolve(dict(name=p.name,action="conflict"),str(self.repo))
+        self.assertEqual(review["ours"],"local\n")
+        self.assertEqual(review["theirs"],"other\n")
+        body=dict(action="resolve",name=p.name,stamp=review["stamp"],content="chosen\n")
+        p.write_text("other edit")
+        with self.assertRaisesRegex(ValueError,"changed"):
+            localtools.resolve(body,str(self.repo))
+        body["stamp"]=localtools.resolve(dict(name=p.name,action="conflict"),str(self.repo))["stamp"]
+        with self.assertRaisesRegex(ValueError,"markers"):
+            localtools.resolve(dict(body,content="<<<<<<< left"),str(self.repo))
+        localtools.resolve(body,str(self.repo))
+        self.assertEqual(p.read_text(),"chosen\n")
+        self.assertIn(p.name,localtools.conflicts(str(self.repo)))
+
+    def test_injected_install_commands_rejected(self):
+        with mock.patch.object(localtools,"installers",return_value={"aider":["pipx","install","aider-chat"]}):
+            with self.assertRaises(ValueError):
+                localtools.install(dict(tool="aider",command="another program"))
+
+    def test_dashboard_remote_target_confirmation_and_staleness(self):
+        conn=dict(token="synthetic-only",id=3,revision="r",username="tester")
+        write=[]
+        def github(path, token, method="GET",data=None,headers=None):
+            self.assertEqual(token,conn["token"])
+            if method!="GET":
+                write.append((path,method,data))
+                return {}
+            if "/git/ref/tags/" in path:
+                raise github_ops.Problem(404,"missing")
+            return {"/user":{"login":"tester"}, "/repos/me/demo":{"id":42},
+                    "/repos/me/demo/branches/main":{"commit":{"sha":"a"*40}},
+                    "/repos/me/demo/actions/workflows/100":{"state":"active","path":".github/workflows/mobile.yml"},
+                    "/repos/me/demo/actions/runs/12":{"head_sha":"a"*40,"conclusion":"failure"},
+                    "/repos/me/demo/pages":{"build_type":"legacy"}}.get(path,{})
+        with mock.patch.object(github_ops,"target",return_value=("me/demo","main",conn)), \
+                mock.patch.object(github_ops,"request",side_effect=github):
+            view=github_ops.run({"action":"activity"},str(self.repo))
+            self.assertNotIn(conn["token"],json.dumps(view))
+            req=dict(view,action="dispatch",id=100,path=".github/workflows/mobile.yml",confirm=True)
+            for bad in (dict(req,confirm=False),dict(req,revision="old"),dict(req,head="b"*40),dict(req,repoId=45)):
+                with self.assertRaises(ValueError):
+                    github_ops.run(bad,str(self.repo))
+            self.assertFalse(write)
+            github_ops.run(req,str(self.repo))
+            github_ops.run(dict(req,action="retry",id=12,sha="a"*40),str(self.repo))
+            github_ops.run(dict(req,action="pagesSwitch"),str(self.repo))
+            github_ops.run(dict(req,action="draft",tag="v1.2.3"),str(self.repo))
+            self.assertEqual([w[1] for w in write],["POST","POST","PUT","POST"])
+            self.assertTrue(write[0][0].endswith("/workflows/100/dispatches"))
+            self.assertTrue(write[1][0].endswith("/runs/12/rerun-failed-jobs"))
+            self.assertTrue(write[-1][2]["draft"])
+            self.assertFalse(write[-1][2]["prerelease"])
 
 
 class IntegrityReviewTests(unittest.TestCase):

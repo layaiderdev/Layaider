@@ -1,13 +1,13 @@
-# Layaider Android release guide · 2026.12.27.6
+# Layaider Android release guide · 2026.12.27.7
 
-This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. GitHub Actions runs only when you manually start **Layaider stable release** on the default branch. The published files use the version in `src/update.py`.
+This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. A push to the default branch `main` starts **Layaider stable release**. Complete the signing setup before pushing a release version. The published files use the version in `src/update.py`.
 
 ## What runs where
 
 Harbour opens directly in the signed APK. The installed interface shares **Repositories**, **Files**, **Git**, **Sync** and the palette in **Settings → Colours & themes** across phone and server projects. Check the location label before each operation.
 
 - **Phone** works offline for editing, commits, history, branches, simple merges and named stashes. Choose Documents for the default `Documents/Layaider/Repositories` workspace. Phone sync uses GitHub over HTTPS to exchange selected working files. A push creates new commits on GitHub independently of phone history.
-- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.27.6` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
+- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2026.12.27.7` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
 
 **Back up phone projects before clearing data, uninstalling, moving or renaming a folder.** Use **Export ZIP** for working files and, after the first commit, **Export bundle** for the Git history stored privately in the app. Store both outside the project. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md) for recovery commands and transfer limits.
 
@@ -19,8 +19,8 @@ The app reads the public stable releases of the repository that built it. The wo
 
 1. Use the current Layaider checkout on your laptop. Back up uncommitted changes and compare your current branch with this package. Preserve newer work, local configuration and the checkout's `.git` directory.
 2. Extract the source ZIP outside the checkout. Copy the **contents** of its Layaider folder into the repository root. Check that `main.py`, `android/` and `.github/workflows/mobile.yml` appear together. Include the hidden `.github` folder. A server older than 2026.12.23.2 only overlays the service files it recognises and cannot bootstrap the workflow on its own.
-3. Review your diff and new files. If another workflow already builds Android, check for duplicate triggers. Commit and push to the default branch using credentials allowed to update Actions workflows. Keep signing files outside the checkout.
-4. Open **Actions**. Confirm that **Layaider stable release** is listed. A push can update Pages. Publishing the APK requires a manual run.
+3. Choose **Settings → Pages → Source → GitHub Actions** before the push. Review your diff and new files. If another workflow already builds Android, check for duplicate triggers. Commit and push to the default branch using credentials allowed to update Actions workflows. Keep signing files outside the checkout.
+4. Open **Actions**. Confirm that **Layaider stable release** is listed. The workflow verifies the live site before building a new release. If the Pages setting was wrong, fix it and re-run failed jobs on the latest commit.
 
 ### If the build could not find UpdatePolicy.java
 
@@ -28,13 +28,13 @@ Older copies of the root `.gitignore` had a line containing `DEV`. On a case-ins
 
 ```powershell
 git status --short
-git add -- .gitignore .github/workflows/mobile.yml android/README.md android/tools/*.py android/tools/*.sh android/AndroidManifest.xml android/tests/*.java android/src/dev/layaider/app/*.java
-git add -- README.md docs/ANDROID_WORKSPACE.md public/desk* public/app.js public/colours.js public/harbour.js public/palette.js public/index.html src/update.py src/api.py src/core.py src/git.py src/workcopy.py tests/test_security.py
+git add -- .gitignore .github/workflows/*.yml android/README.md android/tools/*.py android/tools/*.sh android/AndroidManifest.xml android/tests/*.java android/src/dev/layaider/app/*.java
+git add -- README.md docs/ANDROID_WORKSPACE.md public/desk* public/app.js public/colours.js public/harbour.js public/palette.js public/index.html src/update.py src/api.py src/core.py src/git.py src/workcopy.py src/github_ops.py src/localtools.py src/maintenance.py public/setup.* desktop/service.py docs/SETUP.md docs/DESKTOP.md tests/test_security.py
 py -3 android/tools/release.py --check-sources
 git diff --cached --stat
 ```
 
-Review the staged files, commit and push to the default branch, then start **Run workflow** on the new commit. Re-running the old job uses the original checkout. Keep the existing signing key and GitHub secrets.
+Review the staged files, commit and push to the default branch, then check **Actions** on the new commit. Re-running the old job uses the original checkout. Keep the existing signing key and GitHub secrets.
 
 ## Stage 2 · Create the permanent signing identity once
 
@@ -61,7 +61,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 3 · Publish and install
 
-1. Choose **Actions → Layaider stable release → Run workflow**. Select the default branch. The default run includes an unsigned Windows installer alongside the signed Android APK and matching service ZIP. Clear **Include unsigned Windows x64 installer** for Android and service only.
+1. Follow the run for the new version in **Actions → Layaider stable release**. For a manual build choose **Run workflow** on the default branch. The default run includes an unsigned Windows installer alongside the signed Android APK and matching service ZIP. Clear **Include unsigned Windows x64 installer** for Android and service only.
 2. Wait for **Test, build and sign one release** and **Publish stable GitHub release** to succeed. Check the run summary for direct download links. The short-lived CI artifact is only a transfer between jobs.
 3. In **Releases → Latest**, download `Layaider-Release-vYYYY.MM.DD.N.apk`. The other assets are a matching service ZIP and `SHA256SUMS.txt`. On Windows you can compare `Get-FileHash` for the APK with the published checksum. With Android Build Tools you can also run `apksigner verify --print-certs` against the APK and compare the SHA-256 certificate digest with your private backup's public fingerprint.
 4. Open the APK on the phone. Android may ask you to allow installs from the browser or file manager you used. Review its prompts. Keep existing installations and data if Android reports an identity mismatch.
@@ -70,11 +70,11 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 4 · Subsequent releases
 
-Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.27.6` use `2026.12.27.7` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
+Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2026.12.27.7` use `2026.12.27.8` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
 
-Commit and push the complete update first. On GitHub, check that the default branch shows your new commit and the intended version in `src/update.py`. Open **Actions → Layaider stable release → Run workflow** and select that branch. Choose a new run after a new commit. Re-running an older job uses its original commit.
+Commit and push the complete update first. On GitHub, check that the default branch shows your new commit and the intended version in `src/update.py`. Check **Actions → Layaider stable release** for the new run. If the repository variable `LAYAIDER_AUTO_RELEASE` is `off`, use **Run workflow** on the default branch. Re-running an older job uses its original commit.
 
-The summary shows the selected tag and commit. An already published stable release with the same tag, commit and requested downloads finishes successfully without rebuilding or publishing anything. A draft, missing download, occupied tag, different commit or older version stops the run for review. Leave published tags intact. To add Windows to a previously Android-only release, publish a new version with Windows enabled.
+The summary shows the selected tag and commit. An already published stable release with the same tag, commit and requested downloads finishes successfully without rebuilding or publishing anything. A later push at the same published version updates only the website. A manual run against a different commit with the same version stops for review, as do unfinished releases, missing required downloads, occupied tags or older versions. Leave published tags intact. To add Windows to a previously Android-only release, publish a new version with Windows enabled.
 
 By default the app checks once a day when opened, with a shorter delay after connectivity errors. You can turn off daily checks or check manually. It performs no background polling. Download the release, review it and choose to install the verified update. If Android asks, allow Layaider as an installation source and return to Layaider. Confirm Android's update prompt. The app checks the expected repository, release tag, exact asset, size, GitHub SHA-256, package, newer build number, Android compatibility and matching signing certificate. It rejects drafts, prereleases and debuggable APKs.
 
