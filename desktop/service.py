@@ -65,6 +65,29 @@ class Pairing:
         self.expires = self.attempts = 0
         self.tickets = {}
 
+    def browsers(self):
+        data=update.read(self.file, {})
+        if not isinstance(data,dict):
+            return []
+        if data.get('digest'):
+            return [dict(digest=data['digest'],id='original',label='Original browser')]
+        return data.get('clients',[])
+
+    def manage(self, body):
+        with self.lock:
+            rows=self.browsers()
+            if body.get("id"):
+                for row in rows:
+                    if row['id']==body['id']:
+                        if body.get('remove'):
+                            rows.remove(row)
+                            self.tickets.clear()
+                        elif str(body.get('label') or '').strip():
+                            row['label']=str(body['label']).strip()[:60]
+                        break
+                write_json(self.file,{'clients':rows})
+            return {'version':update.VERSION,'items':[{k:v for k,v in r.items() if k!='digest'} for r in rows]}
+
     def issue(self):
         with self.lock:
             self.code = "%08d" % secrets.randbelow(100000000)
@@ -81,13 +104,17 @@ class Pairing:
                 return None
             self.attempts = 0
             token = secrets.token_urlsafe(32)
-            write_json(self.file, {"digest": hashlib.sha256(token.encode()).hexdigest()})
-            self.tickets.clear()
+            rows=self.browsers()
+            if len(rows)>=32:
+                return None
+            rows.append(dict(id=secrets.token_hex(12),digest=hashlib.sha256(token.encode()).hexdigest(),
+                             label="Browser "+str(len(rows)+1),created=int(time.time())))
+            write_json(self.file,{"clients":rows})
             return token
 
     def paired(self, token):
-        saved = update.read(self.file, "")
-        return isinstance(saved, dict) and secrets.compare_digest(hashlib.sha256(token.encode()).hexdigest(), saved.get("digest", ""))
+        return any(secrets.compare_digest(hashlib.sha256(token.encode()).hexdigest(), row.get("digest",""))
+                   for row in self.browsers())
 
     def ticket(self, token):
         with self.lock:
@@ -246,6 +273,15 @@ class Handler(core.Handler):
     def do_POST(self):
         if not self.local():
             return self._json({"error": "Local access required"}, 403)
+        if self.path == "/desktop/browsers":
+            if not self._origin_ok() or self.headers.get("Origin") != "http://"+self.headers["Host"] or self.headers.get("X-Layaider-Vault")!="1":
+                return self._json({"error":"Local dashboard required."},403)
+            try:
+                n=int(self.headers.get("Content-Length",0))
+                if not 0<n<=1024: raise ValueError()
+                return self._json(self.server.owner.pairing.manage(json.loads(self.rfile.read(n))))
+            except Exception:
+                return self._json({"error":"Unable to manage browser links."},400)
         if self.path.startswith("/desktop/"):
             owner = self.server.owner
             if self.path in ("/desktop/stop", "/desktop/restart", "/desktop/panel", "/desktop/release", "/desktop/upgrade"):

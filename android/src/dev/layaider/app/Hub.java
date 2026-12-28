@@ -209,6 +209,10 @@ final class Hub {
     private JSONObject get(String path) throws Exception { return json("GET", path, null); }
     private JSONObject post(String path, JSONObject body) throws Exception { return json("POST", path, body); }
 
+    JSONObject verifiedUser() throws Exception {
+        JSONObject u=get("/user");
+        return new JSONObject().put("login",u.getString("login")).put("githubId",u.getString("id"));
+    }
     String login() throws Exception {
         if (token.isEmpty()) return "";
         String user = get("/user").getString("login");

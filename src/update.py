@@ -17,11 +17,11 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.28.4"
+VERSION = "2026.12.29.1"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
-ROOT_FILES = REQUIRED | {"LICENSE", ".gitattributes", ".gitignore", "tests/run.sh",
+ROOT_FILES = REQUIRED | {"scripts/accounts.mjs", "scripts/accounts.sql", "scripts/check-accounts.mjs", "LICENSE", ".gitattributes", ".gitignore", "tests/run.sh",
                          "tests/test_security.py", "scripts/validate.sh", "scripts/public_check.sh",
                          "scripts/release_prep.sh", "scripts/release.manifest",
                          ".github/workflows/mobile.yml", "android/AndroidManifest.xml",

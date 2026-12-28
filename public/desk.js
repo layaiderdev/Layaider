@@ -199,8 +199,8 @@ async function checkProjects(live,serverOnly=false){
     if($('checkNote'))$('checkNote').textContent='Checking '+r.path;
     try{
       const v=await rpc('overview',{...phoneRef(r.path,null),online:live&&!only(key)});
-      const sync=only(key)||!v.linked?'':live?[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
-      overview.set(key,{changes:v.changes,sync,issue:v.issue||(only(key)?'Local only':!v.linked?'No remote':live?'Compared':'Local check')});
+      const sync=only(key)||!v.linked?'':live?v.issue?'Check GitHub again':[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
+      overview.set(key,{changes:v.changes,sync,issue:v.issue||(only(key)?'Local only':!v.linked?'No remote':live?'Compared just now':'Local check · remote status may be stale')});
     }catch{overview.set(key,{issue:'Folder unavailable'});}
   }
   await reload(false);
@@ -433,8 +433,28 @@ function serverInfo(){
     (online&&compatible&&!status?hint('Status could not be verified. Check again before using server tools.',true):'')+
     (active()?small(server.active?'Current working copy · '+server.active:'No server repository selected.'):'')+serviceActions());
 }
+if(native)window.phoneVault={
+ call:rpc,
+ async projects(live){
+  await directory();required(dir.label&&!folderError,'Choose the phone repository folder first.');
+  const list=[];
+  for(const name of dir.folders){
+   const ref=phoneRef(name,null),key=keyOf({kind:'phone',site:dir.workspace,path:name});
+   if(only(key))continue;
+   const s=await rpc('overview',{...ref,online:live});
+   if(s.linked)list.push({...s,name,path:key,source:s.issue?'Unknown':live?'GitHub files':'Local check',checked:live&&!s.issue?Math.floor(Date.now()/1000):0});
+  }
+  return list
+ },
+ async visit(name,slug,branch){
+  await directory();
+  if(name){await choosePhone(name,'sync');return}
+  if(!dir.label){await navigate('repos');return}
+  await navigate('repos');await hub('get','',slug);if($('ref'))$('ref').value=branch||'';
+ }
+};
 function services(){
-  return head('Connections','Phone projects work independently of these services.',btn('refresh','Recheck','','','reset'))+
+  return '<button type="button" class="lv-open" data-vault>Account &amp; devices</button>'+head('Connections','Phone projects work independently of these services.',btn('refresh','Recheck','','','reset'))+
     grid(serverInfo()+card('GitHub',row(githubCheck?'Last checked '+new Date(githubCheck).toLocaleTimeString():'Check a repository in Sync',github||'No account checked this session.','','link')+
       (native?'<p>Android saves tokens in encrypted storage on this phone. Server connections are managed separately.</p>'+btn('phoneAccounts','Phone connections'):'')+actions(active()&&server.active?btn('svc-account','Account for '+leaf(server.active)+' · Server'):'',go('sync','Open Sync','primary'),toolLink('accounts','GitHub accounts')))+
       (native?card('Service software','<p>Save the bundled service or check for a new signed release.</p>'+actions(go('updates','Updates'),toolLink('serviceSettings','Server settings'))):''),
@@ -496,6 +516,7 @@ function repoRows(recentOnly=false){
 }
 function repos(){
   const buttons=[];
+  if(native)buttons.push('<button data-vault>Account &amp; devices</button>');
   if(native&&dir.label)buttons.push(btn('new','New on phone','primary','','plus'),btn('hub','Get from GitHub','','get','down'),btn('import','Import','','new','folder'));
   if(active())buttons.push(btn('svc-new','New on server'),btn('svc-clone','Clone on server'),toolLink('serverRepos','Add existing'));
   const filters=['All','Pinned','Recent','Review','Sync','Issues',...(native?['Phone']:[]),'Server'];
@@ -849,11 +870,19 @@ async function applyPlan(){
     if(['push','pull','connect'].includes(action)){
       if(action==='connect'&&isPhone())save('only.'+ident(),false);
       overview.delete(ident());
-      if(action==='push'&&r.rows.some(x=>!x.ignored&&!fields.paths.includes(x.path)))overview.set(ident(),{sync:'Review remaining files'});
+      if(['pull','push'].includes(action)&&r.rows.some(x=>!x.ignored&&!fields.paths.includes(x.path)))overview.set(ident(),{sync:'Review remaining files'});
     }
     if(!a.project)await choosePhone(result);
     else await reload();
     const transferred=a.boot?(' · '+(action==='toPhone'?a.active+' → '+(a.project||result):a.project+' → '+a.active)):'';
+    if(['pull','push','get'].includes(action)&&isPhone()&&!only(ident())){
+      const key=ident(),p=phoneRef(selected.path,null);
+      rpc('overview',{...p,online:true}).then(v=>{
+        if(only(key))return;
+        overview.set(key,{changes:v.changes,sync:v.issue?'Check GitHub again':[v.moved?'GitHub changed':'',v.different?v.different+' different':'',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '),issue:v.issue||'Compared just now'});
+        refreshMarkers()
+      }).catch(()=>{overview.set(key,{sync:'Recheck GitHub'});refreshMarkers()});
+    }
     notify(verbs[action]+' complete'+(action==='push'?' · '+short(result):transferred));
   };
   if(action==='push'){

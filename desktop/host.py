@@ -305,7 +305,7 @@ def main():
         if action == "pair":
             message("Enter this code in the installed Chrome app or Layaider website:\n\n" +
                     code + "\n\nConnection port: " + str(status["port"]) +
-                    "\nExpires in three minutes. Pairing replaces the previous browser connection.")
+                    "\nExpires in three minutes. Each browser pairs separately. Manage browsers from Connections in your local dashboard.")
         elif action != "wake":
             webbrowser.open(service.url(status["host"], status["port"]) + "/")
 

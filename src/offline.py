@@ -17,7 +17,7 @@ TAG = r"v20\d\d\.\d\d\.\d\d\.[1-9]\d{0,2}"
 
 def metadata(tag=""):
     if tag and not re.fullmatch(TAG, tag):
-        raise ValueError("Use a tag like v2026.12.28.4.")
+        raise ValueError("Use a tag like v2026.12.29.1.")
     endpoint = "tags/"+tag if tag else "latest"
     with urllib.request.urlopen("https://api.github.com/repos/"+OWNER+"/releases/"+endpoint,timeout=25) as response:
         meta = json.load(response)

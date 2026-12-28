@@ -69,6 +69,18 @@ final class WorkspaceBridge {
             catch(RuntimeException e){pending=null;params=null;reply.error("Android Files is unavailable.");}
             return;
         }
+        if("vaultExport".equals(op)){
+            final String id=a.optString("account");
+            try{
+                String login=accounts.profile(id).getString("login");
+                new android.app.AlertDialog.Builder(app).setTitle("Back up @"+login+"?")
+                    .setMessage("Allow this Layaider workspace to encrypt the saved GitHub token into your signed-in account vault? Only approve your own request.")
+                    .setNegativeButton("Cancel",(dialog,which)->reply.error("Cancelled."))
+                    .setOnCancelListener(dialog->reply.error("Cancelled."))
+                    .setPositiveButton("Encrypt token",(dialog,which)->async(disk,reply,()->accounts.exportVerified(id,login))).show();
+            }catch(Exception e){reply.error("Choose a saved account.");}
+            return;
+        }
         boolean background="api".equals(op)&&!a.has("body")&&Arrays.asList("ping","repos","status").contains(a.optString("path",""));
         async(background?reads:disk,reply,()->handle(op,a));
     }
@@ -407,6 +419,12 @@ final class WorkspaceBridge {
         String project=a.optString("project","");
         if("api".equals(op)) return new ServiceLink(a).api(a.getString("path"),a.optJSONObject("body"));
         if("directory".equals(op)) return directory();
+        if("vaultVerify".equals(op)){
+            String token=a.getString("token").trim();
+            JSONObject who=new Hub("layaiderdev/Layaider","",token).verifiedUser();
+            String label=a.optString("label","").trim();
+            return who.put("token",token).put("label",label.isEmpty()?who.getString("login"):label.substring(0,Math.min(60,label.length())));
+        }
         if("accounts".equals(op))return accounts.list();
         if("saveAccount".equals(op)){plan=null;return accounts.save(a);}
         if("forgetAccount".equals(op)){plan=null;return accounts.forget(a.getString("account"));}
@@ -446,6 +464,7 @@ final class WorkspaceBridge {
                 if(rules.reason(diff.getJSONObject(i).getString("path"),base.keySet()).isEmpty())dirty++;
             String k=key()+project+"|", target=settings.getString(k+"repo","");
             JSONObject result=new JSONObject().put("changes",dirty).put("linked",!target.isEmpty());
+            if(!target.isEmpty())result.put("slug",target).put("branch",settings.getString(k+"branch","")).put("account",settings.getString(k+"account","")).put("head",git(a,project).head());
             if(target.isEmpty()||!a.optBoolean("online"))return result;
             JSONObject args=new JSONObject().put("remote",target).put("ref",settings.getString(k+"branch",""))
                 .put("account",settings.getString(k+"account",""));
@@ -457,7 +476,7 @@ final class WorkspaceBridge {
                     if(!Hub.blob(files.get(p)).equals(r.blobs.get(p)))outgoing++;
                 }
                 for(String p:r.blobs.keySet())if(!files.containsKey(p)&&!WorkspaceFiles.privatePath(p))missing++;
-                result.put("different",outgoing).put("remoteOnly",missing)
+                result.put("repoId",r.repoId).put("remoteHead",r.head).put("different",outgoing).put("remoteOnly",missing)
                     .put("moved",!r.head.equals(settings.getString(k+"head","")));
             }catch(Exception unavailable){result.put("issue","Check connection or branch");}
             return result;

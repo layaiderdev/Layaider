@@ -1665,6 +1665,13 @@ def _do_sync(action, body):
                 or fields["method"] not in ("https", "ssh", "manual")
                 or any(ch in token for ch in "\r\n")):
             return 400, {"ok": False, "error": "invalid connection host, method or token"}
+        if token and fields["host"].lower()=="github.com" and body.get("verifyGithub") is True:
+            profile, issue=_github_api("/user",token)
+            if issue or not profile or not profile.get("login"):
+                return 400, {"ok":False,"error":"GitHub could not verify this token. Check the login and token expiry."}
+            if fields["username"] and fields["username"].casefold()!=profile["login"].casefold():
+                return 400, {"ok":False,"error":"This token belongs to a different GitHub login."}
+            fields["username"]=profile["login"]
         cid = body.get("id")
         existing = next((c for c in conns if c.get("id") == cid), None) if cid is not None else None
         if cid is not None and not existing:
@@ -2107,3 +2114,48 @@ def do_write(action, body):
         return 200, {"ok": sh(["git", "tag", name, h]) is not None}
 
     return 404, {"ok": False, "error": "unknown action"}
+
+
+def vault_connection(body):
+    """Confirm on the PC before making a saved GitHub token available to the local vault."""
+    op=body.get("op")
+    if op=="list":
+        return {"items":[c for c in _profiles(read_auths()) if c.get("host","").lower()=="github.com" and c.get("hasToken")]}
+    if op=="export":
+        profile=_profile(body.get("id"))
+        if not profile or profile.get("host","").lower()!="github.com" or not profile.get("credential"):
+            raise ValueError()
+        if os.name!="nt":
+            return {"error":"For this service use Add token to enter the GitHub token directly into the encrypted vault."}
+        import ctypes
+        msg="Allow the local dashboard to encrypt the saved GitHub token for "+profile["label"]+" into your Layaider vault? Only allow a backup you just requested."
+        if ctypes.windll.user32.MessageBoxW(None,msg,"Layaider credential backup",0x00010134)!=6:
+            return {"error":"Token export cancelled."}
+        c=_connection(profile["id"])
+        if c.get("revision")!=profile.get("revision"):
+            raise ValueError()
+    elif op in ("restore","verify"):
+        c=body["item"]
+    else:
+        raise ValueError()
+    token=c.get("token","").strip()
+    if not token or len(token)>4096 or "\n" in token or "\r" in token:
+        raise ValueError()
+    who,problem=_github_api("/user",token)
+    if problem or not who:
+        return {"error":"GitHub could not verify this token. Check access and expiry."}
+    login=who["login"]
+    if ((c.get("username") and c["username"].casefold()!=login.casefold()) or
+            (c.get("githubId") and str(c["githubId"])!=str(who["id"]))):
+        return {"error":"GitHub identity differs from the selected account."}
+    item=dict(login=login,githubId=str(who["id"]),label=(c.get("label") or login)[:60],
+              name=c.get("name",""),email=c.get("email",""),token=token)
+    if op!="restore":
+        return item
+    with _sync_lock:
+        records=read_auths()
+        if any(r.get("label")==item["label"] for r in records):
+            return {"error":"That label is already in use. Choose a different name to preserve the existing connection."}
+        code,result=do_sync("connection-save",dict(label=item["label"],username=login,token=token,host="github.com",
+                            name=item["name"],email=item["email"],method="https"))
+        return {"ok":True} if code==200 else {"error":"Cannot save connection."}

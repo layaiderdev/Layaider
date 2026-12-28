@@ -25,6 +25,7 @@ AllowSkipFiles off
 Var NewRoot
 Var OldRoot
 Var Mutex
+Var Previous
 
 !macro Fail text
   MessageBox MB_ICONSTOP|MB_OK "${text}" /SD IDOK
@@ -106,6 +107,7 @@ Function ${prefix}CleanupBuilds
   ${While} $3 != ""
     StrCpy $OldRoot "$INSTDIR\$3"
     ${If} $OldRoot != $NewRoot
+    ${AndIf} $OldRoot != $Previous
     ${AndIf} ${FileExists} "$OldRoot\layaider-build.json"
       Call ${prefix}RemoveBuild
     ${EndIf}
@@ -119,6 +121,7 @@ FunctionEnd
 !insertmacro Cleanup "un."
 
 Section "Layaider"
+  ReadRegStr $Previous HKCU "${APPKEY}" "InstallLocation"
   ; Reserve an unused directory even when repairing the very same version.
   CreateDirectory "$INSTDIR"
   StrCpy $1 0
@@ -166,6 +169,11 @@ Section "Layaider"
   ${If} ${Errors}
     !insertmacro Fail "Could not register all Layaider shortcuts. Run setup again to repair them."
   ${EndIf}
+  Delete "$SMPROGRAMS\Layaider\Previous version.lnk"
+  ${If} ${FileExists} "$Previous\layaider-build.json"
+  ${AndIf} ${FileExists} "$Previous\desktop\host.py"
+    CreateShortcut "$SMPROGRAMS\Layaider\Previous version.lnk" "$Previous\py\pythonw.exe" '-B -X utf8 "$Previous\desktop\host.py" open' "$Previous\desktop\layaider.ico"
+  ${EndIf}
   Call CleanupBuilds
 SectionEnd
 
@@ -179,6 +187,7 @@ Section "Uninstall"
   DeleteRegValue HKCU "${RUNKEY}" "Layaider"
   DeleteRegKey HKCU "Software\Classes\layaider"
   DeleteRegKey HKCU "${APPKEY}"
+  Delete "$SMPROGRAMS\Layaider\Previous version.lnk"
   Delete "$DESKTOP\Layaider.lnk"
   Delete "$SMPROGRAMS\Layaider\Layaider.lnk"
   Delete "$SMPROGRAMS\Layaider\Desktop setup.lnk"

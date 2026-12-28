@@ -15,6 +15,7 @@ import scan
 
 _lock = threading.Lock()
 _cache = {}
+_quota = {}
 _pending = set()
 _workers = concurrent.futures.ThreadPoolExecutor(3, thread_name_prefix="github-head")
 
@@ -31,7 +32,7 @@ def invalidate(path):
 
 def _probe(key, slug, branch, cid, revision):
     # Only query GitHub's API, and only unlock the connection bound to this target.
-    tip, error = "", ""
+    tip, error, repo_id = "", "", ""
     started = time.time()
     try:
         profile = git._connection(cid) if cid is not None else {}
@@ -39,8 +40,21 @@ def _probe(key, slug, branch, cid, revision):
                                 or profile.get("host", "").lower() != "github.com"
                                 or profile.get("method") not in ("manual", "https")):
             raise ValueError()
-        info = github_ops.request("/repos/"+slug+"/branches/"+quote(branch, safe=""), profile.get("token"))
+        headers={}
+        info = github_ops.request("/repos/"+slug+"/branches/"+quote(branch, safe=""), profile.get("token"), headers=headers)
         tip = info["commit"]["sha"]
+        try:
+            with _lock:
+                prior=_cache.get(key)
+            if prior and prior[3] and started-prior[0]<1800 and prior[1]==tip:
+                repo_id=prior[3]
+            else:
+                repo_id = str(github_ops.request("/repos/"+slug, profile.get("token"),headers=headers)["id"])
+            if headers.get("remaining") and headers.get("reset"):
+                with _lock:
+                    _quota[(cid,revision)]=(int(headers["remaining"]),int(headers["reset"]))
+        except Exception:
+            pass
         if not re.fullmatch("[a-f0-9]{40}", tip):
             raise ValueError()
     except github_ops.Problem as exc:
@@ -49,7 +63,7 @@ def _probe(key, slug, branch, cid, revision):
         error = "Check saved connection"
     finally:
         with _lock:
-            _cache[key] = (started, "" if error else tip, error)
+            _cache[key] = (started, "" if error else tip, error, repo_id)
             _pending.discard(key)
             if len(_cache) > 1024:
                 del _cache[next(iter(_cache))]
@@ -72,14 +86,20 @@ def _remote(path, remote, branch, target, url, mode, row):
     revision = (git._profile(cid) or {}).get("revision") if cid is not None else None
     key = (path,remote,slug,branch,cid,revision)
     with _lock:
-        when, tip, issue = _cache.get(key, (0, "", ""))
+        when, tip, issue, repo_id = _cache.get(key, (0, "", "", ""))
         age = time.time()-when
         # Anonymous GitHub requests have a small hourly allowance.
         timeout = 300 if cid is not None else 1800
+        left,reset=_quota.get((cid,revision),(None,0))
+        if reset>time.time() and left is not None:
+            row.update(remaining=left,reset=reset)
+            if left<=5:
+                mode="local"
+                issue="GitHub request budget low. Checks paused."
         if mode != "local" and (age >= timeout or (mode == "refresh" and age >= 10)) and key not in _pending:
             _pending.add(key)
             _workers.submit(_probe,key,slug,branch,cid,revision)
-        row.update(checking=key in _pending, checked=int(when), issue=issue)
+        row.update(checking=key in _pending, checked=int(when), issue=issue, slug=slug, repoId=repo_id, account=cid, stale=age>=timeout)
     return tip if age <= timeout and not issue else ""
 
 
@@ -165,6 +185,7 @@ def _inspect(item, targets, mode, local_only=False):
             if stamp and (Path(path)/stamp).is_file() and (Path(path)/stamp).stat().st_mtime > row["checked"]+1:
                 latest=""
         tip = latest or tracked
+        row.update(head=head or "", remoteHead=tip or "", remoteBranch=branch)
         row["source"] = "GitHub" if latest else "Last fetch" if tracked else "Local"
         if tip and head:
             if tip == head:

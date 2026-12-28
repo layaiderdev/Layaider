@@ -10,7 +10,7 @@ const action=r=>r.localOnly?'':r.action||(r.ahead&&r.behind?'Diverged · '+r.ahe
   r.ahead?'Push · '+r.ahead+' ahead':r.behind?'Pull · '+r.behind+' behind':r.fetch?'Refresh tracking':'');
 const count=r=>r.conflict?'Resolve conflicts':r.changes?'Review '+r.changes+' change'+(r.changes===1?'':'s'):'';
 const time=v=>new Date(v*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-const detail=r=>[r.branch,r.target,r.source==='GitHub'?'GitHub · '+time(r.checked):r.source,r.checking?'Checking…':r.issue].filter(Boolean).join(' · ');
+const detail=r=>[r.branch,r.target,r.remaining!=null?'GitHub budget · '+r.remaining+' left until '+time(r.reset):'',r.source==='GitHub'?(r.stale?'Stale · ':'GitHub · ')+time(r.checked):r.source,r.checking?'Checking…':r.issue].filter(Boolean).join(' · ');
 const queue=page=>failed?[]:rows.filter(r=>!LayaFlags.muted(r.path,page==='git'?'Git':'Sync')&&(page==='git'?count(r):action(r)));
 const reminders=r=>LayaFlags.manage(r.path,r.name,['Git','Sync'],paint);
 function preferences(r){
@@ -111,7 +111,7 @@ function paint(){
   const cb=make('input');cb.type='checkbox';cb.checked=auto;
   cb.onchange=()=>{auto=cb.checked;try{localStorage.setItem('layaider.remoteChecks',auto?'on':'off');}catch{}refresh(auto?'auto':'local');};
   label.prepend(cb);bar.append(refreshBtn,label);
-  bar.append(make('small',failed?'Refresh failed · showing previous results':(last?'Local check '+time(last)+' · ':'')+'GitHub checks read branch tips only. Last fetch means cached Git data.'));
+  bar.append(make('small',failed?'Refresh failed · showing previous results':(last?'Local check '+time(last)+' · ':'')+'GitHub checks read repository IDs and branch tips. Last fetch means cached Git data.'));
   document.querySelectorAll('.repo-card[data-path]').forEach(card=>{
     const r=rows.find(x=>match(x.path,decodeURIComponent(card.dataset.path)));
     let el=card.querySelector('.attention-line');

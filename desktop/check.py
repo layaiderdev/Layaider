@@ -171,6 +171,15 @@ def smoke(root, python):
             deny("/desktop/pair", {"value":code}, Origin="https://other.invalid")
             token=js("/desktop/pair",{"value":code},Origin=PAGES)["token"]
             assert token not in (profile / "browser.json").read_text()
+            another=js("/desktop/manage",{},**owner)["code"]
+            second=js("/desktop/pair",{"value":another},Origin=PAGES)["token"]
+            assert token!=second
+            assert js("/desktop/status",{"value":token},Origin=PAGES)["ok"]
+            pairs={"Origin":base,"X-Layaider-Vault":"1"}
+            rows=js("/desktop/browsers",{},**pairs)["items"]
+            assert len(rows)==2 and "digest" not in rows[0]
+            js("/desktop/browsers",{"id":rows[1]["id"],"remove":True},**pairs)
+            deny("/desktop/status",{"value":second},Origin=PAGES)
             deny("/desktop/pair", {"value":code}, Origin=PAGES)
             ticket=js("/desktop/ticket",{"value":token},Origin=PAGES)["ticket"]
             path="/?desktopTicket="+ticket

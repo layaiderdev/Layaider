@@ -25,6 +25,8 @@ def request(path, token, method="GET", data=None, headers=None):
     try:
         with urllib.request.build_opener(git._NoRedirect()).open(req, timeout=12) as response:
             if headers is not None:
+                headers["remaining"] = response.headers.get("X-RateLimit-Remaining")
+                headers["reset"] = response.headers.get("X-RateLimit-Reset")
                 headers["expiry"] = response.headers.get("github-authentication-token-expiration", "Not reported")
                 headers["scopes"] = response.headers.get("x-oauth-scopes") or "Not reported for this token"
             blob = response.read(4 * 1024 * 1024)

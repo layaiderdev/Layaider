@@ -290,6 +290,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, ctype, body):
         self.send_response(code)
+        if self.path == "/api/account-connection":
+            self.send_header("Cache-Control","no-store")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -577,6 +579,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return self._json({"ok": False, "error": "Expected a JSON object."}, 400)
+        if path == "/api/account-connection":
+            # Loopback only. A web session alone cannot approve release of a token.
+            if (self.client_address[0] not in ("127.0.0.1","::1") or
+                    self.headers.get("Origin") != "http://"+self.headers["Host"] or
+                    self.headers.get("X-Layaider-Vault") != "1" or
+                    self.headers.get_content_type() != "application/json"):
+                return self._json({"error":"Use the local dashboard."},403)
+            try:
+                import git as profile_git
+                return self._json(profile_git.vault_connection(body))
+            except Exception:
+                return self._json({"error":"Could not verify or unlock the selected connection."},400)
         if path == "/api/update/check":
             try:
                 return self._json(update.check_release())

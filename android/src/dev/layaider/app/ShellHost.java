@@ -36,7 +36,7 @@ final class ShellHost {
     private static final String START = ORIGIN + "/desk.html";
     private static final String CSP = "default-src 'none'; script-src 'self'; "
             + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
-            + "connect-src 'none'; frame-src 'none'; frame-ancestors 'none'; worker-src 'none'; "
+            + "connect-src https://layaider.themaptable.com; frame-src 'none'; frame-ancestors 'none'; worker-src 'none'; "
             + "object-src 'none'; base-uri 'none'; form-action 'none'";
     private final MainActivity activity;
     private final ViewGroup stage;
@@ -162,6 +162,8 @@ final class ShellHost {
             return view != web || !request.isForMainFrame() || !trusted(request.getUrl().toString());
         }
         @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            if(!request.isForMainFrame() && "https://layaider.themaptable.com/api".equals(request.getUrl().toString())
+               && ("OPTIONS".equals(request.getMethod()) || "POST".equals(request.getMethod()))) return null;
             return asset(request.getUrl(),request.getMethod(),request.isForMainFrame());
         }
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {

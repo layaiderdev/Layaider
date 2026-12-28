@@ -50,6 +50,9 @@ public/**
 tests/run.sh
 tests/test_security.py
 scripts/validate.sh
+scripts/accounts.mjs
+scripts/accounts.sql
+scripts/check-accounts.mjs
 scripts/public_check.sh
 scripts/release_prep.sh
 scripts/release.manifest

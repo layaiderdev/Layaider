@@ -58,7 +58,9 @@ final class ConnectionVault {
     }
     JSONObject save(JSONObject a) throws Exception {
         String id=a.optString("account",""), token=a.getString("token").trim();
-        String login=new Hub("layaiderdev/Layaider","",token).login();
+        JSONObject u=new Hub("layaiderdev/Layaider","",token).verifiedUser();
+        String login=u.getString("login");
+        if(a.has("expectedId")&&!u.getString("githubId").equals(a.getString("expectedId")))throw new IOException("GitHub identity changed.");
         if(login.isEmpty())throw new IOException("Enter your GitHub token.");
         if(!id.isEmpty()&&!record(id).getString("login").equalsIgnoreCase(login))
             throw new IOException("This token belongs to another login. Add a new connection instead.");
@@ -81,6 +83,19 @@ final class ConnectionVault {
             throw new IOException("Could not save the token. Check Android Keystore and free storage, then retry.");
         }
         return metadata(id,r);
+    }
+    JSONObject exportVerified(String id,String expected) throws Exception {
+        JSONObject r=record(id);
+        String token=unlock(id,r);
+        JSONObject u=new Hub("layaiderdev/Layaider","",token).verifiedUser();
+        if(!expected.equalsIgnoreCase(u.getString("login")))throw new IOException("Check the GitHub identity.");
+        return u.put("token",token).put("label",r.getString("label"));
+    }
+    private String unlock(String id,JSONObject r) throws Exception {
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(128,Base64.getDecoder().decode(r.getString("iv"))));
+        cipher.updateAAD(aad(id,r.getString("login")));
+        return new String(cipher.doFinal(Base64.getDecoder().decode(r.getString("body"))),StandardCharsets.UTF_8);
     }
     Hub connect(JSONObject a) throws Exception {
         String id=a.optString("account",""), token="";

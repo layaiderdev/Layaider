@@ -2702,6 +2702,7 @@ function collectConnForm(keepId) {
 async function saveConn() {
   var idv = _v('cn_id');
   var body = collectConnForm(false);
+  body.verifyGithub = true;
   if (idv) body.id = parseInt(idv, 10);
   if (!body.label) { notify({ msg: 'label required', level: 'error', source: 'sync' }); return; }
   var secretField = document.getElementById('cn_token');

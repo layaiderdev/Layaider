@@ -257,9 +257,9 @@ async function doAction(b){
  }
  pending={action,path:REPO_CACHE.active};location.hash='sync'
 }
-function chooseGithub(action,connection,path){
+function chooseGithub(action,connection,path,slug){
  if(path&&path!==REPO_CACHE.active){syncToast('Repository changed. Select the repository again.',false);return}
- pending={action,connection,path:REPO_CACHE.active};location.hash='sync';
+ pending={action,connection,slug,path:REPO_CACHE.active};location.hash='sync';
 }
 function syncReady(s){
  if(!pending||location.hash!=='#sync')return;
@@ -272,7 +272,7 @@ function syncReady(s){
   const panel=id('githubSetup'),task=id('ghTask');
   if(!panel||!task)return;
   panel.open=true;task.value='github-'+intent.action;task.dispatchEvent(new Event('change'));
-  if(intent.action==='clone')id('ghUrl').value='';
+  if(intent.action==='clone')id('ghUrl').value=intent.slug||'';
   if(intent.connection!=null)id('ghConnection').value=String(intent.connection);
   if(intent.action==='setup'){panel.scrollIntoView({block:'start'});id('ghConnection').focus({preventScroll:true});return}
   panel.scrollIntoView({block:'start'});task.focus({preventScroll:true});return
