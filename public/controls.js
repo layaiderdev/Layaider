@@ -203,3 +203,35 @@ function inspect({name,call,refresh,edit,tab='files',file='',ref='',phone=false}
 }
 return {inspect,editorTools,layout,toolbar,read,put,switcher,esc,button,pop};
 })();
+
+// Preferences affect menu reminders only. Repository status stays available.
+window.LayaFlags=(()=>{
+ const {read,put,pop,button}=LayaControls;
+ const key=(project,type)=>'notice.'+JSON.stringify([project,type]);
+ function muted(project,type,version=''){
+   const v=read(key(project,type),null);
+   return !!v&&(v.muted||v.until>Date.now()||(version&&v.version===version));
+ }
+ function manage(project,name,types,refresh,version=''){
+   const d=pop('Manage reminders',name,true),body=d.querySelector('section');
+   function draw(){
+    body.replaceChildren();
+    for(const type of types){
+     const id=key(project,type),pref=read(id,{})||{};
+     const row=document.createElement('div'),title=document.createElement('strong');
+     title.textContent=type+' · '+(pref.muted?'Muted':pref.until>Date.now()?'Snoozed to '+new Date(pref.until).toLocaleString():version&&pref.version===version?'Skipped '+version:'On');
+     const bar=document.createElement('div');bar.className='lc-bar';
+     bar.innerHTML=button('hour','1 hour')+button('day','Tomorrow')+(version?button('skip','Skip version'):'')+button('mute','Mute')+button('on','Show',true);
+     bar.onclick=e=>{
+       const a=e.target.dataset.lc;if(!a)return;
+       put(id,a==='mute'?{muted:true}:a==='on'?{}:a==='skip'?{version}:{until:Date.now()+(a==='hour'?3600000:86400000)});
+       draw();refresh();
+     };
+     row.append(title,bar);body.append(row);
+    }
+    const p=document.createElement('small');p.textContent='Only the menu flags on this device change. Details remain available.';body.append(p);
+   }
+   draw();
+ }
+ return {muted,manage};
+})();

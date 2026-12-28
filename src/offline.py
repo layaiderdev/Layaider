@@ -1,6 +1,5 @@
 """Interactive Termux / Debian maintenance for an already configured, stopped service."""
 import ast
-import fcntl
 import hashlib
 import json
 import os
@@ -16,9 +15,9 @@ OWNER = "layaiderdev/Layaider"
 TAG = r"v20\d\d\.\d\d\.\d\d\.[1-9]\d{0,2}"
 
 
-def release(folder, tag=""):
+def metadata(tag=""):
     if tag and not re.fullmatch(TAG, tag):
-        raise ValueError("Use a tag like v2026.12.28.3.")
+        raise ValueError("Use a tag like v2026.12.28.4.")
     endpoint = "tags/"+tag if tag else "latest"
     with urllib.request.urlopen("https://api.github.com/repos/"+OWNER+"/releases/"+endpoint,timeout=25) as response:
         meta = json.load(response)
@@ -29,6 +28,12 @@ def release(folder, tag=""):
     asset=next((a for a in meta["assets"] if a["name"]==name),None)
     if not asset or not 0<asset["size"]<=update.MAX_BYTES:
         raise ValueError("Missing or invalid service ZIP.")
+    return version,asset
+
+
+def release(folder,tag=""):
+    version,asset=metadata(tag)
+    name="Layaider-Service-"+version+".zip"
     with urllib.request.urlopen("https://github.com/"+OWNER+"/releases/download/"+version+"/"+name,timeout=60) as r:
         data=r.read(asset["size"]+1)
     if len(data)!=asset["size"] or "sha256:"+hashlib.sha256(data).hexdigest()!=asset.get("digest"):
@@ -159,6 +164,7 @@ def apply(root,folder,plan):
 
 
 def main(root,port):
+    import fcntl
     os.umask(0o077)
     root=root.resolve(strict=True)
     if not 1<=port<=65535:

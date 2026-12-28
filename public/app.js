@@ -189,6 +189,7 @@ function waitForUpdate(job) {
   setTimeout(check, 1000);
 }
 function wireUpdates() {
+  if(document.documentElement.hasAttribute('data-desktop'))return;
   var path = document.getElementById('updatePath');
   var local = document.getElementById('updateLocal');
   var github = document.getElementById('updateGithub');
@@ -216,7 +217,7 @@ function wireUpdates() {
     } finally { busy(false); }
   }
   local.onclick = function () { preview('local'); };
-  github.onclick = function () { preview('github'); };
+  github.onclick = function () { preview('stable'); };
   path.oninput = function () { updatePreview = null; apply.hidden = files.hidden = true; };
   apply.onclick = function () {
     var reviewed = updatePreview;
@@ -238,6 +239,7 @@ function wireUpdates() {
   readUpdateStatus().then(function (status) {
     displayUpdateStatus(status);
     if (!status) return;
+    document.getElementById('updateVersion').textContent=status.environment+' · v'+status.version;
     updateOriginalPID = status.pid;
     if (['queued', 'installing', 'recovering'].includes(status.phase)) {
       busy(true); waitForUpdate(status.job);
@@ -450,6 +452,7 @@ var DEV = { open: false, errors: [], errCap: 100, infoLoaded: false };
 route();
 poll();
 announceLastUpdate();
+wireUpdates();
 var POLL_TIMER = setInterval(poll, 2000);
 if (document.addEventListener) document.addEventListener('click', infoPopupClick);
 // Reflect the notification-log setting on the filter (hide history/archived when off).
@@ -470,7 +473,6 @@ async function settingsEnter() {
   el.dataset.loaded = '1';
   el.innerHTML = settingsHTML(d);
   wireSettings();
-  wireUpdates();
 }
 function settingsHTML(d) {
   var iface = '<div class="card"><div class="card-h">Interface</div>'
@@ -843,6 +845,7 @@ async function gitLoadChanges() {
   var d = await repoFetch('/api/git/changes?review=1').then(function (r) { return r.json(); }).catch(function () { return null; });
   if (epoch !== repoEpoch || request !== changeRequest) return;
   window._gitChanges = d;
+  if(d?.repo)window.LayaAttention?.review(REPO_CACHE.active,d);
   const panel=document.getElementById('batchPlan'), details=document.getElementById('reviewFiles');
   panel.replaceChildren();
   const plan=d?.plan;
@@ -1468,7 +1471,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     const approval=FileReview.needs(report)?await reviewSnapshot(report,epoch,'Commit'):'';
     if(approval===false){gitLoadChanges();return;}
     var r = await gitPost('commit', {message:msg,commitReview:current.commitReview,integrityConfirm:approval}, epoch);
-    if (r) { document.getElementById('commitMsg').value = ''; notify({ msg: 'Committed locally. Review Sync before pushing.', level: 'ok', source: 'git' }); window.LayaAttention?.refresh('refresh'); location.hash='sync'; }
+    if (r) { document.getElementById('commitMsg').value = ''; const local=window.LayaAttention?.info(REPO_CACHE.active)?.localOnly; notify({msg:local?'Committed locally.':'Committed locally. Review Sync before pushing.',level:'ok',source:'git'});window.LayaAttention?.refresh('refresh');if(local)gitEnter();else location.hash='sync'; }
     else { gitLoadChanges(); }
   }
   var undoTrack = document.getElementById('undoTrack');
@@ -1841,7 +1844,7 @@ async function switchRepo(p, destination) {
       const changed=await repoFetch('/api/git/changes').then(r=>r.json()).catch(()=>null);
       if(scope===repoEpoch&&['#repos','#status',''].includes(location.hash)&&changed?.repo){
         if(changed.modified.length||changed.staged.length||changed.untracked.length)location.hash='git';
-        else if(changed.ahead||changed.behind||window.LayaAttention?.pending(res.active))location.hash='sync';
+        else if(!window.LayaAttention?.info(res.active)?.localOnly&&(changed.ahead||changed.behind||window.LayaAttention?.pending(res.active)))location.hash='sync';
       }
     }
     return true;
@@ -2127,7 +2130,7 @@ function repoCardHTML(r, active, s) {
   var envTag = (showEnv && envTxt) ? '<span class="repo-tag renv">' + esc(envTxt) + '</span>' : '';
   var head = '<div class="repo-head">'
     + '<span class="rdot ' + (isActive ? 'on' : '') + '"></span>'
-    + '<span class="repo-name">' + esc(r.name) + '</span>'
+    + (greyed||isActive?'<span class="repo-name">'+esc(r.name)+'</span>':'<button class="repo-name clink repo-act" title="Make active" data-act="switch" data-path="'+pe+'">'+esc(r.name)+'</button>')
     + (r.branch ? '<span class="repo-branch mono">' + esc(r.branch) + '</span>' : '')
     + envTag
     + (isActive ? '<span class="repo-tag active">active</span>' : '')
@@ -2154,7 +2157,7 @@ function repoCardHTML(r, active, s) {
       + '</div>';
   }
   return '<div class="repo-card' + (isActive ? ' active' : '') + (greyed ? ' greyed' : '') + '" data-path="' + pe + '">' + head +
-    (greyed?'':'<div class="lc-bar">'+['files','git','sync','pin'].map(k=>'<button data-path="'+pe+'" class="repo-act" data-act="'+k+'">'+(k==='pin'?(LayaControls.read('pins',[]).includes(r.path)?'★ Unpin':'☆ Pin'):k==='git'?'Git':k==='files'?'Files':'Sync')+'</button>').join('')+'</div>')+
+    (greyed?'':'<div class="lc-bar">'+(isActive?['files','git','sync','pin']:['switch','files','git','sync','pin']).map(k=>'<button data-path="'+pe+'" class="repo-act" data-act="'+k+'">'+(k==='switch'?'Make active':k==='pin'?(LayaControls.read('pins',[]).includes(r.path)?'★ Unpin':'☆ Pin'):k==='git'?'Git':k==='files'?'Files':'Sync')+'</button>').join('')+'</div>')+
     '<details><summary>Details &amp; actions</summary>'+ target + ctrls + '</details></div>';
 }
 
@@ -3061,7 +3064,7 @@ function setStickyOffsets() {
   if (!w || !de || !de.style || !de.style.setProperty) return;
   const height = document.querySelector('.bar').offsetHeight;
   de.style.setProperty('--bar-height', height + 'px');
-  de.style.setProperty('--pin-top', (height + (w.closest('#heroRepo') ? 0 : w.offsetHeight)) + 'px');
+  de.style.setProperty('--pin-top', (height + (w.closest('.bar') ? 0 : w.offsetHeight)) + 'px');
 }
 
 // Sync is pure sync-control now. The Connection group is a READ-ONLY summary of

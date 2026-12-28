@@ -413,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
                                "unifiedVersion": 1, "activeRepo": config.active_repo(),
                                "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
         if path == "/api/update/status":
-            return self._json({"version": update.VERSION, "pid": os.getpid(), **update.status(config.state_dir())})
+            return self._json({"version": update.VERSION, "environment":update.environment(), "pid": os.getpid(), **update.status(config.state_dir())})
         if path == "/api/aider/store":
             try:
                 return self._json(storage.aider_store())
@@ -577,7 +577,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return self._json({"ok": False, "error": "Expected a JSON object."}, 400)
+        if path == "/api/update/check":
+            try:
+                return self._json(update.check_release())
+            except (ValueError,KeyError,TypeError,OSError):
+                return self._json({"ok":False,"error":"Stable release unavailable. Check GitHub access and retry."},502)
         if path == "/api/attention":
+            if self.headers.get_content_type()=="application/json" and body.get("mode")=="localOnly":
+                import attention
+                try:
+                    with _MUTATION_LOCK:
+                        return self._json(attention.set_local(body.get("path"),body.get("enabled")))
+                except (ValueError,TypeError) as exc:
+                    return self._json({"ok":False,"error":str(exc)},400)
             if self.headers.get_content_type() != "application/json" or body.get("mode") not in ("auto","local","refresh"):
                 return self._json({"error": "Invalid overview request."},400)
             import attention

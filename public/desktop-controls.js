@@ -143,36 +143,63 @@
     panel.querySelector('.desktop-actions').append(link);
   }
   const pref='layaider.stable';
-  let latest;
+  let latest,localPath='';
+  const mirror=document.getElementById('updateResult'),path=document.getElementById('updatePath');
+  const installed=document.getElementById('updateVersion'),buttons2=['updateLocal','updateGithub','updateApply'].map(id=>document.getElementById(id));
+  path.previousElementSibling.textContent='Optional local installer · official Windows EXE for the newest release';
+  path.placeholder='C:\\Downloads\\Layaider-Windows-x64-v….exe';
+  buttons2[0].textContent='Check local EXE';buttons2[1].textContent='Check GitHub';
+  buttons2[2].textContent='Review and install';
+  const key='windows:'+location.origin;
+  function mark(){
+    const show=latest?.newer&&!LayaFlags.muted(key,'Updates',latest.tag);
+    shortcut.textContent='Windows updates';
+    if(show){const n=document.createElement('b');n.className='attention-count';n.textContent='1';shortcut.append(n)}
+  }
+  const manage=()=>LayaFlags.manage(key,'Windows',['Updates'],mark,latest?.newer?latest.tag:'');
+  for(const node of [check,buttons2[1]]){
+    const b=document.createElement('button');b.className='clink';b.textContent='Reminders';b.onclick=manage;node.after(b);
+  }
+  new MutationObserver(()=>{mirror.textContent=note.textContent}).observe(note,{childList:true,subtree:true,characterData:true});
+  info().then(s=>{installed.textContent='Windows x64 · v'+s.version}).catch(()=>{installed.textContent='Windows · server unreachable'});
+  buttons2[0].onclick=()=>{const p=path.value.trim().replace(/^"|"$/g,'');if(!/^[a-z]:[\\/].+\.exe$/i.test(p)){mirror.textContent='Enter a local drive path to the Windows EXE. Source ZIPs and folders are for Python service installations.';path.focus();return}stable(false,p)};
+  buttons2[1].onclick=()=>stable(false);
+  buttons2[2].onclick=()=>stable(true);
+  path.oninput=()=>{buttons2[2].hidden=true;install.hidden=true;localPath=''};
+  setInterval(mark,60000);
   auto.checked=localStorage.getItem(pref)!=='off';
-  async function stable(apply){
-    if(apply&&(!latest||!confirm('Update Layaider from '+latest.current+' to '+latest.tag+'?\n\nDownload '+(latest.size/1048576).toFixed(1)+' MB and verify SHA-256 against GitHub. Windows will ask you to run the unsigned installer. Finish your work first. Setup stops the server and can reopen it with your saved settings.\n\n'+latest.checksum)))return;
+  async function stable(apply,local=''){
+    if(check.disabled)return;
+    if(!apply)localPath=local;
+    if(apply&&(!latest||!confirm('Update Layaider from '+latest.current+' to '+latest.tag+'?\n\n'+(localPath?'Copy '+localPath+' · ':'Download ')+(latest.size/1048576).toFixed(1)+' MB and verify SHA-256 against GitHub. Windows will ask you to run the unsigned installer. Finish your work first. Setup stops the server and can reopen it with your saved settings.\n\n'+latest.checksum)))return;
     note.textContent=apply?'Downloading and verifying…':'Checking GitHub…';
-    check.disabled=install.disabled=true;
+    check.disabled=install.disabled=path.disabled=true;buttons2.forEach(b=>b.disabled=true);
     try{
       const data=await info();
-      const r=await fetch(apply?'/desktop/upgrade':'/desktop/release',{method:'POST',headers:{'X-Desktop-Boot':String(data.boot),'X-Install-Version':apply?latest.tag:'','X-Install-Checksum':apply?latest.checksum:''}});
+      const r=await fetch(apply?'/desktop/upgrade':'/desktop/release',{method:'POST',headers:{'X-Desktop-Boot':String(data.boot),'X-Local-Installer':apply?encodeURIComponent(localPath):'','X-Install-Version':apply?latest.tag:'','X-Install-Checksum':apply?latest.checksum:''}});
       const out=await r.json();
       if(!r.ok)throw Error(out.error);
       if(apply){note.textContent='Complete setup in Windows. Leave Open Layaider checked to restart. If cancelled, use Check now to retry.';install.hidden=true;shortcut.textContent='Windows updates';localStorage.removeItem(pref+'.checked');return;}
       latest=out;
       localStorage.setItem(pref+'.checked',JSON.stringify({time:Date.now(),tag:out.tag,newer:out.newer,boot:data.boot}));
       note.textContent=out.newer?out.current+' → '+out.tag+' available · '+(out.size/1048576).toFixed(1)+' MB · unsigned installer':'Installed '+out.current+' · latest stable '+out.tag;
+      if(localPath&&out.newer)note.textContent+=' · '+localPath+' will be checked against GitHub SHA-256 before launch.';
       shortcut.textContent=out.newer?'Update to '+out.tag:'Windows updates';
       downloads.href='https://github.com/layaiderdev/Layaider/releases/tag/'+encodeURIComponent(out.tag);
       downloads.textContent='Release notes';
       install.hidden=!out.newer;
     }catch(e){install.hidden=true;shortcut.textContent='Windows updates';note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';}
-    finally{check.disabled=install.disabled=false;}
+    finally{check.disabled=install.disabled=path.disabled=false;buttons2.forEach(b=>b.disabled=false);buttons2[2].hidden=install.hidden;mark()}
   }
   check.onclick=()=>stable(false);install.onclick=()=>stable(true);
   function daily(){
-    if(!auto.checked||check.disabled||document.hidden)return;
+    if(localPath||!auto.checked||check.disabled||document.hidden)return;
     let previous;
     try{previous=JSON.parse(localStorage.getItem(pref+'.checked'));}catch{}
     if(!previous||Date.now()-previous.time>=86400000)stable(false);
     else if(previous.newer&&!latest)stable(false);
     else if(previous.newer)return;
+    else if(previous.boot!==currentBoot&&!latest)stable(false);
     else note.textContent='Latest stable '+previous.tag+' · checked '+new Date(previous.time).toLocaleString();
   }
   if(new URLSearchParams(location.search).has('windowsUpdates')){

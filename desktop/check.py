@@ -82,6 +82,19 @@ def updater_checks(root):
                 except ValueError:
                     assert not success
         assert launched==[data]
+        local=Path(directory)/"release.exe"
+        local.write_bytes(data)
+        with patch.object(service.urllib.request,"urlopen",side_effect=[response(),response()]):
+            service.install_stable(tag,Path(directory),digest,lambda *p:None,
+                                   lambda path:launched.append(path.read_bytes()),str(local))
+            local.write_bytes(b"x"*len(data))
+            try:
+                service.install_stable(tag,Path(directory),digest,lambda *p:None,
+                                       lambda path:launched.append(path.read_bytes()),str(local))
+                raise AssertionError("A modified local installer was accepted.")
+            except ValueError:
+                pass
+        assert launched==[data,data]
         # The tray check may advertise a version, but never downloads or launches it.
         host=service.Host.__new__(service.Host)
         host.check_file=Path(directory)/"checks.json"

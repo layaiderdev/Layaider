@@ -13,7 +13,7 @@ import socket
 import threading
 import time
 from http.server import ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import config
 import core
@@ -121,7 +121,7 @@ def stable_release():
     return {"tag":tag, "current":"v"+update.VERSION, "newer":newer, "name":name, "checksum":digest, "size":size}
 
 
-def install_stable(tag, folder, checksum, progress, launch):
+def install_stable(tag, folder, checksum, progress, launch, local=""):
     release = stable_release()
     if not release["newer"] or tag != release["tag"] or release["checksum"] != checksum:
         raise ValueError("The release changed. Check for updates again.")
@@ -130,15 +130,20 @@ def install_stable(tag, folder, checksum, progress, launch):
     address = "https://github.com/layaiderdev/Layaider/releases/download/" + tag + "/" + release["name"]
     try:
         digest = hashlib.sha256()
-        with urllib.request.urlopen(address, timeout=45) as source, target.open("xb") as dest:
-            if urlsplit(source.geturl()).scheme != "https":
+        if local:
+            local=Path(local)
+            if (not local.is_absolute() or str(local).startswith(("//","\\\\"))
+                    or local.suffix.lower()!=".exe" or not local.is_file() or local.is_symlink()):
+                raise ValueError("Choose a local Windows installer EXE.")
+        with (local.open("rb") if local else urllib.request.urlopen(address, timeout=45)) as source, target.open("xb") as dest:
+            if not local and urlsplit(source.geturl()).scheme != "https":
                 raise ValueError()
             for part in iter(lambda:source.read(1024*1024), b""):
                 if dest.tell()+len(part) > 200*1024**2:
                     raise ValueError()
                 digest.update(part)
                 dest.write(part)
-                progress("Downloading",dest.tell(),release["size"])
+                progress("Copying" if local else "Downloading",dest.tell(),release["size"])
         progress("Verifying",target.stat().st_size,release["size"])
         if target.stat().st_size != release["size"]:
             raise ValueError("The installer download is incomplete.")
@@ -202,7 +207,7 @@ class Handler(core.Handler):
     def _serve_static(self, path):
         if path not in ("/", "/index.html"):
             return super()._serve_static(path)
-        page = (config.public_dir() / "index.html").read_bytes()
+        page = (config.public_dir() / "index.html").read_bytes().replace(b'<html lang="en">', b'<html lang="en" data-desktop>')
         scripts = b'<script defer src="/desktop-controls.js"></script>'
         if getattr(self, "embedded", False):
             scripts += b'<script src="/desktop-frame.js"></script>'
@@ -272,7 +277,7 @@ class Handler(core.Handler):
                                 finally:
                                     core._MUTATION_LOCK.release()
                             progress("Checking")
-                            install_stable(tag,owner.folder / "installers",checksum,progress,launch)
+                            install_stable(tag,owner.folder / "installers",checksum,progress,launch,unquote(self.headers.get("X-Local-Installer","")))
                             progress("Installer opened")
                             return self._json({"ok":True})
                         except Exception:

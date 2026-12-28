@@ -125,6 +125,25 @@ async function run(fn){
 }
 function menu(open){document.body.classList.toggle('menu',open);$('veil').hidden=!open;}
 const overview=new Map();
+let serverRelease=null;
+const only=key=>key.startsWith('phone|')?load('only.'+key,false):overview.get(key)?.localOnly;
+const updateKey=()=> 'desk.updates.'+number;
+const updateTag=()=>[app.available,serverRelease?.newer?serverRelease.tag:''].filter(Boolean).join('/');
+function flagged(r,tab){
+ const key=keyOf(r),row=overview.get(key);
+ return row&&!LayaFlags.muted(key,tab==='git'?'Git':'Sync')&&(tab==='git'?row.changes:!only(key)&&row.sync);
+}
+async function serverVersion(){
+ if(!active())return;
+ const snap={...server};
+ const result=await apiAt(snap,'update/check',{}).catch(()=>({error:'Release check unavailable. Retry or open Server settings.'}));
+ if(same(snap,server)){serverRelease=result;refreshMarkers();if(current==='updates'&&!modal.open)page.innerHTML='<section>'+updates()+'</section>'}
+}
+function serverVersionUI(){
+ const info=serverRelease;
+ return (active()?hint(info?.ok?info.environment+' · '+info.current+' · GitHub '+info.tag+(info.newer?' · Update available':' · No newer release'):info?.error||'Check the service against stable GitHub releases.'):'')+
+   actions(active()?btn('serviceRelease','Check server'):'',btn('updateReminders','Update reminders'));
+}
 const flyout=document.createElement('aside');
 flyout.id='projectFlyout';flyout.hidden=true;
 document.body.append(flyout);
@@ -136,7 +155,7 @@ flyout.onclick=()=>{flyout.hidden=true;};
 document.addEventListener('keydown',event=>{if(event.key==='Escape')flyout.hidden=true;});
 document.addEventListener('pointerdown',event=>{if(!flyout.contains(event.target))flyout.hidden=true;});
 function openQueue(node,tab){
-  const rows=catalogue().filter(r=>overview.get(keyOf(r))?.[tab==='git'?'changes':'sync']);
+  const rows=catalogue().filter(r=>flagged(r,tab));
   if(!rows.length)return;
   clearTimeout(flyTimer);
   flyout.innerHTML='<strong>'+E(nav[tab][0])+' · '+rows.length+'</strong>'+rows.map(r=>
@@ -151,10 +170,10 @@ function labelFor(r){
   return [r.changes?r.changes+' to review':'',r.sync,r.issue].filter(Boolean).join(' · ');
 }
 function refreshMarkers(){
-  for(const tab of ['git','sync']){
-    const count=catalogue().filter(r=>overview.get(keyOf(r))?.[tab==='git'?'changes':'sync']).length;
+  for(const tab of ['git','sync','updates']){
+    const count=tab==='updates'?(updateTag()&&!LayaFlags.muted(updateKey(),'Updates',updateTag())?1:0):catalogue().filter(r=>flagged(r,tab)).length;
     document.querySelectorAll('[data-route="'+tab+'"]').forEach(node=>{
-      node.onpointerenter=e=>{if(e.pointerType==='mouse')openQueue(node,tab);};
+      node.onpointerenter=e=>{if(tab!=='updates'&&e.pointerType==='mouse')openQueue(node,tab);};
       node.onpointerleave=hideSoon;
       node.querySelector('.repo-number')?.remove();
       if(!count)return;
@@ -170,7 +189,7 @@ async function checkProjects(live,serverOnly=false){
       const data=await apiAt(server,'attention',{mode:live?'refresh':'local'});
       for(const r of data.repos){
         const sync=r.action||(r.ahead&&r.behind?'Diverged':r.ahead?r.ahead+' ahead':r.behind?r.behind+' behind':r.fetch?'Fetch':'');
-        overview.set(keyOf({kind:'server',site:number,path:r.path}),{changes:r.changes,sync,issue:r.checking?'Checking GitHub…':r.issue||r.source});
+        overview.set(keyOf({kind:'server',site:number,path:r.path}),{changes:r.changes,localOnly:r.localOnly,sync,issue:r.checking?'Checking GitHub…':r.issue||r.source});
       }
       if(data.repos.some(r=>r.checking))setTimeout(()=>{if(!busy&&current==='repos')run(()=>checkProjects(false,true));},4000);
     }catch{for(const r of catalogue().filter(x=>x.kind==='server'))overview.set(keyOf(r),{issue:'Check the matching server version'});}
@@ -179,15 +198,16 @@ async function checkProjects(live,serverOnly=false){
     const key=keyOf(r);
     if($('checkNote'))$('checkNote').textContent='Checking '+r.path;
     try{
-      const v=await rpc('overview',{...phoneRef(r.path,null),online:live});
-      const sync=live?[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
-      overview.set(key,{changes:v.changes,sync,issue:v.issue||(!v.linked?'Local only':live?'Compared':'Local check')});
+      const v=await rpc('overview',{...phoneRef(r.path,null),online:live&&!only(key)});
+      const sync=only(key)||!v.linked?'':live?[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
+      overview.set(key,{changes:v.changes,sync,issue:v.issue||(only(key)?'Local only':!v.linked?'No remote':live?'Compared':'Local check')});
     }catch{overview.set(key,{issue:'Folder unavailable'});}
   }
   await reload(false);
   if($('checkNote'))$('checkNote').textContent='Checked '+new Date().toLocaleTimeString();
 }
 function chrome(){
+  if(!active())serverRelease=null;
   const access=availability();
   const rail='<div class="brand">'+I('layers',28)+' Layaider</div>'+navigation.sidebar(access,current)+
     '<small id="version">Harbour · '+E(app.version||server.version||'')+'</small>';
@@ -202,7 +222,7 @@ function chrome(){
   $('switcher').innerHTML=I(selected?(isPhone()?'phone':'server'):'repo',17)+'<b>'+E(title())+'</b>'+(selected?source(selected):'')+I('chev',14);
   const unread=notes.filter(n=>!n.read).length;
   $('tools').innerHTML='<button id="colourBtn" class="icon" data-act="colours" aria-label="Colours">'+I('palette')+'</button>'+
-    '<button class="icon" data-go="inbox" aria-label="Notifications">'+I('bell')+(unread?'<span class="count">'+unread+'</span>':'')+'</button>'+icon('refresh','Refresh','reset');
+    '<button class="icon" data-act="profiles" aria-label="GitHub profiles">'+I('link')+'</button><button class="icon" data-go="inbox" aria-label="Notifications">'+I('bell')+(unread?'<span class="count">'+unread+'</span>':'')+'</button>'+icon('refresh','Refresh','reset');
   const pill=(name,state,cls,route='services')=>'<button data-go="'+route+'"><i class="dot '+cls+'"></i>'+name+' '+E(state)+'</button>';
   const recent=githubCheck&&Date.now()-githubCheck<300000;
   if($('serverReadings')){
@@ -290,9 +310,20 @@ function toolsPage(){
       actions(btn('guide','Open setup','primary'),btn('guide','Health & backups','','health')));
 }
 function service(ctx){
-  return window.ServiceDesk({api:(path,body)=>{
+  return window.ServiceDesk({afterCommit:async()=>{
+    const key=keyOf({kind:'server',site:number,path:ctx.active});
+    const data=await apiAt(ctx,'attention',{mode:'local'}).catch(()=>null);
+    if(!same(ctx,server))return;
+    const r=data?.repos.find(x=>x.path===ctx.active);
+    if(r?.localOnly||only(key))return;
+    await navigate('sync');
+  },api:async(path,body)=>{
     required(active()&&same(ctx,server),'The server or its selected repository changed. Reconnect and select it again.');
-    return apiAt(ctx,path,body);
+    const data=await apiAt(ctx,path,body);
+    if(path.startsWith('git/changes')&&same(ctx,server)&&Number.isInteger(data.reviewCount)){
+      const k=keyOf({kind:'server',site:number,path:ctx.active});overview.set(k,{...overview.get(k),changes:data.reviewCount});refreshMarkers();
+    }
+    return data;
   },E,I,btn,card,row,actions,hint,badge,field,dialog,close,value,notify,reload,head,select,advanced:enterPanel,ctx,navigate});
 }
 function catalogue(){
@@ -369,7 +400,7 @@ async function select(path,destination){
   let next=destination;
   if(!next){
     const files=await apiAt(server,'git/changes').catch(()=>null);
-    next=files?.modified?.length||files?.staged?.length||files?.untracked?.length?'git':files?.ahead||files?.behind||row?.sync?'sync':'home';
+    next=(files?.reviewCount??(files?.modified?.length||files?.staged?.length||files?.untracked?.length))?'git':!row?.localOnly&&(files?.ahead||files?.behind||row?.sync)?'sync':'home';
   }
   await navigate(next);
 }
@@ -460,7 +491,7 @@ function repoRows(recentOnly=false){
           '<button class="icon star" aria-label="'+(pin?'Unpin':'Pin')+'" data-act="pin" data-arg="'+E(key)+'">'+(pin?'★':'☆')+'</button>'}</div>
         ${recentOnly?'':'<details><summary>Details &amp; actions</summary>'+small(i.sub)+
         actions(...['files','git','sync'].map(k=>btn('jump-'+k,nav[k][0],'',key)),chosen?btn('workbench','Compare','','compare')+btn('workbench','Backups','','recovery'):'',
-        r.kind==='phone'?btn('duplicate','Duplicate','link',r.path):toolLink('serverRepos','Manage on server'))+'</details>'}</article>`;
+        r.kind==='phone'?btn('duplicate','Duplicate','link',r.path):toolLink('serverRepos','Manage on server'),btn('only',only(key)?'Enable Sync reminders':'Set local only','',key),btn('reminders','Reminders','',key))+'</details>'}</article>`;
     }).join('');
 }
 function repos(){
@@ -816,6 +847,7 @@ async function applyPlan(){
     let result;
     try{result=await rpc(link?'link':'apply',reviewed);}finally{plan=null;close();}
     if(['push','pull','connect'].includes(action)){
+      if(action==='connect'&&isPhone())save('only.'+ident(),false);
       overview.delete(ident());
       if(action==='push'&&r.rows.some(x=>!x.ignored&&!fields.paths.includes(x.path)))overview.set(ident(),{sync:'Review remaining files'});
     }
@@ -887,13 +919,13 @@ function display(){
   document.documentElement.dataset.density=load('compact',false)?'compact':'normal';
 }
 function updates(){
-  if(!native)return head('Updates')+card('Server software',small('Preview and install server updates in Server settings.')+actions(toolLink('serviceSettings','Server settings')));
+  if(!native)return head('Updates')+card('Server software',serverVersionUI()+small('Preview and install server updates in Server settings.')+actions(toolLink('serviceSettings','Server settings')));
   return head('Updates','Published releases only. Android asks before installing.')+grid(
     card('Layaider for Android',row('Installed · '+app.version,app.repo,app.available?badge(app.available):'','phone')+
       hint(app.status||'Check GitHub for a newer release.')+
       check('automatic','Check automatically',app.automatic)+
       actions(btn('check','Check now','','','sync',app.busy),app.available?btn(app.downloaded?'install':'download',app.downloaded?'Install update':'Download APK','primary','','down',app.busy):'')),
-    card('Optional server','<p>The service ZIP contains the server that matches this installed app. Saving a ZIP does not replace a running service.</p>'+
+    card('Optional server',serverVersionUI()+'<p>The service ZIP contains the server that matches this installed app. Saving a ZIP does not replace a running service.</p>'+
       small(app.serviceStatus||'')+small(active()?'Running server · '+server.version+(app.version!==server.version?' · check compatibility':' · matching release'):'Service unreachable · installed version unknown')+
       actions(btn('guide','Stopped service updater','primary','startup'),btn('serviceZip','Save service ZIP','','','archive'),toolLink('serviceSettings','Server settings'))));
 }
@@ -901,8 +933,9 @@ async function refreshUpdates(op='updates',args={}){
   clearTimeout(updateTimer);
   const before=app.available;
   app=await rpc(op,args);
+  refreshMarkers();
   if(before!==app.available&&app.available)notify('Release '+app.available+' is available.');
-  if(current==='updates'&&!modal.open)page.innerHTML='<section>'+updates()+'</section>';
+  if(current==='updates'&&!modal.open&&!document.querySelector('dialog[open]'))page.innerHTML='<section>'+updates()+'</section>';
   if(app.busy)updateTimer=setTimeout(()=>refreshUpdates().catch(showError),1300);
 }
 function inbox(){
@@ -1014,7 +1047,7 @@ async function act(name,arg){
         if(!same(snap,server))return;
         const r=data.repos.find(x=>x.path===snap.active);
         if(!r)return;
-        overview.set(key,{changes:r.changes,sync:r.action||(r.ahead&&r.behind?'Diverged':r.ahead?r.ahead+' ahead':r.behind?r.behind+' behind':''),issue:r.issue});
+        overview.set(key,{changes:r.changes,localOnly:r.localOnly,sync:r.action||(r.ahead&&r.behind?'Diverged':r.ahead?r.ahead+' ahead':r.behind?r.behind+' behind':''),issue:r.issue});
         refreshMarkers();
       }).catch(()=>{});
     }
@@ -1030,12 +1063,12 @@ async function act(name,arg){
       if(enabled)await probe();
       return reload();
     case 'connect':
-      enabled=save('enabled',true);await probe();await reload();
+      enabled=save('enabled',true);await probe();await serverVersion();await reload();
       return toast(online?'Connected':'Server offline. Phone files are available.');
     case 'port':return dialog('Local server',field('port','Port on this phone',number,'number')+small('Use the port printed by Layaider at startup.'),btn('setPort','Connect','primary'));
     case 'setPort':{
       const portNo=Number(value('port'));required(Number.isInteger(portNo)&&portNo>0&&portNo<=65535,'Enter a port from 1 to 65535.');
-      number=save('port',portNo);cached=load('servers.'+number,[]);bound=null;close();return act('connect');
+      serverRelease=null;number=save('port',portNo);cached=load('servers.'+number,[]);bound=null;close();return act('connect');
     }
     case 'off':enabled=save('enabled',false);await probe();return reload();
     case 'details':return accessInfo(arg);
@@ -1052,6 +1085,27 @@ async function act(name,arg){
       if(dir.label&&!window.confirm('Choose a repository root? No files will be moved. Reopen the original folder to access its local history.'))return;
       dir=await rpc('pick',{kind:arg});folderError='';if(isPhone()&&selected.site!==dir.workspace)remember(null);
       return navigate('repos');
+    case 'profiles':{
+      const phone=isPhone()&&ready();
+      const options=phone?btn('phoneAccounts','Switch phone account','primary',selected.path):active()&&server.active?btn('svc-account','Switch server account','primary'):'';
+      if(phone){
+        await phoneAccounts(selected.path);
+        modal.querySelector('#dialogError').before(Object.assign(document.createElement('div'),{innerHTML:actions(go('services','Connections'),go('sync','Sync'))}));
+        return;
+      }
+      return dialog('GitHub profiles',hint(active()&&server.active?'Server · '+server.active:'Choose a connected repository to associate an account.')+actions(options,go('services','Connections'),go('sync','Sync')));
+    }
+    case 'reminders':return LayaFlags.manage(arg,catalogue().find(r=>keyOf(r)===arg)?.path||title(),['Git','Sync'],refreshMarkers);
+    case 'updateReminders':return LayaFlags.manage(updateKey(),'App and service',['Updates'],refreshMarkers,updateTag());
+    case 'serviceRelease':await serverVersion();return reload(false);
+    case 'only':{
+      const r=catalogue().find(r=>keyOf(r)===arg);required(r,'Choose the repository again.');
+      const enabled=!only(arg);
+      if(r.kind==='phone')save('only.'+arg,enabled);
+      else {required(active(),'Connect this server first.');await apiAt(server,'attention',{mode:'localOnly',path:r.path,enabled})}
+      overview.delete(arg);await checkProjects(false);
+      return toast(enabled?'Local only. Sync reminders and automatic remote checks paused.':'Sync enabled. Check all to refresh.');
+    }
     case 'pickProject':return pickProject();
     case 'workbench':return workbench(arg);
     case 'compareFile':return workbench('compare',arg);
@@ -1127,8 +1181,9 @@ async function act(name,arg){
       if(fields.integrityConfirm===false)return;
       return confirmIgnored(changeRows(),fields,'Commit on '+summary.branch,async reviewed=>{
         const sha=await rpc('commit',reviewed);
-        overview.set(ident(),{changes:0,sync:'Review phone changes for GitHub'});
-        close();await navigate('sync');return notify('Committed '+short(sha)+' on this phone. Review Sync before publishing.');
+        const local=only(ident())||!summary.remote;
+        overview.set(ident(),{changes:0,sync:local?'':'Review phone changes for GitHub'});
+        close();await navigate(local?'git':'sync');return notify('Committed '+short(sha)+' on this phone.'+(local?'':' Review Sync before publishing.'));
       });
     }
     case 'branch':case 'stash':
@@ -1286,6 +1341,13 @@ async function start(){
   if(initial&&Object.prototype.hasOwnProperty.call(nav,initial)&&!navigation.isTool(initial))current=initial;
   if(!native&&location.hash)window.history.replaceState(null,'',location.pathname);
   await reload();booted=true;
+  if(active())serverVersion();
+  setInterval(()=>{if(active()&&!document.hidden)serverVersion()},86400000);
+  setInterval(()=>{if(!document.hidden&&!busy){
+    if(native)refreshUpdates().catch(()=>{});
+    if(active()&&!serverRelease)serverVersion();
+  }},90000);
+  setInterval(()=>{if(!document.hidden)refreshMarkers()},60000);
   if(firstRoute&&firstRoute!==current)setTimeout(()=>window.deskReturn(firstRoute),0);
   if(native&&enabled)setTimeout(background,0);
 }

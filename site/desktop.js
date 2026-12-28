@@ -10,6 +10,7 @@ function palette(theme){
 window.addEventListener('message',e=>{
   const peer=$('dashboard');
   if(!peer.hasAttribute('src')||e.source!==peer.contentWindow||e.origin!==new URL(peer.src).origin)return;
+  if(e.data?.type==='layaider-show-chrome-updates'){$('siteUpdate').click();return}
   if(e.data?.type==='layaider-stopped'){
     setSession(false);
     statusText('Desktop server stopped. Use Start server for this window to reconnect.');
@@ -25,6 +26,7 @@ window.addEventListener('message',e=>{
     return;
   }
   if(e.data?.type!=='layaider-ready')return;
+  window.dispatchEvent(new Event('chrome-state'));
   clearTimeout(waiting);
   $('session-state').textContent='Connected to this PC · port '+new URL(peer.src).port;
   palette(HarbourColours.snapshot('Desktop'));
@@ -207,6 +209,7 @@ async function downloads(){
     if(!r.ok)return;
     const release=await r.json(),tag=release.tag_name;
     if(release.draft||release.prerelease||!/^v\d{4}\.\d{2}\.\d{2}\.\d+$/.test(tag))return;
+    window.dispatchEvent(new CustomEvent('chrome-release',{detail:tag}));
     const name='Layaider-Windows-x64-'+tag+'.exe';
     if(release.assets.some(a=>a.name===name)){
       $('download').href='https://github.com/'+repo+'/releases/download/'+tag+'/'+name;
@@ -215,31 +218,241 @@ async function downloads(){
     }else $('release-note').textContent='This stable release has no Windows installer yet.';
   }catch{}
 }
-downloads();
-$('browse').onclick=async()=>{
-  if(!window.showDirectoryPicker){$('tool-note').textContent='Folder browsing needs desktop Chrome or Edge.';return;}
-  try{
-    const root=await showDirectoryPicker({mode:'read'});
-    async function list(dir,parents){
-      const files=$('files');files.replaceChildren();$('tool-note').textContent=[...parents,dir].map(x=>x.name).join(' / ');
-      const entries=[];for await(const item of dir.values())if(item.name!=='.git')entries.push(item);
-      const add=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>Promise.resolve(fn()).catch(e=>{$('tool-note').textContent=e.message;});files.append(b);};
-      if(parents.length)add('← Up',()=>list(parents.at(-1),parents.slice(0,-1)));
-      for(const item of entries.sort((a,b)=>a.kind.localeCompare(b.kind)||a.name.localeCompare(b.name))){
-        add(item.name+(item.kind==='directory'?'/':''),async()=>{
-          if(item.kind==='directory')return list(item,[...parents,dir]);
-          const f=await item.getFile(),text=await f.slice(0,65536).text();
-          files.querySelector('pre')?.remove();const pre=document.createElement('pre');
-          pre.textContent=text.includes('\u0000')?'Binary file · '+f.size+' bytes':text+(f.size>65536?'\n… preview limited to 64 KiB':'');files.append(pre);
-        });
-      }
+// Local projects never send handles, paths or file contents to a server.
+(()=>{
+ const lc=window.LayaControls,area=$('localText'),info=$('localStatus');
+ let project,files=new Map(),openPath='',initial='',busy=false;
+ const dirty=()=>openPath&&area.value!==initial;
+ const leave=()=>!dirty()||confirm('Discard unsaved edits to '+openPath+'?');
+ const report=s=>{info.textContent=s};
+ addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.returnValue=true}});
+ async function run(fn){
+  if(busy)return;
+  busy=true;$('localDesk').inert=true;
+  try{await fn()}catch(e){if(e.name!=='AbortError'){report(e.message);if(document.querySelector('dialog[open]'))alert(e.message)}}
+  finally{busy=false;$('localDesk').inert=false}
+ }
+ function db(fn,write=false){
+  return new Promise((resolve,reject)=>{
+   const op=indexedDB.open('Layaider.local.projects.1',1);
+   op.onupgradeneeded=()=>op.result.createObjectStore('projects',{keyPath:'id'});
+   op.onerror=()=>reject(op.error);
+   op.onsuccess=()=>{
+    const tx=op.result.transaction('projects',write?'readwrite':'readonly');
+    let req;
+    tx.oncomplete=()=>{op.result.close();resolve(req?.result)};
+    tx.onabort=()=>{op.result.close();reject(tx.error||Error('Another window changed this project. Reopen it first.'))};
+    try{req=fn(tx.objectStore('projects'),tx)}catch(e){tx.abort();reject(e)}
+   };
+  });
+ }
+ async function persist(extra={}){
+  const p=project,next={...p,...extra,rev:crypto.randomUUID(),time:Date.now()};
+  await db((s,tx)=>{const get=s.get(p.id);get.onsuccess=()=>{if(get.result?.rev!==p.rev)tx.abort();else s.put(next)}},true);
+  project=next;
+ }
+ const allowed=name=>!!name&&name.length<=180&&!/^(?:\.|node_modules$|dist$|build$|__pycache__$|credentials$|keys\.list$|config\.json$|id_rsa|id_ed25519|con$|nul$|aux$|prn$)/i.test(name)&&!/[\\/:*?"<>|\x00-\x1f]|[. ]$|\.(env|pem|key|jks|p12|pfx|keystore)$/i.test(name);
+ const read=async file=>{
+  if(file.size>1024*1024)throw Error('File exceeds the 1 MiB text limit.');
+  const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
+  if(text.includes('\0'))throw Error('Binary file.');
+  return text;
+ };
+ async function scan(){
+  const next=new Map();let omitted=0,total=0,entries=0;
+  async function walk(dir,prefix='',depth=0){
+   for await(const child of dir.values()){
+    if(++entries>5000)throw Error('Choose a smaller project folder (maximum 5,000 entries).');
+    if(!allowed(child.name)){omitted++;continue}
+    const path=prefix+child.name;
+    if(child.kind==='directory'){if(depth>=20){omitted++;continue}await walk(child,path+'/',depth+1);continue}
+    let text;
+    try{text=await read(await child.getFile())}catch(e){if(e.name==='NotAllowedError')throw e;omitted++;continue}
+    if((total+=text.length)>8000000||next.size>=1000)throw Error('Choose a smaller folder (1,000 text files or 8 million characters).');
+    next.set(path,{text,handle:child});
+   }
+  }
+  if(project.root)await walk(project.root);
+  else for(const [path,text] of project.docs)next.set(path,{text});
+  files=next;
+  $('workspace').hidden=false;$('projectName').textContent=project.name+' · '+(project.root?'Linked folder':'Browser only');
+  view(next.has(openPath)?openPath:'');draw();report(files.size+' text files · '+omitted+' skipped (hidden, protected, binary or large). Current folder contents only. Git ignore rules are not applied.');
+ }
+ function view(path){
+   openPath=path;
+   $('fileName').textContent=path||'Select a file';
+   area.hidden=$('writeLocal').hidden=$('exportLocal').hidden=!path;
+   area.value=files.get(path)?.text||'';initial=area.value;
+   if(path)lc.editorTools(area);
+   if(area.previousElementSibling?.classList.contains('lc-editor'))area.previousElementSibling.hidden=!path;
+ }
+ function draw(){
+  const list=$('localList');list.replaceChildren();
+  for(const path of [...files.keys()].sort()){
+   if(!path.toLowerCase().includes($('filterLocal').value.toLowerCase()))continue;
+   const b=document.createElement('button');
+   b.textContent=path;b.onclick=()=>{if(path!==openPath&&leave())view(path)};list.append(b);
+  }
+ }
+ function snapshot(label){
+  return {label,time:Date.now(),data:new Map([...files].map(([k,v])=>[k,v.text]))};
+ }
+ async function save(path,text,create=false){
+   if(new Blob([text]).size>1048576)throw Error('Save up to 1 MiB of UTF-8 text.');
+   const prev=files.get(path);
+   if(!create&&!prev)throw Error('Refresh and select a working file first.');
+   let handle=prev?.handle;
+   const backups=[snapshot('Before saving '+path),...(project.backups||[])].slice(0,5);
+   if(project.root){
+    if(await project.root.requestPermission({mode:'readwrite'})!=='granted')throw Error('Write access is required to save to this folder.');
+    if(!create){
+     const rel=await project.root.resolve(handle);
+     if(rel?.join('/')!==path||await read(await handle.getFile())!==prev.text)throw Error('File changed on disk. Download your draft before refreshing.');
+    }else{
+     try{await project.root.getFileHandle(path);throw Error('File exists. Choose another name.')}catch(e){if(e.name!=='NotFoundError')throw e}
     }
-    await list(root,[]);
-  }catch(e){if(e.name!=='AbortError')$('tool-note').textContent=e.message;}
-};
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'}).catch(()=>{
-  const warning=document.createElement('small');
-  warning.className='note';
-  warning.textContent='Offline caching is unavailable. Keep an internet connection to open this page.';
-  $('install-note').after(warning);
-});
+    await persist({backups});
+    if(create)handle=await project.root.getFileHandle(path,{create:true});
+    const writer=await handle.createWritable();
+    try{
+      if(await read(await handle.getFile())!==(prev?.text??''))throw Error('File changed on disk. Save cancelled.');
+      await writer.write(text);await writer.close();
+    }catch(e){await writer.abort().catch(()=>{});throw e}
+   }else{
+     const docs=new Map(project.docs);docs.set(path,text);
+     await persist({docs,backups});
+   }
+   files.set(path,{text,handle});view(path);draw();report('Saved '+path+' · previous state in Compare.');
+ }
+ async function activate(p){
+   if(p.root&&await p.root.requestPermission({mode:'read'})!=='granted')throw Error('Allow read access or select the folder again.');
+   const previous=project;project=p;
+   try{await persist();await scan()}catch(e){project=previous;throw e}
+   $('localDesk').scrollIntoView({block:'start'});
+ }
+ const all=()=>db(s=>s.getAll());
+ $('folder').onclick=$('browse').onclick=()=>run(async()=>{
+   if(!leave())return;
+   if(!window.showDirectoryPicker)throw Error('Use desktop Chrome to link a disk folder. New offline project works in this browser.');
+   const root=await showDirectoryPicker({mode:'read',id:'layaider-projects'});
+   if(!allowed(root.name))throw Error('Select a project folder outside hidden or protected directories.');
+   for(const p of await all())if(p.root&&await root.isSameEntry(p.root))return activate(p);
+   return activate({id:crypto.randomUUID(),name:root.name,root});
+ });
+ $('scratch').onclick=()=>run(async()=>{
+   if(!leave())return;
+   const name=prompt('Offline project name')?.trim();if(!name)return;
+   await activate({id:crypto.randomUUID(),name,docs:new Map()});
+ });
+ $('resume').onclick=()=>run(async()=>{
+   if(!leave())return;
+   const rows=(await all()).sort((a,b)=>b.time-a.time),d=lc.pop('Recent projects','Saved in this Chrome profile',true);
+   const body=d.querySelector('section');body.className='lc-profiles';
+   if(!rows.length)body.textContent='Open a local folder or create a browser project first.';
+   for(const p of rows){
+     const box=document.createElement('div');box.className='lc-bar';
+     box.innerHTML=lc.button('open',p.name+' · '+(p.root?'Folder':'Browser'))+lc.button('forget','Forget');
+     box.onclick=e=>run(async()=>{
+       if(e.target.dataset.lc==='open'){d.close();return activate(p)}
+       if(e.target.dataset.lc==='forget'&&confirm('Remove '+p.name+' and its snapshots from this browser? Browser-only files will be lost. Disk files remain.')){
+        await db(s=>s.delete(p.id),true);box.remove();if(p.id===project?.id)close();
+       }
+     });body.append(box);
+   }
+ });
+ function close(){view('');project=null;files.clear();$('workspace').hidden=true;report('Project closed. Reopen it from Recent projects.')}
+ $('closeLocal').onclick=()=>{if(leave())close()};
+ $('scanLocal').onclick=()=>run(()=>leave()&&scan());
+ $('newText').onclick=()=>run(async()=>{
+  if(!leave())return;
+  const name=prompt('New text file in the project root')?.trim();if(!name)return;
+  if(!allowed(name)||files.has(name))throw Error('Choose a new, unprotected file name.');
+  await save(name,'',true);area.focus();
+ });
+ $('writeLocal').onclick=()=>run(async()=>{
+  if(!dirty())return report('No changes to save.');
+  const old=files.get(openPath).text;
+  if(/\r(?!\n)/.test(old)||(/\r\n/.test(old)&&/(^|[^\r])\n/.test(old)))throw Error('Mixed line endings. Download a copy to avoid overwriting.');
+  await save(openPath,old.includes('\r\n')?area.value.replace(/\n/g,'\r\n'):area.value);
+ });
+ $('exportLocal').onclick=()=>{
+   const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([dirty()?area.value:files.get(openPath).text],{type:'text/plain'}));link.download=openPath.split('/').at(-1);link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+ };
+ $('filterLocal').oninput=draw;
+ $('checkpoint').onclick=()=>run(async()=>{
+   if(dirty())throw Error('Save the current file first.');
+   const label=prompt('Snapshot name. Keeps the five most recent named snapshots.')?.trim();if(!label)return;
+   await scan();await persist({history:[snapshot(label),...(project.history||[])].slice(0,5)});report('Snapshot saved · '+label);
+ });
+ $('reviewLocal').onclick=()=>run(async()=>{
+   if(dirty())throw Error('Save the current file before comparing.');
+   await scan();
+   const refs=[...(project.history||[]),...(project.backups||[])];
+   if(!refs.length)return report('Save a snapshot to start comparing.');
+   const d=lc.pop('Compare snapshots',project.name+' · saved version on the left, working file on the right');
+   const body=d.querySelector('section');
+   body.innerHTML='<div class="lc-bar"><select aria-label="Snapshot"></select>'+lc.button('same','Show all files')+'</div><div class="lc-profiles"></div><div class="lc-side"></div>';
+   const choose=body.querySelector('select'),list=body.querySelector('.lc-profiles'),side=body.querySelector('.lc-side');
+   refs.forEach((v,i)=>choose.add(new Option(v.label+' · '+new Date(v.time).toLocaleString(),i)));
+   let same=false;
+   function compare(){
+     list.replaceChildren();side.replaceChildren();const ref=refs[+choose.value];
+     for(const path of new Set([...ref.data.keys(),...files.keys()])){
+       const a=ref.data.get(path),b=files.get(path)?.text;
+       if(!same&&a===b)continue;
+       const row=document.createElement('div');row.className='lc-bar';
+       const can=a!==undefined&&a!==b&&(b!==undefined||!path.includes('/'));
+       row.innerHTML=lc.button('view',path+' · '+(a===b?'Same':a===undefined?'Added':b===undefined?'Missing':'Changed'))+(can?lc.button('restore','Restore'):'');
+       row.onclick=e=>{
+        if(e.target.dataset.lc==='restore')return run(async()=>{
+         if(confirm('Restore '+path+' from '+ref.label+'?')){await save(path,a,b===undefined);d.close()}
+        });
+        side.replaceChildren();for(const text of [a,b]){const pre=document.createElement('pre');pre.textContent=text??'(absent)';side.append(pre)}side.scrollIntoView({block:'nearest'});
+       };list.append(row);
+     }
+     if(!list.childElementCount)list.textContent='No differences.';
+   }
+   choose.onchange=compare;body.querySelector('button').onclick=e=>{same=!same;e.target.textContent=same?'Differences only':'Show all files';compare()};compare();
+ });
+ let reg,applying=false,latest='',failure='';
+ const version='v'+document.documentElement.dataset.version;
+ function state(){
+  const notice=reg?.waiting?'Ready to install':latest&&latest.localeCompare(version,'en',{numeric:true})>0?'New release · awaiting Pages':'';
+  const active=notice&&!LayaFlags.muted('chrome','Updates',latest||'next');
+  const peer=$('dashboard');
+  if(peer.hasAttribute('src'))peer.contentWindow.postMessage({type:'layaider-chrome-state',flag:!!active,version},new URL(peer.src).origin);
+  $('siteUpdate').classList.toggle('flagged',!!active);
+  $('siteUpdate').textContent=active?'Updates · 1':'Updates';
+  return notice;
+ }
+ async function check(){
+  if(!reg)return;
+  try{await reg.update();failure=''}catch{failure='Offline or unable to reach Pages.'}state();
+ }
+ $('siteUpdate').onclick=()=>{
+  const d=lc.pop('Chrome updates','Installed dashboard · '+version,true),body=d.querySelector('section');
+  body.innerHTML='<p></p><div class="lc-bar">'+lc.button('check','Check now')+lc.button('apply','Apply and reload',true)+lc.button('manage','Reminders')+'</div>';
+  function display(){
+   body.querySelector('p').textContent='Chrome · '+version+' · GitHub '+(latest||'unavailable')+' · '+(failure||state()||(reg?.installing?'Caching…':reg?'No waiting update':'Offline cache unavailable'));
+   body.querySelector('[data-lc=apply]').disabled=!reg?.waiting;
+  }
+  display();const timer=setInterval(display,700);d.addEventListener('close',()=>clearInterval(timer));
+  body.onclick=async e=>{
+   const a=e.target.dataset.lc;
+   if(a==='check'){await Promise.all([check(),downloads()]);display()}
+   if(a==='manage')LayaFlags.manage('chrome','Chrome dashboard',['Updates'],state,latest||'next');
+   if(a==='apply'&&reg?.waiting&&leave()){applying=true;reg.waiting.postMessage('apply-update')}
+  };
+ };
+ window.addEventListener('chrome-state',state);
+ window.addEventListener('chrome-release',e=>{latest=e.detail;state()});
+ if('serviceWorker' in navigator){
+   navigator.serviceWorker.addEventListener('controllerchange',()=>{if(applying)location.reload()});
+   navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'}).then(r=>{
+     reg=r;state();r.onupdatefound=()=>r.installing?.addEventListener('statechange',()=>setTimeout(state,200));
+     navigator.serviceWorker.ready.then(()=>{$('install-note').textContent='Offline files ready. Install from Chrome to open Layaider in its own window.'});
+     setInterval(state,60000);setInterval(check,3600000);
+   }).catch(()=>report('Offline cache unavailable. Check site permissions.'));
+ }
+})();
+downloads();

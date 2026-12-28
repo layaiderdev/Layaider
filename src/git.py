@@ -142,6 +142,24 @@ def git_status():
     }
 
 
+def reviewable(path, name):
+    if not valid_file(name) or _commit_block_reason(name, path):
+        return False
+    entry=Path(path)/name
+    try:
+        entry.lstat()
+        return not entry.is_symlink() and entry.is_file()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def review_count(path, staged, working, others):
+    # Staged exclusions still require an unstage action. Count each path once.
+    return len(set(staged) | {name for name in set(working) | set(others) if reviewable(path,name)})
+
+
 def _stage_plan(changes):
     """Use Git's working-tree excludes, including a pending .gitignore."""
     root = Path(config.active_repo())
@@ -241,10 +259,12 @@ def git_changes():
         parts = ab.split()
         if len(parts) == 2:
             behind, ahead = int(parts[0]), int(parts[1])
+    staged,working = _numstat(["--cached"]),_numstat([])
+    count = review_count(config.active_repo(),[x["file"] for x in staged],[x["file"] for x in working],untracked)
     return {
-        "repo": True, "branch": branch,
-        "staged": _numstat(["--cached"]), "commitReview": _commit_review(),
-        "modified": _numstat([]),
+        "repo": True, "branch": branch, "reviewCount": count,
+        "staged": staged, "commitReview": _commit_review(),
+        "modified": working,
         "untracked": untracked,
         "ahead": ahead, "behind": behind,
     }

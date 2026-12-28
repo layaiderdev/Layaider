@@ -4,6 +4,17 @@
   const route = location.hash.slice(1);
   history.replaceState(null, '', '/');
   let applying = false;
+  window.addEventListener('message',event=>{
+    if(event.source!==parent||event.origin!==owner||event.data?.type!=='layaider-chrome-state')return;
+    let link=document.getElementById('chromeUpdateEntry');
+    if(!link){
+      link=document.createElement('button');link.id='chromeUpdateEntry';link.className='nav-item';
+      link.onclick=()=>parent.postMessage({type:'layaider-show-chrome-updates'},owner);
+      document.querySelector('.hla-nav').prepend(link);
+    }
+    link.textContent='Chrome updates';
+    if(event.data.flag){const b=document.createElement('b');b.className='attention-count';b.textContent='1';link.append(b)}
+  });
   window.DesktopFrameTheme = theme => {
     if(!applying)parent.postMessage({type:'layaider-palette-change',theme},owner);
   };

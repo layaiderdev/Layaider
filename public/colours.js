@@ -17,7 +17,11 @@
   const base = (k, preset) => palette[k][Object.keys(presets).indexOf(preset) + 2];
   const empty = preset => ({preset, overrides: {}});
   const $ = id => document.getElementById(id);
-  let state = empty('harbour'), colours = {}, saved = true, initialNote = '';
+  const system=window.matchMedia('(prefers-color-scheme: dark)');
+  const desktopDefault=document.documentElement.hasAttribute('data-desktop')||/Windows/i.test(navigator.userAgent);
+  const systemTheme=()=>empty(system.matches?'dark':'harbour');
+  let followSystem=false;
+  let state = empty(desktopDefault?'dark':'harbour'), colours = {}, saved = true, initialNote = '';
   let undo = [], redo = [], editor, picker, editing, picked = [], group = '', search = '', tab;
   let lastFocus, named = [], operation = 0;
 
@@ -42,6 +46,8 @@
 
   function start() {
     try {
+      followSystem=localStorage.getItem(storeKey+'.system')==='on';
+      if(followSystem){state=systemTheme();paint();return}
       const value = localStorage.getItem(storeKey);
       if (value !== null) {
         const d = JSON.parse(value);
@@ -77,7 +83,10 @@
     root.toggleAttribute('data-palette-recovery',ratioFor('--header-text','--header') < 3);
   }
 
-  function commit(next, remember = true) {
+  system.addEventListener?.('change',()=>{if(followSystem){state=systemTheme();paint();updateSummary()}});
+  function commit(next, remember = true, follow=false) {
+    followSystem=follow;
+    try{localStorage.setItem(storeKey+'.system',follow?'on':'off')}catch{}
     if (remember) {
       undo.push(state);
       if (undo.length > 100) undo.shift();
@@ -381,10 +390,10 @@
   }
 
   function themesView() {
-    $('hcContent').innerHTML = '<h3>Built-in palettes</h3><div class="hc-presets">' + Object.entries(presets).map(([k,title]) =>
-      '<button data-preset="' + k + '" aria-pressed="' + (state.preset === k) + '"><span>' +
+    $('hcContent').innerHTML = '<h3>Built-in palettes</h3><div class="hc-presets">' + '<button data-preset="system" aria-pressed="'+followSystem+'">Follow system</button>' + Object.entries(presets).map(([k,title]) =>
+      '<button data-preset="' + k + '" aria-pressed="' + (!followSystem&&state.preset === k) + '"><span>' +
       ['--surface','--text','--accent','--info'].map(role => '<i style="background:' + resolve(role,empty(k)) + '"></i>').join('') +
-      '</span>' + title + '</button>').join('') +
+      '</span>' + (k==='harbour'?'Classic · Harbour':title) + '</button>').join('') +
       '</div><p>Choose a palette to start fresh. Undo brings your edits back.</p>' +
       '<h3>Saved on this ' + ((window.DeskTheme||window.DesktopPalette)?'device':'Layaider server') + '</h3><div class="hc-save"><input maxlength="60" id="hcName" placeholder="Theme name" ' +
       'aria-label="Theme name"><button id="hcSave">Save theme</button></div><div id="hcFiles">Loading themes…</div>' +
@@ -482,7 +491,8 @@
     }
     if (b.dataset.tab) return show(b.dataset.tab);
     if (b.dataset.preset) {
-      commit(empty(b.dataset.preset));
+      const follow=b.dataset.preset==='system';
+      commit(follow?systemTheme():empty(b.dataset.preset),true,follow);
       show('themes');
       note(presets[state.preset] + ' applied on this device.');
       return;

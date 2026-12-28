@@ -10,6 +10,12 @@ Repositories opens as a list. Compact cards, Cards and Table change the layout. 
 2. In Git, review the proposed staging set and commit message. Expand it to change individual choices or examine warnings. An edited .gitignore can already affect untracked files. Tracked files remain tracked. In server Compare, use HEAD against Staging area to examine the proposed commit and Staging area against Working files for unstaged edits.
 3. In Sync, confirm the account, destination and branch. Check GitHub before pushing from another device. If both ends have changed, compare them and preserve both histories before reconciling. A fresh folder or ZIP alone cannot establish which version is newer.
 
+Use **Set local only** under the repository's details to keep managing Git without remote reminders. Re-enable Sync reminders there. Server mode saves this preference on the service. Phone mode remembers it for that phone folder. The preference preserves credentials and remote configuration. **Reminders** controls Git and Sync menu counts separately on this client. **Show** re-enables a muted flag. Updates can also be skipped for one version.
+
+## Chrome without a service
+
+Start with **New offline project** or **Open local folder** in desktop Chrome. Recent projects stores the browser project or directory handle in IndexedDB. Read or write access to linked folders can expire. Open them again to re-authorise access. Text editing supports UTF-8 files up to 1 MiB and skips hidden, private, binary and large entries. The browser reads working files independently of Git ignore rules. Project scans stop at 1,000 text files, 5,000 entries or 8 million characters. Named snapshots and automatic pre-save copies each retain five versions. Compare against a saved state and restore individual files. A browser snapshot is local to the site and separate from a Git commit. Download important browser files before clearing data or forgetting a project. Use a trusted browser profile and keep private files out of scanned folders.
+
 ## Files, history and recovery
 
 Open the repository tools from the relevant page. The file list supports path filtering, text search, sorting, select shown, invert shown and clear. Filter changes retain existing selections. Check the count before a bulk action. For a single copy or move, enter the new relative path. For multiple files, enter a destination folder. The original relative paths are kept under it. Workbench changes leave staging and committing to you.

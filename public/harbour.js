@@ -125,7 +125,7 @@ function paintSummary(s){
   else set(a,'sync','sync','View sync');
   if(s.remote)set(b,'fetch','sync','Fetch');else set(b,'changes','git','Changes')
  }
- const badge=id('accountBadge'),conn=s?.connectionLabel;
+ const badge=id('accountBadge'),conn=s?.connectionLabel||s?.preferredLabel;
  badge.title=conn?'Connections · '+conn:'GitHub connections';
  badge.setAttribute('aria-label',badge.title);
  if(conn)text(badge.firstElementChild,Array.from(conn).slice(0,2).join('').toUpperCase());
@@ -285,8 +285,7 @@ function onPage(page){
  document.body.dataset.view=page;
  document.title=id('pageTitle').textContent+' · Layaider';
  id('repoList').hidden=true;
- const target=page==='status'?id('heroRepo'):slot;
- if(switcher.parentElement!==target)target.append(switcher);
+ if(switcher.nextElementSibling!==id('pageTitle'))id('pageTitle').before(switcher);
  document.querySelectorAll('a.nav-item').forEach(a=>{
   if(a.hash==='#'+page)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')
  });

@@ -1,6 +1,13 @@
 # Layaider
 
-## Layaider 2026.12.28.3
+## Layaider 2026.12.28.4
+
+- Pick a repository at the left of the page title or use **Make active** under Repositories. The profile menu lists saved GitHub connections. Confirm the repository, target and author before switching.
+- **Repositories → Details & actions → Set local only** keeps Git review active and pauses remote overview checks and Sync badges. You can still sync manually. A project without a remote has no pending server Sync action just for being unconnected. Use **Reminders** to snooze or mute Git or Sync alerts and **Show** to restore them.
+- **Updates** lists the current environment and compares it with published stable releases. In Windows, check GitHub or supply the path to a downloaded official EXE. Local EXEs still need a network check against the latest stable release digest. Source services accept a verified release or a trusted ZIP or folder on their host. The APK, server and installed Chrome app update separately.
+- Windows starts with Dark when there is no saved preference. Use **Colours → Themes** for Classic, Follow system, or your own palette.
+- Open [Layaider Desktop](https://layaiderdev.github.io/Layaider/) once online. Wait for offline files to finish caching. Install in Chrome to use local text projects, edits, comparisons and file restoration offline. Choose **Updates** to refresh the installed Chrome dashboard. The existing manifest ID and scope stay unchanged. Browser snapshots belong to this browser profile and site origin. Avoid storing secrets. Git commits, remote operations and Aider still require a service on desktop.
+
 
 Use the repository name in the header to search or switch working copies while keeping your place. Try **Compare → Restore selected** to bring back a file, or **Recovery** to review local snapshots. Open **Details & actions** for the full repository controls.
 
@@ -50,7 +57,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.28.3
+## Harbour · 2026.12.28.4
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -80,7 +87,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.28.3` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.28.4` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.28.3"
+VERSION = "2026.12.28.4"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -177,6 +177,9 @@ def validate(dest, files):
     if "src/maintenance.py" in files and "import github_ops" in (dest / "src/maintenance.py").read_text():
         if not {"src/github_ops.py", "src/localtools.py"} <= files.keys():
             raise ValueError("Missing GitHub or device maintenance modules. Use the full source archive.")
+    if "src/update.py" in files and "import offline" in (dest/"src/update.py").read_text():
+        if "src/offline.py" not in files:
+            raise ValueError("Missing the service updater.")
     if "import workbench" in (dest / "src/git.py").read_text() and not {"src/workbench.py", "src/workcopy.py"} <= files.keys():
         raise ValueError("Missing workspace tools. Use the complete update.")
     if "import attention" in (dest / "src/core.py").read_text() and "src/attention.py" not in files:
@@ -225,6 +228,25 @@ def job_dir(state, job):
     return state / "updates" / job
 
 
+def environment():
+    if "com.termux" in sys.executable:
+        return "Termux"
+    if Path("/etc/debian_version").is_file():
+        return "Debian / Linux"
+    return "Windows source" if os.name=="nt" else sys.platform+" source"
+
+
+def newer(tag):
+    return tuple(map(int,tag[1:].split("."))) > tuple(map(int,VERSION.split(".")))
+
+
+def check_release():
+    import offline
+    tag,asset=offline.metadata()
+    return {"ok":True,"current":"v"+VERSION,"tag":tag,"newer":newer(tag),
+            "size":asset["size"],"environment":environment()}
+
+
 def prepare(state, root, body):
     import config
     import git
@@ -247,7 +269,21 @@ def prepare(state, root, body):
     payload.mkdir()
     git_plan = None
     try:
-        if body.get("source") == "github":
+        if body.get("source") == "stable":
+            import offline
+            archive,tag=offline.release(folder)
+            if not newer(tag):
+                raise ValueError("Installed v"+VERSION+" · latest stable "+tag+". No newer release.")
+            files=files_in(archive,payload)
+            if offline.version(payload)!=tag:
+                raise ValueError("The release and bundled service versions differ.")
+            label="GitHub stable "+tag
+            if (root/".git").exists():
+                git_plan=offline.checkout(root,folder,tag,files)
+                git_plan["stable"]=tag
+                changed=git_run(root,"diff","--no-renames","--name-only","-z",
+                                git_plan["head"],git_plan["tip"]).split("\0")
+        elif body.get("source") == "github":
             if Path(config.active_repo() or "/").resolve() != root:
                 raise ValueError("Select the Layaider installation as the active repository in Repositories.")
             if git_run(root, "status", "--porcelain", "--untracked-files=all"):
@@ -324,7 +360,7 @@ def dispatch(action, body):
             raise ValueError("Review the update again.")
         if (root / ".git").exists() and git._operation_in_progress(str(root)):
             raise ValueError("Finish the current Git operation before updating Layaider.")
-        if plan["git"]:
+        if plan["git"] and not plan["git"].get("stable"):
             _, check = git.do_sync("preview", {"operation": "pull", "expectedRepo": str(root)})
             if check.get("preview") != plan["git"]:
                 raise ValueError("Git changed since preview. Review the update again.")

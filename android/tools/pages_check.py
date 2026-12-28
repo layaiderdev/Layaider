@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 
 REQUIRED = ("index.html", "desktop.js", "desktop.css", "palette.js", "colours.js", "colours.css",
-            "type.css", "manifest.json", "sw.js", "icon-192.png", "icon-512.png")
+            "type.css", "controls.js", "controls.css", "manifest.json", "sw.js", "icon-192.png", "icon-512.png")
 
 
 def expected(root):

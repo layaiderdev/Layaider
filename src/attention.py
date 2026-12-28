@@ -1,4 +1,4 @@
-"""Read-only repository overview. Never select a project, fetch refs or run a merge here."""
+"""Repository overview and local-only preferences. Never select a project, fetch refs or run a merge here."""
 import concurrent.futures
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ import time
 from urllib.parse import quote
 
 import git
+import config
 import github_ops
 import scan
 
@@ -82,7 +83,25 @@ def _remote(path, remote, branch, target, url, mode, row):
     return tip if age <= timeout and not issue else ""
 
 
-def _inspect(item, targets, mode):
+def _local_file():
+    return Path(config.state_dir())/"local-repositories.json"
+
+
+def set_local(path, enabled):
+    if type(enabled) is not bool or path not in scan._known_repos():
+        raise ValueError("Refresh the list of managed repositories first.")
+    saved=set(git.read_json(_local_file(),[]))
+    if enabled:
+        saved.add(path)
+    else:
+        saved.discard(path)
+    if not git.write_json_secure(_local_file(), sorted(saved)):
+        raise ValueError("Unable to save local-only preference.")
+    invalidate(path)
+    return {"ok":True,"localOnly":enabled}
+
+
+def _inspect(item, targets, mode, local_only=False):
     path, name = item
     row = dict(path=path, name=name, changes=0, ahead=None, behind=None, source="Local",
                issue="", branch="", action="", checking=False, checked=0)
@@ -94,15 +113,24 @@ def _inspect(item, targets, mode):
             raise ValueError()
         return r.stdout.decode("utf-8","replace").rstrip("\r\n") if not r.returncode else None
     try:
-        raw = read("status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--branch")
-        if not raw or not raw.startswith("## "):
-            raise ValueError()
-        entries = raw.split("\0")[1:]
-        row["changes"] = sum(1 for x in entries if x and
-                             not (x.startswith("?? ") and git._commit_block_reason(x[3:], path)))
-        row["conflict"] = any(x[:2] in ("UU","AA","DD","UD","DU","AU","UA") for x in entries)
+        def paths(*args):
+            data=read(*args)
+            if data is None:
+                raise ValueError()
+            return set(filter(None,data.split("\0")))
+        index=paths("diff","--numstat","--no-renames","-z","--cached")
+        working=paths("diff","--numstat","--no-renames","-z")
+        others=paths("ls-files","--others","--exclude-standard","-z")
+        def names(rows):
+            return [row.split("\t",2)[2] for row in rows if row.count("\t")>=2]
+        row["changes"]=git.review_count(path,names(index),names(working),others)
+        row["conflict"]=bool(read("ls-files","--unmerged","-z"))
         local = read("symbolic-ref","--short","HEAD")
         row["branch"] = local or "Detached HEAD"
+        row["localOnly"]=local_only
+        if local_only:
+            row["source"]="Local only"
+            return row
         if not local:
             row["issue"] = "Select a branch"
             return row
@@ -115,7 +143,7 @@ def _inspect(item, targets, mode):
             remote = up or ("origin" if "origin" in remotes else next(iter(remotes),""))
         head = read("rev-parse","--verify","--quiet","HEAD")
         if not remote:
-            row["action"] = "Connect remote" if head else ""
+            row["source"] = "No remote"
             return row
         if target and target.get("localBranch") not in (None, "", local) and up != remote:
             row["action"] = "Review branch target"
@@ -163,6 +191,7 @@ def _inspect(item, targets, mode):
 def overview(mode):
     targets = git.read_targets_all()
     known = scan._known_repos()
+    saved=set(git.read_json(_local_file(),[]))
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        rows = list(pool.map(lambda item: _inspect(item, targets, mode), known.items()))
+        rows = list(pool.map(lambda item: _inspect(item, targets, mode, item[0] in saved), known.items()))
     return {"ok":True, "repos":rows, "time":int(time.time())}

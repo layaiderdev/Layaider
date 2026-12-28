@@ -1,13 +1,20 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en" data-desktop data-version="__VERSION__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#173953"><title>Layaider · Desktop</title>
-<link rel="icon" href="icon-192.png"><link rel="manifest" href="manifest.json">
+<link rel="icon" sizes="192x192" type="image/png" href="./icon-192.png"><link rel="apple-touch-icon" href="./icon-192.png"><link rel="stylesheet" href="controls.css"><script src="controls.js"></script><link rel="manifest" href="manifest.json">
 <link rel="stylesheet" href="type.css"><link rel="stylesheet" href="colours.css"><link rel="stylesheet" href="desktop.css">
 <script src="palette.js"></script><script src="colours.js"></script><script defer src="desktop.js"></script></head>
-<body><header><a class="brand" href="./"><img src="icon-192.png" width="32" height="32" alt="">Layaider</a><div class="bar-actions"><button id="theme">Colours</button><a href="https://github.com/layaiderdev/Layaider/releases">Releases ↗</a></div></header>
-<main id="home"><div class="intro"><span class="eyebrow">Desktop workspace</span><h1>Open your dashboard.</h1><p>Choose where to work. Your repositories live on your computer.</p></div>
+<body><header><a class="brand" href="./"><img src="icon-192.png" width="32" height="32" alt="">Layaider</a><div class="bar-actions"><button id="siteUpdate">Updates</button><button id="theme">Colours</button><a href="https://github.com/layaiderdev/Layaider/releases">Releases ↗</a></div></header>
+<main id="home"><div class="intro"><span class="eyebrow">Desktop workspace</span><h1>Your workspace</h1><p>Choose where to work. Your repositories live on your computer.</p></div>
+<section id="localDesk">
+<div class="actions"><button id="folder" class="primary">Open local folder</button><button id="scratch">New offline project</button><button id="resume">Recent projects</button></div>
+<p id="localStatus" class="note" role="status">Works without a server. Save a snapshot to start tracking changes on this device.</p>
+<div id="workspace" hidden><div class="actions"><strong id="projectName"></strong><button id="scanLocal">Refresh files</button><button id="newText">New file</button><button id="checkpoint">Save snapshot</button><button id="reviewLocal">Compare</button><button id="closeLocal">Close project</button></div>
+<div class="localSplit"><div><input id="filterLocal" placeholder="Filter by path" aria-label="Filter files"><div id="localList"></div></div>
+<div><div class="actions"><strong id="fileName">Select a file</strong><button id="writeLocal" hidden>Save</button><button id="exportLocal" hidden>Download</button></div><textarea id="localText" class="lc-code" hidden spellcheck="false" aria-label="Editor"></textarea></div></div>
+<small>Snapshots and browser projects use this browser profile. Clearing site data removes them. Download important files separately. Git actions require a connected server.</small></div></section>
 <section class="options" aria-label="Desktop options">
-<article><span class="symbol" aria-hidden="true">▤</span><h2>Chrome app</h2><strong>Recommended for local access</strong><p>Install the dashboard as an app. Browse a folder offline, or pair with your desktop server for Git, Sync and Aider.</p><button class="primary" id="install">Install in Chrome</button><p class="note" id="install-note" role="status"></p></article>
+<article><span class="symbol" aria-hidden="true">▤</span><h2>Chrome app</h2><strong>Recommended for local access</strong><p>Install the dashboard as an app. Open, edit, compare and restore local files offline. Connect a server for Git, Sync and Aider.</p><button class="primary" id="install">Install in Chrome</button><p class="note" id="install-note" role="status"></p></article>
 <article><span class="symbol" aria-hidden="true">⊞</span><h2>Windows desktop</h2><p>Install the local server with Python and Git included. Choose an IP, port and repository folder during setup.</p><a class="primary" id="download" href="https://github.com/layaiderdev/Layaider/releases/latest">View stable downloads</a><p class="note" id="release-note">Windows 10 or 11 · x64 · Unsigned installer</p></article>
 <article><span class="symbol" aria-hidden="true">⌘</span><h2>Existing server</h2><p>Already running Layaider from a source folder, Termux or another host? Open its dashboard at the address it displays.</p><button id="existing">Enter server address</button></article></section>
 <section class="work"><div><span class="eyebrow">This PC</span><h2>Desktop connection</h2><p id="state" role="status" aria-live="polite">Ready to connect.</p></div><div class="actions"><a class="button" href="layaider://start">Start in a separate window</a><button id="connect" class="primary">Connect in this window</button><a id="wake" class="button" href="layaider://wake" hidden>Start server for this window</a><a href="layaider://settings">Desktop setup</a></div></section>

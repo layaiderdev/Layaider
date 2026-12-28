@@ -1,6 +1,6 @@
 /* Shared workspace views for the selected Layaider server. */
 'use strict';
-window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
+window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
                        notify,reload,head,select,advanced,ctx,navigate}) => {
   const source = () => JSON.stringify([ctx.port, ctx.boot, ctx.active]);
   const more = (key='serverRepos',label='Server repositories') => btn('svc-advanced',label,'link',key);
@@ -180,7 +180,7 @@ window.ServiceDesk = ({api,E,btn,card,row,actions,hint,badge,field,dialog,close,
         if(approval===false)return false;
         await post('git/commit',{message,commitReview:before.commitReview,integrityConfirm:approval});
         await finish('Committed on ' + before.branch);
-        await navigate('sync');
+        await afterCommit();
       });
   }
   function identity(s) {

@@ -107,3 +107,27 @@ dialog.lc-switch{width:min(560px,97vw)}
  [data-layout=table] #reposBody .repo-card>div.lc-bar button{min-height:31px;font-size:.8rem}
  [data-layout=table] #reposBody .repo-card{padding:4px 6px}
 }
+
+.bar>.repobar-wrap{flex:0 1 clamp(130px,21vw,270px);margin:0;padding:0;background:transparent;top:auto;gap:4px;min-width:0}
+.bar #envChip{display:none}
+.bar #repoBtn{max-width:100%;min-width:0;display:flex;align-items:center}
+.bar #repoName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar #repoBtn svg{flex-shrink:0}
+.bar .title{flex:1 1 90px}
+.lc-profiles{display:grid;gap:6px}
+.lc-profiles button{text-align:left;min-height:42px}
+#updateCard{scroll-margin-top:95px}
+#updateResult:not(:empty){display:block;font-size:1rem;line-height:1.5;background:var(--tint);padding:12px;border-radius:8px;overflow-wrap:anywhere;color:var(--text)}
+#reposBody .repo-head button.repo-name{text-align:left;white-space:normal;min-width:0;padding:2px 4px;overflow-wrap:anywhere}
+.attention-pop{overflow:auto;max-height:75vh}
+@media(max-width:650px){
+ .bar{gap:3px;padding-inline:6px}
+ .bar>.repobar-wrap{flex-basis:29vw}
+ .bar #repoBtn{padding-inline:5px;gap:2px}
+ .bar #repoBtn svg:first-child{display:none}
+ .bar #accountBadge{display:inline-flex}
+ .bar #qsBtn{display:none}
+ .bar .icon-btn,.bar #accountBadge{min-width:34px;width:34px}
+ .bar .title{font-size:.92rem}
+ #bar #tools button{padding:4px;min-width:32px;width:34px}
+}

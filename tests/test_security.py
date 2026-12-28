@@ -1678,6 +1678,60 @@ class RepositoryToolsTests(unittest.TestCase):
         self.call("forget", left=ref, revision=rev)
         self.call("forget", expected=409, left=ref, revision=rev)
 
+    def test_attention_uses_review_eligibility_and_counts_a_path_once(self):
+        import attention
+        def count():
+            result=attention._inspect((str(self.repo),"demo"),{},"local")
+            self.assertEqual(result["changes"],gitmod.git_changes()["reviewCount"])
+            self.assertFalse(result["action"])
+            return result["changes"]
+        (self.repo/".env").write_text("fixture")
+        self.assertEqual(count(),0)
+        self.doc.write_text("first")
+        _git(["add","README.md"],self.repo)
+        self.doc.write_text("second")
+        self.assertEqual(count(),1)
+        (self.repo/".gitignore").write_text("ignored.txt\n")
+        (self.repo/"ignored.txt").write_text("ignored")
+        self.assertEqual(count(),2)
+
+    def test_local_only_preserves_remote_and_skips_probes(self):
+        import attention
+        url="https://github.com/example/demo.git"
+        _git(["remote","add","origin",url],self.repo)
+        self.doc.write_text("pending")
+        with self.assertRaises(ValueError):
+            attention.set_local(str(self.repo.parent),True)
+        attention.set_local(str(self.repo),True)
+        with mock.patch.object(attention,"_remote",return_value="") as probe:
+            row=next(x for x in attention.overview("refresh")["repos"] if x["path"]==str(self.repo))
+            self.assertTrue(row["localOnly"])
+            self.assertEqual(row["changes"],1)
+            self.assertFalse(row["action"])
+            probe.assert_not_called()
+            attention.set_local(str(self.repo),False)
+            attention.overview("refresh")
+            probe.assert_called()
+        self.assertEqual(update.git_run(self.repo,"remote","get-url","origin"),url)
+
+    def test_stable_preview_uses_installation_not_active_project(self):
+        import offline
+        root=self.repo.parent/"service"
+        state=self.repo.parent/"state"
+        state.mkdir()
+        tag="v2099.10.10.1"
+        with mock.patch.object(update.shutil,"which",return_value=None):
+            update.files_in(ROOT,root)
+            source=self.repo.parent/"incoming"
+            update.files_in(ROOT,source)
+            version=source/"src/update.py"
+            version.write_text(version.read_text().replace(update.VERSION,tag[1:]))
+            with mock.patch.object(offline,"release",return_value=(source,tag)):
+                plan=update.prepare(state,root,{"source":"stable"})
+                self.assertIn("src/update.py",plan["files"])
+            self.assertEqual(offline.version(root),"v"+update.VERSION)
+            self.assertEqual(config.active_repo(),str(self.repo))
+
     def test_private_files_collisions_ignore_and_nested_move(self):
         (self.repo / ".env").write_text("private")
         (self.repo / ".gitignore").write_text("hidden/\n")
