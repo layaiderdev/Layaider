@@ -71,7 +71,7 @@ WS_EX_TOOLWINDOW = 0x80
 WS_EX_APPWINDOW = 0x40000
 GWL_EXSTYLE = -20
 SW_HIDE, SW_SHOW = 0, 5
-OPEN, SETTINGS, RESTART, EXIT, AUTOSTART, PANEL = range(101, 107)
+OPEN, SETTINGS, RESTART, EXIT, AUTOSTART, PANEL, UPDATES, CHECKS = range(101, 109)
 TASKBAR_CREATED = user.RegisterWindowMessageW("TaskbarCreated")
 
 
@@ -142,6 +142,9 @@ class Controls:
             menu_append(menu, 0, OPEN, "Open dashboard")
             menu_append(menu, 0, PANEL, "Show server controls")
             menu_append(menu, 0, SETTINGS, "Desktop setup")
+            tag = self.owner.available
+            menu_append(menu, 0, UPDATES, "Update to " + tag if tag else "Windows updates")
+            menu_append(menu, 8 if self.owner.checks else 0, CHECKS, "Check daily while server runs")
             menu_append(menu, 8 if startup() else 0, AUTOSTART, "Start with Windows")
             menu_append(menu, 0x800, 0, None)
             menu_append(menu, 0, RESTART, "Restart server")
@@ -160,6 +163,13 @@ class Controls:
             foreground(self.window)
         elif item == OPEN:
             webbrowser.open(self.address + "/")
+        elif item == UPDATES:
+            webbrowser.open(self.address + "/?windowsUpdates=1#status")
+        elif item == CHECKS:
+            try:
+                self.owner.set_checks(not self.owner.checks)
+            except OSError:
+                webbrowser.open(self.address + "/?windowsUpdates=1#status")
         elif item == SETTINGS:
             subprocess.Popen(launcher("settings"))
         elif item == AUTOSTART:

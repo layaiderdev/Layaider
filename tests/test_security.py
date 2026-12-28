@@ -1643,6 +1643,125 @@ class LayaiderUpdateTests(unittest.TestCase):
                 update.check_plan(root, job, plan)
 
 
+@unittest.skipUnless(HAVE_GIT, "Git required")
+class RepositoryToolsTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        config.set_config(_base_config(base))
+        self.addCleanup(_reset_config)
+        self.repo = base / "workspace" / "demo"
+        _init_repo(self.repo)
+        config.set_active(str(self.repo))
+        self.doc = self.repo / "README.md"
+        self.head = update.git_run(self.repo, "rev-parse", "HEAD")
+
+    def call(self, task, expected=200, **args):
+        code, result = gitmod.do_write("workbench", dict(expectedRepo=str(self.repo), task=task, **args))
+        self.assertEqual(code, expected, result)
+        return result
+
+    def test_compare_restore_and_recover_selection(self):
+        self.doc.write_text("draft")
+        rev = self.call("inventory")["revision"]
+        args = dict(revision=rev, left=self.head, right="work")
+        self.assertEqual(self.call("detail", file="README.md", **args)["before"], "hello\n")
+        self.assertFalse(self.call("compare", **args)["rows"][0]["same"])
+        self.call("restore", paths=["README.md"], **args)
+        self.assertEqual(self.doc.read_text(), "hello\n")
+        self.call("restore", expected=409, paths=["README.md"], **args)
+        data = self.call("inventory")
+        ref = next(r[0] for r in data["sources"] if r[0].startswith("backup/"))
+        self.call("restore", paths=["README.md"], revision=data["revision"], left=ref)
+        self.assertEqual(self.doc.read_text(), "draft")
+        self.call("forget", left=ref, revision=rev)
+        self.call("forget", expected=409, left=ref, revision=rev)
+
+    def test_private_files_collisions_ignore_and_nested_move(self):
+        (self.repo / ".env").write_text("private")
+        (self.repo / ".gitignore").write_text("hidden/\n")
+        inventory = self.call("inventory")
+        rev = inventory["revision"]
+        self.assertNotIn(".env", [x["path"] for x in inventory["files"]])
+        self.assertEqual(self.call("search", word="HELLO", revision=rev)["paths"], ["README.md"])
+        args = dict(paths=["README.md"],revision=rev)
+        for dest in ("README.md", "hidden/test", "../test", ".env"):
+            self.call("move", expected=409, to=dest, **args)
+        self.call("move", to="dir/file.md", **args)
+        self.assertFalse(self.doc.exists())
+        self.assertEqual((self.repo / "dir/file.md").read_text(), "hello\n")
+        self.call("delete", paths=["dir/file.md"], revision=self.call("inventory")["revision"])
+        self.assertFalse((self.repo / "dir/file.md").exists())
+
+    def test_branch_tag_and_rename_never_replace(self):
+        rev = self.call("inventory")["revision"]
+        for task in ("branch","tag"):
+            args = dict(left=self.head, name="new-"+task, revision=rev)
+            self.call(task, **args)
+            self.call(task, expected=409, **args)
+        (self.repo / "untouched").write_text("keep")
+        response = gitmod.do_files("rename", {"path":"README.md", "to":"untouched"})
+        self.assertFalse(response[1]["ok"])
+        self.assertEqual((self.repo / "untouched").read_text(),"keep")
+        self.assertTrue(self.doc.is_file())
+
+    def test_index_compares_staged_bytes_and_rejects_changed_index(self):
+        self.doc.write_text("staged")
+        _git(["add", "README.md"],self.repo)
+        self.doc.write_text("working")
+        state=self.call("inventory")
+        args=dict(revision=state["revision"],left=state["sources"][1][0],file="README.md")
+        self.assertEqual(self.call("detail",**args)["before"],"staged")
+        _git(["add", "README.md"],self.repo)
+        self.call("detail",expected=409,**args)
+
+    def test_reset_keeps_ignored_content(self):
+        _git(["rm","README.md"], self.repo)
+        (self.repo/".gitignore").write_text("README.md\n")
+        _git(["add",".gitignore"],self.repo)
+        _git(["commit","-m","Ignore local readme"],self.repo)
+        self.doc.write_text("local")
+        code,_=gitmod.do_write("reset-hard",{"hash":self.head})
+        self.assertEqual(code,409)
+        self.assertEqual(self.doc.read_text(),"local")
+
+    def test_failed_safety_stash_blocks_hard_reset(self):
+        self.doc.write_text("local")
+        original = gitmod.sh
+        def fail(args, *a, **kw):
+            return None if args[:3] == ["git","stash","push"] else original(args,*a,**kw)
+        with mock.patch.object(gitmod, "sh", side_effect=fail):
+            code, result = gitmod.do_write("reset-hard", {"hash":self.head})
+        self.assertEqual(code,409,result)
+        self.assertIn("stash",result["error"])
+        self.assertEqual(self.doc.read_text(),"local")
+
+    @unittest.skipIf(os.name == "nt", "Termux and Debian only")
+    def test_offline_rejects_wrong_port_and_restores_after_failed_boot(self):
+        import offline
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            port = sock.getsockname()[1]
+        root = self.repo.parent / "install"
+        job = self.repo.parent / "job"
+        with mock.patch.object(update.shutil, "which", return_value=None):
+            update.files_in(ROOT,root)
+            update.save(root/"config.json",{"server":{"port":port}})
+            with self.assertRaisesRegex(ValueError, "Port differs"):
+                offline.verify_install(root, 7070 if port!=7070 else 7071)
+            (root/"README.md").write_text("previous")
+            plan = offline.prepare(root,job,port,ROOT)
+        with mock.patch.object(update, "boot", side_effect=[False,True]), mock.patch.object(Path,"home",return_value=self.repo.parent):
+            with self.assertRaisesRegex(ValueError,"startup"):
+                offline.apply(root,job,plan)
+        self.assertEqual((root/"README.md").read_text(),"previous")
+        self.assertFalse((job/"journal.json").exists())
+
+
+
+
 class GithubSetupTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

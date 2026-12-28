@@ -34,7 +34,51 @@ window.SetupGuide=(()=>{
     const direct='cd '+dir+' && exec python3 main.py', launch=deb?"exec proot-distro login debian -- bash -lc '"+direct+"'":direct;
     const launcher=['mkdir -p "$HOME/.local/bin" "$HOME/.local/state"','cat > "$HOME/.local/bin/layaider-start" <<\'LAYAIDER\'',
       '#!/data/data/com.termux/files/usr/bin/bash','set -eu','umask 077','exec >> "$HOME/.local/state/layaider.log" 2>&1','date',launch,'LAYAIDER','chmod 700 "$HOME/.local/bin/layaider-start"'].join('\n');
+    const setup=`set -eu
+umask 077
+mkdir -p "$HOME/.local/share/layaider-maintain"
+cd "$HOME/.local/share/layaider-maintain"
+python3 - <<'PY'
+import hashlib, io, json, os, pathlib, re, urllib.request, zipfile
+def get(url,cap):
+    with urllib.request.urlopen(url,timeout=60) as response:
+        payload=response.read(cap+1)
+        if len(payload)>cap: raise ValueError("Download too large")
+        return payload
+r=json.loads(get("https://api.github.com/repos/layaiderdev/Layaider/releases/latest",2000000))
+tag=r["tag_name"]
+if not re.fullmatch(r"v20[0-9]{2}[.][0-9]{2}[.][0-9]{2}[.][0-9]{1,3}",tag) or r["draft"] or r["prerelease"]:
+    raise ValueError("Select a stable release")
+name="Layaider-Service-"+tag+".zip"
+asset=next(a for a in r["assets"] if a["name"]==name)
+data=get("https://github.com/layaiderdev/Layaider/releases/download/"+tag+"/"+name,67108864)
+if len(data)!=asset["size"] or asset["digest"]!="sha256:"+hashlib.sha256(data).hexdigest():
+    raise ValueError("Release verification failed")
+z=zipfile.ZipFile(io.BytesIO(data))
+for filename in ("offline.py","update.py"):
+    block=z.read("Layaider/src/"+filename)
+    compile(block,filename,"exec")
+    pathlib.Path(filename+".new").write_bytes(block)
+for filename in ("offline.py","update.py"):
+    os.replace(filename+".new",filename)
+print("Verified maintenance tools",tag)
+PY`;
+    const command='exec python3 "$HOME/.local/share/layaider-maintain/offline.py" '+dir+' '+c.port;
+    const maintenance=`(
+set -eu
+umask 077
+mkdir -p "$HOME/.local/bin"
+${deb?"proot-distro login debian -- bash -s <<'DEBIAN'\n"+setup+"\nDEBIAN":"(\n"+setup+"\n)"}
+cat > "$HOME/.local/bin/layaider-maintain" <<'LAUNCHER'
+#!/data/data/com.termux/files/usr/bin/bash
+set -eu
+${deb?"exec proot-distro login debian -- bash -lc '"+command+"'":command}
+LAUNCHER
+chmod 700 "$HOME/.local/bin/layaider-maintain"
+echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped."
+)`;
     return {
+      maintenance,
       termux:'pkg update && pkg install python git tmux bash openssh libsodium'+(deb?' proot-distro':''),
       debian:'proot-distro install debian\nproot-distro login debian',
       packages:'apt-get update && apt-get install -y python3 python3-venv git tmux openssh-client libsodium-dev',
@@ -121,6 +165,9 @@ window.SetupGuide=(()=>{
           '<label>Start after<select id="sg-after'+i+'"><option value="">No prerequisite</option>'+data.managed.filter(k=>k.id!==r.id).map(k=>'<option value="'+esc(k.id)+'" '+(r.after===k.id?'selected':'')+'>'+esc(k.name)+'</option>').join('')+'</select></label>'+
           button('startup','Save order',i)+(!r.up?button('start','Start or retry',i):''))).join('')+
           block('Last startup',facts((data.startup.events||[]).map(e=>[e.name,e.message]))+'<p>'+esc(data.serviceError||'Manage commands and view full logs in Servers.')+'</p>'):'')+
+        code('Stopped service updater · '+cfg.platform,'Check the installation folder and port in the profile first. Run once in regular Termux to download and verify the stable GitHub maintenance tools. Requires Python in the target environment. Keep this private launcher outside the service.',s.maintenance)+
+        code('Update or recover','Stop Layaider and finish Aider first. Use Enter for the stable release, T for a tag, L for a trusted ZIP or folder in this environment, R for rollback. Check the preview before typing INSTALL.','bash ~/.local/bin/layaider-maintain')+
+        (ctx.native?button('maintain','Open updater in Termux'):'')+
         code('Install the launcher','Run once in the regular Termux shell after setup. Review before replacing ~/.local/bin/layaider-start. Logs go to ~/.local/state/layaider.log.',s.launcher)+
         code('Manual start','In Termux, use this command or enable Termux command access for the APK. The optional Android button requires allow-external-apps=true in ~/.termux/termux.properties and permission for this app. Only grant trusted apps access.',s.start)+
         link('boot','Termux:Boot setup')+code('Optional start on boot','Install Termux:Boot from the same source as Termux and open it once. To disable, remove only the 50-layaider link.',s.boot);
@@ -257,6 +304,10 @@ window.SetupGuide=(()=>{
         return;
       }
       if(op==='terminal')return ctx.rpc('openTermux');
+      if(op==='maintain'){
+        if(!confirm('Open your installed ~/.local/bin/layaider-maintain launcher in Termux? Review and approve the update there.'))return;
+        await ctx.rpc('maintainTermux');return tell('Maintenance requested. Check the Termux session for the preview and result.');
+      }
       if(op==='launch'){
         if(!confirm('Run ~/.local/bin/layaider-start in Termux? Only continue if you installed and trust this script.'))return;
         await ctx.rpc('startTermuxService');tell('Launch requested. Waiting for the local service…');

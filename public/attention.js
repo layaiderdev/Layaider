@@ -102,6 +102,7 @@ function paint(){
     if(!el){el=make('div','','attention-line');card.querySelector('.repo-path')?.after(el);}
     line(el,r);
   });
+  window.filterProjects?.();
   for(const el of [home,remote]){
     line(el,current());el.hidden=!current();
     if(current()){
@@ -129,7 +130,9 @@ async function refresh(mode='auto'){
     else if(!failed&&rows.some(r=>r.checking))pollTimer=setTimeout(()=>refresh('local'),3000);
   }
 }
-window.LayaAttention={refresh,paint,pending:path=>rows.some(r=>match(r.path,path)&&!!action(r)),
+window.LayaAttention={refresh,paint,info:path=>{
+ const r=rows.find(x=>match(x.path,path));return r?{review:count(r),sync:action(r),problem:r.issue,detail:[count(r),action(r),detail(r)].filter(Boolean).join(' · ')}:null;
+},pending:path=>rows.some(r=>match(r.path,path)&&!!action(r)),
  stats:()=>({repositories:rows.length,review:queue('git').length,sync:queue('sync').length,last,failed})};
 window.addEventListener('hashchange',()=>{close();if(['#repos','#git','#sync','#status'].includes(location.hash))refresh();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});

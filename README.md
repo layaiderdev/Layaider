@@ -1,6 +1,10 @@
 # Layaider
 
-## Layaider 2026.12.28.2
+## Layaider 2026.12.28.3
+
+Use the repository name in the header to search or switch working copies while keeping your place. Try **Compare → Restore selected** to bring back a file, or **Recovery** to review local snapshots. Open **Details & actions** for the full repository controls.
+
+See the [workspace and update guide](docs/WORKSPACE_CONTROLS.md) for staging comparisons, backups, Windows tray updates and the optional stopped-service updater for Termux or Debian.
 
 - **Phone** — Open **Repositories → Account** next to a folder or **Connections → Phone connections** and pick a folder. Tap **Use for** next to the saved login. Git and Sync also offer the account picker. In Sync choose **Review push**, enter the GitHub owner and repository, check the branch and login, compare files and confirm. Editing the target keeps the login selected.
 - **Desktop and server** — Choose an account in Repositories, Connections or Sync before the first commit. For a local repository without a remote, save the account, then validate the GitHub URL in Sync. For an existing remote, validate and connect to apply the new account. A saved preference alone never authorises a push.
@@ -46,7 +50,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.28.2
+## Harbour · 2026.12.28.3
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -76,7 +80,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.28.2` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.28.3` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

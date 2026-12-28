@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.28.2"
+VERSION = "2026.12.28.3"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -177,6 +177,8 @@ def validate(dest, files):
     if "src/maintenance.py" in files and "import github_ops" in (dest / "src/maintenance.py").read_text():
         if not {"src/github_ops.py", "src/localtools.py"} <= files.keys():
             raise ValueError("Missing GitHub or device maintenance modules. Use the full source archive.")
+    if "import workbench" in (dest / "src/git.py").read_text() and not {"src/workbench.py", "src/workcopy.py"} <= files.keys():
+        raise ValueError("Missing workspace tools. Use the complete update.")
     if "import attention" in (dest / "src/core.py").read_text() and "src/attention.py" not in files:
         raise ValueError("Missing repository overview. Use the complete update.")
     # A partial folder transfer can leave the service healthy but the UI unusable.

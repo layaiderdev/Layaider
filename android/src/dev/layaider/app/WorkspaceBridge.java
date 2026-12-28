@@ -244,6 +244,134 @@ final class WorkspaceBridge {
                     .put("size",to.containsKey(k)?to.get(k).length:0));
         return result;
     }
+    private File snapshotDir(JSONObject args,String name)throws Exception{
+        return new File(new File(app.getFilesDir(),"snapshots"),history(args,name).getName());
+    }
+    private Map<String,byte[]> readSnapshot(File dir,String id)throws Exception{
+        if(!id.matches("[0-9]{13}-[a-f0-9]{8}"))throw new IOException("Invalid recovery snapshot.");
+        return WorkspaceFiles.strip(WorkspaceFiles.unzip(new FileInputStream(new File(dir,id+".zip"))),"snapshot/");
+    }
+    private String saveSnapshot(File dir,Map<String,byte[]> files)throws Exception{
+        if(files.isEmpty())throw new IOException("No eligible files to back up.");
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create snapshot storage.");
+        String id=System.currentTimeMillis()+"-"+UUID.randomUUID().toString().substring(0,8);
+        File f=new File(dir,id+".zip");
+        try{
+            WorkspaceFiles.export("snapshot",files,new FileOutputStream(f));
+            if(!WorkspaceFiles.equal(files,readSnapshot(dir,id)))throw new IOException("Backup did not verify.");
+        }catch(Exception error){f.delete();throw error;}
+        return id;
+    }
+    private Map<String,byte[]> source(String id,File dir,Map<String,byte[]> work,PhoneGit g)throws Exception{
+        if("work".equals(id))return work;
+        if(id.startsWith("backup/"))return readSnapshot(dir,id.substring(7));
+        if(id.startsWith("stash/"))return safe(g.stashTree(id.substring(6)));
+        if(!id.matches("[0-9a-f]{40}"))throw new IOException("Choose a phone revision.");
+        return safe(g.tree(id));
+    }
+    private static String content(byte[] data){
+        if(data==null)return "(absent)";
+        int count=Math.min(data.length,96000);
+        for(int i=0;i<count;i++)if(data[i]==0)return "Binary · "+data.length+" bytes";
+        return new String(data,0,count,StandardCharsets.UTF_8)+(count<data.length?"\n… preview truncated":"");
+    }
+    private JSONObject controls(JSONObject a,String name,RepoFolder repo,Map<String,byte[]> all)throws Exception{
+        PhoneGit g=git(a,name);
+        File dir=snapshotDir(a,name);
+        String task=a.getString("task");
+        Map<String,byte[]> work=safe(all);
+        String revision=hash(stamp(all)+"|"+g.head()+"|"+g.branch()+"|"+g.stashes());
+        JSONObject result=new JSONObject().put("ok",true).put("revision",revision);
+        if(task.equals("inventory")){
+            JSONArray sources=new JSONArray().put(new JSONArray().put("work").put("Working files")), files=new JSONArray();
+            String[] backups=dir.list();
+            if(backups!=null){
+                Arrays.sort(backups,Collections.reverseOrder());
+                for(String file:backups)if(file.endsWith(".zip")){
+                    String id=file.substring(0,file.length()-4);
+                    sources.put(new JSONArray().put("backup/"+id).put("Backup · "+new Date(new File(dir,file).lastModified()).toString()));
+                }
+            }
+            if(!g.head().isEmpty())sources.put(new JSONArray().put(g.head()).put("HEAD · "+g.branch()));
+            for(String branch:g.branches())sources.put(new JSONArray().put(g.resolve(branch)).put("Branch · "+branch));
+            for(String stash:g.stashes())sources.put(new JSONArray().put("stash/"+stash).put("Stash · "+stash));
+            for(String[] row:g.history(100))sources.put(new JSONArray().put(row[0]).put(row[0].substring(0,9)+" · "+row[1]+" · "+row[2]+" · "+new Date(Long.parseLong(row[3])*1000)));
+            PhoneIgnore rules=new PhoneIgnore(all);
+            Map<String,byte[]> base=g.tree("HEAD");
+            for(String path:work.keySet())files.put(new JSONObject().put("path",path).put("size",work.get(path).length)
+                .put("status",rules.reason(path,base.keySet()).isEmpty()?
+                    (!base.containsKey(path)?"New":Arrays.equals(base.get(path),work.get(path))?"Tracked":"Changed"):"Ignored"));
+            return result.put("sources",sources).put("files",files);
+        }
+        if(!revision.equals(a.getString("revision")))throw new IOException("Project changed. Reopen repository tools.");
+        if(task.equals("health")){
+            for(String branch:g.branches())WorkspaceFiles.validateAll(g.tree(branch));
+            for(String stash:g.stashes())WorkspaceFiles.validateAll(g.stashTree(stash));
+            return result.put("message","Phone branch tips and stash files verified.");
+        }
+        if(task.equals("search")){
+            JSONArray paths=new JSONArray();
+            String word=a.getString("word").toLowerCase(Locale.ROOT);
+            for(String k:work.keySet())if(new String(work.get(k),StandardCharsets.UTF_8).toLowerCase(Locale.ROOT).contains(word))paths.put(k);
+            return result.put("paths",paths);
+        }
+        if(task.equals("branch")){
+            g.branchAt(a.getString("name"),a.getString("left"),g.head());
+            return result.put("message","Local branch created. Working files unchanged.");
+        }
+        if(task.equals("forget")){
+            String ref=a.getString("left");
+            if(!ref.startsWith("backup/"))throw new IOException("Select a backup.");
+            readSnapshot(dir,ref.substring(7));
+            if(!new File(dir,ref.substring(7)+".zip").delete())throw new IOException("Cannot remove this snapshot.");
+            return result.put("message","Snapshot deleted.");
+        }
+        if(task.equals("backup"))return result.put("message","Verified working files snapshot · "+saveSnapshot(dir,work));
+        Map<String,byte[]> left=source(a.optString("left","work"),dir,work,g),right=source(a.optString("right","work"),dir,work,g);
+        if(task.equals("compare")){
+            Set<String> keys=new TreeSet<>(left.keySet());keys.addAll(right.keySet());
+            JSONArray rows=new JSONArray();
+            for(String k:keys)rows.put(new JSONObject().put("path",k)
+                .put("before",left.containsKey(k)?left.get(k).length:JSONObject.NULL)
+                .put("after",right.containsKey(k)?right.get(k).length:JSONObject.NULL)
+                .put("same",Arrays.equals(left.get(k),right.get(k))));
+            return result.put("rows",rows);
+        }
+        if(task.equals("detail")){
+            String path=a.getString("file");
+            return result.put("before",content(left.get(path))).put("after",content(right.get(path)));
+        }
+        if(task.equals("drop")&&a.getString("left").startsWith("stash/")){
+            saveSnapshot(dir,left);
+            g.dropStash(a.getString("left").substring(6),g.head());
+            return result.put("message","Stash removed after saving a file snapshot.");
+        }
+        Map<String,byte[]> next=new TreeMap<>(all);
+        JSONArray paths=a.getJSONArray("paths");
+        if(paths.length()==0)throw new IOException("Select files.");
+        for(int i=0;i<paths.length();i++){
+            String k=paths.getString(i);
+            if(task.equals("restore")&&right==work&&left!=work&&left.containsKey(k)){
+                WorkspaceFiles.validate(k);
+                if(WorkspaceFiles.privatePath(k))throw new IOException("Protected file.");
+                next.put(k,left.get(k));continue;
+            }
+            if(!work.containsKey(k)||!task.matches("move|copy|delete"))throw new IOException("Check the file selection.");
+            if(!task.equals("delete")){
+                String to=a.getString("to");
+                if(paths.length()>1)to=to.replaceAll("/+$","")+"/"+k;
+                WorkspaceFiles.validate(to);
+                if(WorkspaceFiles.privatePath(to)||next.containsKey(to)||all.containsKey(to))throw new IOException("Choose an unused destination.");
+                next.put(to,work.get(k));
+            }
+            if(!task.equals("copy"))next.remove(k);
+        }
+        WorkspaceFiles.validateAll(next);
+        String saved=work.isEmpty()?"":saveSnapshot(dir,work);
+        repo.checkout(name,all,next);
+        return result.put("message","Working files updated."+(saved.isEmpty()?"":" Recovery snapshot · "+saved));
+    }
+
     private JSONObject summary(JSONObject a,String name,Map<String,byte[]> files) throws Exception {
         PhoneGit g=git(a,name);
         Map<String,byte[]> base=g.tree("HEAD");
@@ -334,6 +462,14 @@ final class WorkspaceBridge {
             }catch(Exception unavailable){result.put("issue","Check connection or branch");}
             return result;
         }
+        if("duplicate".equals(op)){
+            String target=WorkspaceFiles.projectName(a.getString("name"));
+            Map<String,byte[]> copy=safe(files),base=git(a,project).tree("HEAD");
+            PhoneIgnore rules=new PhoneIgnore(files);
+            for(String path:files.keySet())if(!rules.reason(path,base.keySet()).isEmpty())copy.remove(path);
+            newProject(a,repo,target,copy);return true;
+        }
+        if("controls".equals(op))return controls(a,project,repo,files);
         if("summary".equals(op)) return summary(a,project,files);
         checkFiles(a,files);
         if("read".equals(op)||"save".equals(op)){

@@ -1,0 +1,109 @@
+/* Shared repository controls. Respect the active palette and browser text scale. */
+.lc-dialog,.lc-editor,.lc-bar,.lc-desk{font:inherit;color:var(--text);overflow-wrap:anywhere;min-width:0}
+dialog.lc-dialog{position:fixed;inset:0;margin:auto;box-sizing:border-box;padding:0;width:min(960px,97vw);max-width:97vw;max-height:91dvh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:0 18px 54px #0003}
+.lc-dialog::backdrop{background:#0d1a2e66}
+dialog.lc-switch{width:min(560px,97vw)}
+.lc-dialog>header,.lc-dialog [role=status],.lc-actions{background:var(--card,var(--bg));position:sticky;z-index:2;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.lc-dialog>header{top:0;border-bottom:1px solid var(--line)}
+.lc-dialog>section{padding:10px 14px}
+.lc-dialog>header div{min-width:0;user-select:text}
+.lc-dialog small,.lc-bar small,.lc-editor small,.lc-desk small{display:block;color:var(--muted);font-size:.83rem;line-height:1.4;white-space:normal}
+.lc-dialog [role=status],.lc-actions{bottom:0;border-top:1px solid var(--line);margin:0;flex-wrap:wrap}
+.lc-dialog [hidden]{display:none!important}
+.lc-editor{margin:6px 0}
+.lc-bar,.lc-tabs,.lc-desk,.lc-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:6px 0}
+:is(.lc-dialog,.lc-bar,.lc-desk) :is(button,select,input:not([type=checkbox])){
+ font:inherit;font-size:.87rem;line-height:1.32;font-weight:550;border:1px solid var(--line);border-radius:9px;padding:8px 11px;min-width:0;min-height:38px;width:auto;max-width:100%;height:auto;background:var(--secondary);color:var(--secondary-text);white-space:normal;cursor:pointer}
+:is(.lc-dialog,.lc-bar,.lc-desk) button:hover{background:var(--hover)}
+:is(.lc-dialog,.lc-bar,.lc-desk) button.lc-main{background:var(--primary);color:var(--primary-text);border-color:var(--primary)}
+.lc-bar input:not([type=checkbox]),.lc-bar select:is([data-select=Left],[data-select=Right]){flex:1 1 150px;background:var(--input);color:var(--input-text)}
+.lc-results article,.lc-stack article,.lc-item{display:flex;align-items:center;gap:5px;border-bottom:1px solid var(--line);min-width:0;padding:4px 0}
+.lc-results article>button[data-detail],.lc-stack article>button[data-ref],.lc-item button:first-child{display:block;flex:1;text-align:left;background:none;border:none;color:var(--text);overflow-wrap:anywhere}
+.lc-results article label{padding:9px;cursor:pointer}
+.lc-results input[type=checkbox]{width:19px;height:19px}
+.lc-dialog .lc-item button:not(:first-child){font-size:.8rem;padding:7px}
+.lc-current{background:var(--tint);border-radius:9px}
+.lc-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:8px}
+.lc-side pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;max-height:60vh;overflow:auto;padding:12px;font:13px/1.6 var(--mono,monospace);background:var(--input);color:var(--input-text);border-radius:10px;user-select:text}
+[data-layout=cards] :is(.lc-results,#repoList.lc-list,#reposBody .repo-section),
+[data-layout=compact] :is(.lc-results,#repoList.lc-list,#reposBody .repo-section){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:9px}
+[data-layout=cards] :is(.lc-results article,.lc-project,.repo-card),
+[data-layout=compact] :is(.lc-results article,.lc-project,.repo-card){border:1px solid var(--line);border-radius:12px;padding:12px;margin:0;background:var(--card,var(--bg))}
+[data-layout=compact] :is(.lc-results article,.lc-project,.repo-card){padding:5px 8px}
+[data-layout=compact] :is(.lc-results,#repoList.lc-list,#reposBody .repo-section){grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr))}
+[data-layout=table] .lc-results button[data-detail]{display:grid;grid-template-columns:minmax(0,1fr) minmax(92px,35%);align-items:center;gap:8px}
+[data-layout=table] .lc-results article:nth-child(odd),[data-layout=table] .lc-project:nth-child(odd),[data-layout=table] .repo-card:nth-child(odd){background:var(--tint)}
+[data-layout] #reposBody .card-h{grid-column:1/-1}
+[data-layout] #reposBody .repo-card{margin:0;overflow-wrap:anywhere;min-width:0}
+[data-layout=list] #reposBody .repo-card,[data-layout=table] #reposBody .repo-card{padding:9px 6px;border-width:0 0 1px;border-radius:0}
+.lc-project{border-bottom:1px solid var(--line);padding:5px 0;min-width:0}
+.lc-project>div{display:flex;align-items:center;gap:4px}
+.lc-project button.grow{min-width:0}
+.lc-project details,.repo-card details{margin:0;padding:0}
+.lc-project summary,.repo-card summary{font-size:.84rem;cursor:pointer;color:var(--link);padding:6px 2px}
+.lc-project small{font-size:.8rem}
+.lc-project .actions{gap:5px}
+.lc-project .actions button{padding:6px;min-height:36px}
+#page .lc-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lc-head h1{flex:1;margin:0}
+.lc-head button{min-height:38px;padding:6px 10px}
+#page .lc-desk button,.lc-desk button{padding:7px 10px}
+.lc-desk{margin:0 0 9px}
+.lc-desk>button{flex:0 1 auto}
+.lc-desk .lc-bar{margin:0}
+.lc-desk>details{margin:0;flex-basis:100%}
+.lc-desk summary{cursor:pointer}
+.page[data-page=repos] .page-intro{margin:0 0 5px;font-size:.86rem}
+@media(min-width:720px){
+ [data-layout=table] .lc-project{display:grid;grid-template-columns:minmax(180px,1.4fr) minmax(135px,1fr);gap:8px;align-items:center}
+ [data-layout=table] .repo-card>details{grid-column:1/-1}
+}
+@media(max-width:600px){
+ dialog.lc-dialog{margin:auto auto 0;max-height:95dvh}
+ .lc-dialog>section{padding:8px}
+ .lc-dialog button,.lc-bar button,.lc-desk button{min-height:42px}
+ .lc-switch .lc-item{flex-wrap:wrap}
+ .lc-switch .lc-item button:first-child{flex-basis:calc(100% - 150px)}
+ .lc-item button:not(:first-child){min-width:36px}
+ .lc-dialog .lc-bar select:is([data-select=Left],[data-select=Right]){flex-basis:100%}
+ #page .lc-desk{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+ #page .lc-desk button{padding:6px 2px;font-size:.79rem}
+ #page .lc-head h1{font-size:1.24rem;min-width:max-content}
+ .lc-list .lc-project .star{min-width:36px}
+ .lc-list .lc-project>div>button.link{white-space:nowrap;flex:none;padding:6px 4px;font-size:.86rem}
+ #page .lc-head button{flex:none;padding:6px 8px}
+ .lc-list .lc-project .plain{padding:5px 2px}
+ .lc-dialog .lc-stack article>button:not(:first-child){padding:6px 7px;font-size:.78rem}
+ .lc-stack article>button[data-ref]{min-width:6em}
+ .lc-stack article{flex-wrap:wrap}
+ #page .lc-bar:has(#findRepo){display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px}
+ #page .lc-bar:has(#findRepo) select{max-width:25vw;padding:6px 3px}
+ #page .lc-bar:has(#findRepo) input{width:100%}
+ .lc-actions{gap:4px}
+}
+
+.lc-code{display:block;width:100%;min-height:54vh;resize:vertical;background:var(--input);color:var(--input-text);font:14px/1.5 var(--mono,monospace);padding:12px;tab-size:4}
+.lc-dialog .lc-tabs,.lc-dialog>header,.lc-dialog .lc-actions{background:var(--card)}
+.lc-dialog>header button{flex:none}
+.lc-dialog .lc-bar input[type=search]{flex:1 1 105px}
+
+#reposBody .repo-card[hidden]{display:none!important}
+#reposBody .repo-card :is(.repo-head,.repo-path,.repo-name,.repo-target,.repo-ctrls,.attention-line){min-width:0;white-space:normal;overflow-wrap:anywhere;flex-wrap:wrap}
+#reposBody .repo-card :is(.repo-head,.repo-path,.repo-name){text-overflow:clip;overflow:visible}
+@media(min-width:930px){
+ [data-layout=list] #reposBody .repo-card,[data-layout=table] #reposBody .repo-card{
+   display:grid;grid-template-columns:minmax(145px,1fr) minmax(174px,1.2fr) auto;gap:4px 12px;align-items:center
+ }
+ [data-layout] #reposBody .repo-card>.repo-path{margin:0}
+ [data-layout] #reposBody .repo-card>.attention-line{margin:0}
+ [data-layout] #reposBody .repo-card>.lc-bar{margin:0}
+ [data-layout] #reposBody .repo-card>.lc-bar button{padding:6px 8px}
+ :is([data-layout=list],[data-layout=table]) #reposBody .repo-card>.repo-head{grid-column:1;grid-row:1}
+ :is([data-layout=list],[data-layout=table]) #reposBody .repo-card>.repo-path{grid-column:1;grid-row:2}
+ :is([data-layout=list],[data-layout=table]) #reposBody .repo-card>.attention-line{grid-column:2;grid-row:1/3}
+ :is([data-layout=list],[data-layout=table]) #reposBody .repo-card>.lc-bar{grid-column:3;grid-row:1}
+ :is([data-layout=list],[data-layout=table]) #reposBody .repo-card>details{grid-column:3;grid-row:2}
+ :is([data-layout=list],[data-layout=table]) #reposBody .repo-card>details[open]{grid-column:1/-1;grid-row:3}
+ [data-layout=table] #reposBody .repo-card>div.lc-bar button{min-height:31px;font-size:.8rem}
+ [data-layout=table] #reposBody .repo-card{padding:4px 6px}
+}

@@ -52,7 +52,7 @@ def check_panel(pid, open_panel):
 def updater_checks(root):
     import hashlib
     import io
-    from unittest.mock import patch
+    from unittest.mock import Mock, patch
     sys.path.insert(0,str(root/"desktop"))
     import service
 
@@ -82,6 +82,22 @@ def updater_checks(root):
                 except ValueError:
                     assert not success
         assert launched==[data]
+        # The tray check may advertise a version, but never downloads or launches it.
+        host=service.Host.__new__(service.Host)
+        host.check_file=Path(directory)/"checks.json"
+        host.stopping=mock_stop=Mock()
+        host.set_checks(True)
+        assert service.update.read(host.check_file) is True
+        mock_stop.wait.side_effect=[False,False,True]
+        with patch.object(service.urllib.request,"urlopen",side_effect=[response()]) as get:
+            host.background_checks()
+            assert get.call_count==1 and host.available==tag
+        host.set_checks(False)
+        assert service.update.read(host.check_file) is False
+        mock_stop.wait.side_effect=[False,True]
+        with patch.object(service.urllib.request,"urlopen") as get:
+            host.background_checks()
+            get.assert_not_called()
 
 
 def smoke(root, python):

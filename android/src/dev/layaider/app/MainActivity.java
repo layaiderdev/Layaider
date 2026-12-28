@@ -226,7 +226,9 @@ public final class MainActivity extends Activity {
                 if(terminal==null){reply.error("Install Termux first.");return;}
                 startActivity(terminal);reply.ok(true);return;
             }
+            case "maintainTermux":
             case "startTermuxService": {
+                boolean maintenance="maintainTermux".equals(operation);
                 String permission="com.termux.permission.RUN_COMMAND";
                 if(getPackageManager().getLaunchIntentForPackage("com.termux")==null){
                     reply.error("Install and open Termux first.");return;
@@ -239,9 +241,10 @@ public final class MainActivity extends Activity {
                 Intent start=new Intent("com.termux.RUN_COMMAND");
                 start.setClassName("com.termux","com.termux.app.RunCommandService");
                 start.putExtra("com.termux.RUN_COMMAND_PATH",prefix+"usr/bin/bash");
-                start.putExtra("com.termux.RUN_COMMAND_ARGUMENTS",new String[]{prefix+"home/.local/bin/layaider-start"});
+                start.putExtra("com.termux.RUN_COMMAND_ARGUMENTS",new String[]{prefix+"home/.local/bin/"+(maintenance?"layaider-maintain":"layaider-start")});
                 start.putExtra("com.termux.RUN_COMMAND_WORKDIR",prefix+"home");
-                start.putExtra("com.termux.RUN_COMMAND_BACKGROUND",true);
+                start.putExtra("com.termux.RUN_COMMAND_BACKGROUND",!maintenance);
+                if(maintenance)start.putExtra("com.termux.RUN_COMMAND_SESSION_ACTION","0");
                 try {
                     if(startService(start)==null)throw new IllegalStateException();
                     reply.ok(true);

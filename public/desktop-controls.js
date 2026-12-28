@@ -129,7 +129,7 @@
   const [check,install]=release.querySelectorAll('button'), auto=release.querySelector('input'), note=release.querySelector('p');
   const shortcut=document.createElement('a');
   shortcut.className='nav-item';
-  shortcut.href='#status';shortcut.hidden=true;
+  shortcut.href='#status';shortcut.textContent='Windows updates';
   shortcut.onclick=()=>setTimeout(()=>release.scrollIntoView({block:'center'}),120);
   document.querySelector('.hla-nav').prepend(shortcut);
   const downloads=document.createElement('a');
@@ -154,14 +154,15 @@
       const r=await fetch(apply?'/desktop/upgrade':'/desktop/release',{method:'POST',headers:{'X-Desktop-Boot':String(data.boot),'X-Install-Version':apply?latest.tag:'','X-Install-Checksum':apply?latest.checksum:''}});
       const out=await r.json();
       if(!r.ok)throw Error(out.error);
-      if(apply){note.textContent='Complete setup in Windows. Leave Open Layaider checked to restart. If cancelled, use Check now to retry.';install.hidden=shortcut.hidden=true;localStorage.removeItem(pref+'.checked');return;}
+      if(apply){note.textContent='Complete setup in Windows. Leave Open Layaider checked to restart. If cancelled, use Check now to retry.';install.hidden=true;shortcut.textContent='Windows updates';localStorage.removeItem(pref+'.checked');return;}
       latest=out;
       localStorage.setItem(pref+'.checked',JSON.stringify({time:Date.now(),tag:out.tag,newer:out.newer,boot:data.boot}));
       note.textContent=out.newer?out.current+' → '+out.tag+' available · '+(out.size/1048576).toFixed(1)+' MB · unsigned installer':'Installed '+out.current+' · latest stable '+out.tag;
-      shortcut.textContent='Update to '+out.tag;
-      shortcut.hidden=!out.newer;
+      shortcut.textContent=out.newer?'Update to '+out.tag:'Windows updates';
+      downloads.href='https://github.com/layaiderdev/Layaider/releases/tag/'+encodeURIComponent(out.tag);
+      downloads.textContent='Release notes';
       install.hidden=!out.newer;
-    }catch(e){install.hidden=shortcut.hidden=true;note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';}
+    }catch(e){install.hidden=true;shortcut.textContent='Windows updates';note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';}
     finally{check.disabled=install.disabled=false;}
   }
   check.onclick=()=>stable(false);install.onclick=()=>stable(true);
@@ -174,7 +175,11 @@
     else if(previous.newer)return;
     else note.textContent='Latest stable '+previous.tag+' · checked '+new Date(previous.time).toLocaleString();
   }
-  daily();
+  if(new URLSearchParams(location.search).has('windowsUpdates')){
+    location.hash='status';
+    shortcut.onclick();
+    stable(false);
+  }else daily();
   auto.onchange=()=>{localStorage.setItem(pref,auto.checked?'on':'off');daily();};
   setInterval(daily,3600000);
   document.addEventListener('visibilitychange',daily);

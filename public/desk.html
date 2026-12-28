@@ -18,12 +18,14 @@
 <script src="desk.js" defer></script>
 <link rel="stylesheet" href="integrity.css">
 <script src="integrity.js"></script>
+<link rel="stylesheet" href="controls.css">
+<script src="controls.js"></script>
 </head>
 <body>
 <aside id="rail" aria-label="Workspace"></aside>
 <header id="bar">
 <button class="icon mobile" id="menu" data-act="menu" aria-label="Menu"></button>
-<button id="switcher" data-go="repos" aria-label="Select repository">Repositories</button>
+<button id="switcher" data-act="pickProject" aria-expanded="false" aria-haspopup="dialog" aria-label="Select repository">Repositories</button>
 <div id="tools"></div>
 </header>
 <div id="connections" aria-label="Service status"></div>

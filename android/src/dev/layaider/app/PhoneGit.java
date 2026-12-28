@@ -144,6 +144,17 @@ final class PhoneGit {
     }
 
     void createBranch(String name,String expectedHead) throws IOException {
+        createAt(name,expectedHead,expectedHead);
+    }
+
+    void branchAt(String name,String id,String expectedHead) throws Exception {
+        synchronized (LOCK) {
+            revision(checkedId(id));
+            createAt(name,id,expectedHead);
+        }
+    }
+
+    private void createAt(String name,String id,String expectedHead) throws IOException {
         synchronized (LOCK) {
             validBranch(name);
             checkHead(expectedHead);
@@ -153,7 +164,7 @@ final class PhoneGit {
                 if (a.equals(b) || a.startsWith(b+"/") || b.startsWith(a+"/"))
                     throw new IOException("That branch name is taken or conflicts with an existing branch.");
             }
-            update(HEADS+name,expectedHead);
+            update(HEADS+name,id);
         }
     }
 

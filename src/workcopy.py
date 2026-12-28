@@ -186,7 +186,7 @@ def _replace(root, name, old, data, created):
     with _parent(root, name, create=data is not None, created=created) as (dest, fd):
         if _read(dest, fd) != old:
             raise Stale()
-        if data is None:  # rollback only, never a user-requested delete
+        if data is None:  # callers verify and back up the original first
             os.unlink(dest, dir_fd=fd)
             return
         temp = ".layaider-" + secrets.token_hex(12)

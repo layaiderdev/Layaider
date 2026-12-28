@@ -91,6 +91,10 @@ public final class PhoneGitTest {
         side.put("src/mobile.txt",utf8("added"));
         side.remove("docs0");
         String second=g.commit(side,"Topic branch",AUTHOR,EMAIL,first);
+        g.branchAt("saved",first,second);
+        check(g.resolve("saved").equals(first)&&g.head().equals(second));
+        reject(()->g.branchAt("saved",second,second));
+        reject(()->g.branchAt("stale",second,first));
         reject(()->g.switchBranch("main",first));
         g.switchBranch("main",second);
         check(g.head().equals(first));

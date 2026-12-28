@@ -437,32 +437,66 @@ function home(){
     (phone&&summary.history.length?card('Last commit',history(summary.history.slice(0,1))):''),
     card('Quick switch',repoRows(true)||small('Open a repository to see it here.'),go('repos','View all','link'))+copyTools())+browserOption();
 }
+const LC=window.LayaControls;
+function projectItems(){
+  const recent=load('recent',[]),pins=load('pins',[]);
+  return catalogue().map(r=>{
+    const key=keyOf(r),state=overview.get(key)||{},current=key===ident(),pin=pins.includes(key);
+    return {key,project:r,title:(pin?'★ ':'')+leaf(r.path),current,pin,off:r.kind==='server'&&!active(),
+      sub:keys[r.kind]+' · '+(r.branch||(current&&isPhone()?summary?.branch:'')||'')+' '+(r.kind==='phone'?dir.label:r.path),
+      detail:labelFor(overview.get(key)),rank:pin?-2:recent.includes(key)?recent.indexOf(key):100,
+      groups:['All',keys[r.kind],pin?'Pinned':'',recent.includes(key)?'Recent':'',state.changes?'Review':'',state.sync?'Sync':'',
+        (state.issue&&/error|failed|unavailable|check the|denied|missing/i.test(state.issue))?'Issues':'']};
+  }).sort((a,b)=>a.rank-b.rank||a.title.localeCompare(b.title));
+}
 function repoRows(recentOnly=false){
-  const recent=load('recent',[]),pinned=load('pins',[]),all=catalogue();
-  const rank=k=>pinned.includes(k)?-2:recent.includes(k)?recent.indexOf(k):100;
-  return all.map(r=>({...r,key:keyOf(r)})).filter(r=>recentOnly?true:
-    (filter==='All'||filter===keys[r.kind]||(filter==='Recent'?recent.includes(r.key):filter==='Pinned'&&pinned.includes(r.key)))&&
-    r.path.toLowerCase().includes(query.toLowerCase())).sort((a,b)=>rank(a.key)-rank(b.key)||a.path.localeCompare(b.path))
-    .slice(0,recentOnly?4:all.length).map(r=>{
-      const pin=pinned.includes(r.key),off=r.kind==='server'&&!active();
-      return '<div class="row"><button class="grow plain" data-act="choose" data-arg="'+E(r.key)+'"><span class="marker">'+I(r.kind)+'</span><span class="grow"><b>'+
-      E(leaf(r.path))+'</b><small>'+E((r.kind==='phone'?dir.label:r.path)+(r.branch?' · '+r.branch:''))+'</small><small>'+E(labelFor(overview.get(r.key)))+'</small></span></button>'+
-      (!recentOnly&&r.kind==='phone'?btn('phoneAccounts','Account','link',r.path):'')+
-      (!recentOnly&&r.kind==='server'&&!off&&r.path===server.active?btn('svc-account','Account','link'):'')+
-      source(r)+(off?badge('Offline','off'):r.key===ident()&&ready()?I('check',16):'')+
-      (recentOnly?'':'<button aria-label="'+(pin?'Unpin':'Pin')+'" class="icon star" data-act="pin" data-arg="'+E(r.key)+'">'+(pin?'★':'☆')+'</button>')+'</div>';
+  return projectItems().filter(i=>recentOnly||i.groups.includes(filter)&&[i.title,i.sub,i.detail].join(' ').toLowerCase().includes(query.toLowerCase()))
+    .slice(0,recentOnly?4:Infinity).map(i=>{
+      const {key,project:r,current:chosen,pin,off}=i;
+      return `<article class="lc-project"><div><button class="plain grow" data-act="choose" data-arg="${E(key)}">
+        <span class="marker">${I(r.kind)}</span><span class="grow"><b>${E(leaf(r.path))} ${chosen?'✓':''}</b>
+        <small>${E(keys[r.kind]+(r.branch?' · '+r.branch:'')+' · '+(off?'Offline':i.detail||'Check status'))}</small></span></button>
+        ${recentOnly?'':(r.kind==='phone'?btn('phoneAccounts','Account','link',r.path):!off&&r.path===server.active?btn('svc-account','Account','link'):'')+
+          '<button class="icon star" aria-label="'+(pin?'Unpin':'Pin')+'" data-act="pin" data-arg="'+E(key)+'">'+(pin?'★':'☆')+'</button>'}</div>
+        ${recentOnly?'':'<details><summary>Details &amp; actions</summary>'+small(i.sub)+
+        actions(...['files','git','sync'].map(k=>btn('jump-'+k,nav[k][0],'',key)),chosen?btn('workbench','Compare','','compare')+btn('workbench','Backups','','recovery'):'',
+        r.kind==='phone'?btn('duplicate','Duplicate','link',r.path):toolLink('serverRepos','Manage on server'))+'</details>'}</article>`;
     }).join('');
 }
 function repos(){
   const buttons=[];
   if(native&&dir.label)buttons.push(btn('new','New on phone','primary','','plus'),btn('hub','Get from GitHub','','get','down'),btn('import','Import','','new','folder'));
-  if(active())buttons.push(btn('svc-new','New on server'),btn('svc-clone','Clone on server'));
-  return head('Repositories','Open the working copy you intend to change.',actions(...buttons))+
+  if(active())buttons.push(btn('svc-new','New on server'),btn('svc-clone','Clone on server'),toolLink('serverRepos','Add existing'));
+  const filters=['All','Pinned','Recent','Review','Sync','Issues',...(native?['Phone']:[]),'Server'];
+  return '<div class="lc-head"><h1>Repositories</h1>'+btn('projectActions','＋ Add')+btn('checkProjects','Check all','primary')+'</div>'+
     (native&&!dir.label?setupPhone():'')+
-    card('Repository checks',hint('Phone checks compare working files with GitHub. Server checks compare Git commits. No files are applied.')+actions(btn('checkProjects','Check all projects','primary'),btn('checkLocal','Local changes'))+'<small id="checkNote" role="status"></small>')+
-    card('Working copies','<div class="filters">'+['All',...(native?['Phone']:[]),'Server','Pinned','Recent'].map(t=>btn('filter',t,filter===t?'current':'',t)).join('')+'</div>'+
-    field('findRepo','Find a project',query,'search','Name or path')+'<div id="repoList">'+(repoRows()||small('No matching repositories.'))+'</div>')+
-    grid(serverInfo()+actions(toolLink('serverRepos','Server repositories')),copyTools());
+    LC.toolbar('repos','<input id="findRepo" type="search" aria-label="Find a project" placeholder="Find a project" value="'+E(query)+'"><select aria-label="Filter repositories" id="repoFilter">'+opts(filters.map(k=>[k,k]))+'</select>')+
+    '<small id="checkNote" role="status"></small><div id="repoList" class="lc-list">'+(repoRows()||small('No matching repositories.'))+'</div>'+
+    card('Manage repositories',actions(...buttons,btn('checkLocal','Local changes'))+
+      small('Phone checks compare files. Server checks compare commits. No changes are applied.')+
+      check('followWork','Open the recommended task when selecting a project',load('followWork',false)))+
+    grid(serverInfo(),copyTools());
+}
+async function pickProject(){
+  await directory();
+  const actOn=(id,arg)=>()=>run(()=>act(id,arg));
+  LC.switcher(projectItems(),(item,destination)=>run(()=>act(destination?'jump-'+destination:'choose',item.key)),[
+    ['manage','Manage',()=>run(()=>navigate('repos'))],
+    ['add','＋ Add or clone',actOn('projectActions')],
+    ['refresh','Refresh',actOn('refresh')]
+  ],$('switcher'));
+}
+function workbench(tab,file='',ref=''){
+  required(ready(),'Select a working copy first.');
+  const key=ident(),phone=isPhone(),copy=phone?phoneRef(selected.path,null):{...bound};
+  const check=()=>required(ready()&&ident()===key&&(phone||same(copy,server)),'Working copy changed. Reopen repository tools.');
+  LC.inspect({name:locationText(),phone,tab,file,ref,
+    call:async args=>{check();return phone?rpc('controls',{...copy,...args}):apiAt(copy,'git/workbench',{...args,expectedRepo:copy.active})},
+    refresh:async()=>{check();overview.delete(key);await reload()},
+    edit:path=>run(async()=>{check();await navigate('files');await openFile(path)})});
+}
+function toolStrip(){
+  return '<div class="lc-desk">'+[['files','Manage files'],['compare','Compare'],['history','History'],['recovery','Recovery']].map(([id,label])=>btn('workbench',label,'',id)).join('')+'</div>';
 }
 function profile(){
   const p=load('profile.'+ident(),{});
@@ -474,7 +508,7 @@ function readProfile(){
   return save('profile.'+ident(),{author,email});
 }
 function history(list){
-  return list.map(([sha,msg,author,seconds])=>'<div class="history"><code>'+E(short(sha))+'</code><h3>'+E(msg)+'</h3>'+small(author+' · '+new Date(+seconds*1000).toLocaleString())+'</div>').join('');
+  return list.map(([sha,msg,author,seconds])=>'<div class="history"><code>'+E(short(sha))+'</code><h3>'+E(msg)+'</h3>'+small(author+' · '+new Date(+seconds*1000).toLocaleString())+btn('compareCommit','Compare / restore','link',sha)+'</div>').join('');
 }
 function choices(rows,all=false,commit=false){
   const ordinary=[],ignored=[];
@@ -618,7 +652,7 @@ async function files(){
   return head('Files',locationText(),actions(btn('file','New file','primary','','plus'),isPhone()?btn('import','Import','','existing','down'):toolLink('serverFiles','File tools')))+
     card('/'+folder,(folder?btn('folder','↑ Parent folder','link',folder.split('/').slice(0,-1).join('/')):'')+
       (entries.map(x=>'<div class="row"><button class="plain grow" data-act="'+(x.dir?'folder':'file')+'" data-arg="'+E(x.path)+'"><span class="marker">'+
-        I(x.dir?'folder':'doc')+'</span><span class="grow"><b>'+E(x.name)+'</b>'+small(x.dir?'Folder':size(x.size||0)+(x.excluded?' · ignored by phone Git':''))+'</span>'+I('right',16)+'</button></div>').join('')||small('This directory is empty.')));
+        I(x.dir?'folder':'doc')+'</span><span class="grow"><b>'+E(x.name)+'</b>'+small(x.dir?'Folder':size(x.size||0)+(x.excluded?' · ignored by phone Git':''))+'</span>'+I('right',16)+'</button>'+(!x.dir?btn('compareFile','Compare','link',x.path):'')+'</div>').join('')||small('This directory is empty.')));
 }
 async function openFile(path){
   const phone=isPhone(),target=phone?phoneRef():bound;
@@ -636,6 +670,7 @@ async function openFile(path){
     '<div class="card">'+(!path?field('filename','Relative path',folder?folder+'/':''):'')+
     '<textarea id="editor" aria-label="File contents" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea><div id="editHint"></div>'+
     actions(btn('save','Save file','primary'),btn('discard','Close'),!phone?btn('verify','Check server'):go('git','Git'))+'</div></section>';
+  LC.editorTools($('editor'));
   $('editor').value=text;editor.original=value('editor');window.scrollTo(0,0);
 }
 async function saveFile(){
@@ -859,7 +894,8 @@ function updates(){
       check('automatic','Check automatically',app.automatic)+
       actions(btn('check','Check now','','','sync',app.busy),app.available?btn(app.downloaded?'install':'download',app.downloaded?'Install update':'Download APK','primary','','down',app.busy):'')),
     card('Optional server','<p>The service ZIP contains the server that matches this installed app. Saving a ZIP does not replace a running service.</p>'+
-      small(app.serviceStatus||'')+actions(btn('serviceZip','Save service ZIP','','','archive'),toolLink('serviceSettings','Server settings'))));
+      small(app.serviceStatus||'')+small(active()?'Running server · '+server.version+(app.version!==server.version?' · check compatibility':' · matching release'):'Service unreachable · installed version unknown')+
+      actions(btn('guide','Stopped service updater','primary','startup'),btn('serviceZip','Save service ZIP','','','archive'),toolLink('serviceSettings','Server settings'))));
 }
 async function refreshUpdates(op='updates',args={}){
   clearTimeout(updateTimer);
@@ -942,7 +978,9 @@ async function reload(read=true){
     const item=overview.get(ident())||{};
     overview.set(ident(),{...item,changes:summary.changes.length});
   }
-  page.innerHTML='<section>'+html+'</section>';
+  page.innerHTML='<section>'+((ready()&&['git','sync','files','home'].includes(current))?toolStrip():'')+html+'</section>';
+  if(current==='repos'&&$('repoFilter')){$('repoFilter').value=filter;LC.layout(page.firstElementChild,'repos');}
+  if(current==='git'&&isPhone())updatePicks();
   if(current==='settings')colours.wire();
   if(current==='repos'&&read&&catalogue().some(r=>!overview.has(keyOf(r))))setTimeout(()=>{
     if(current==='repos'&&!busy&&!modal.open&&!$('findRepo')?.matches(':focus'))run(()=>checkProjects(false));
@@ -1014,12 +1052,27 @@ async function act(name,arg){
       if(dir.label&&!window.confirm('Choose a repository root? No files will be moved. Reopen the original folder to access its local history.'))return;
       dir=await rpc('pick',{kind:arg});folderError='';if(isPhone()&&selected.site!==dir.workspace)remember(null);
       return navigate('repos');
+    case 'pickProject':return pickProject();
+    case 'workbench':return workbench(arg);
+    case 'compareFile':return workbench('compare',arg);
+    case 'compareCommit':return workbench('compare','',arg);
+    case 'projectActions':{
+      if(editor&&value('editor')!==editor.original)return toast('Save or close the current draft first.');
+      if(editor)await navigate('repos');
+      return dialog('Add a working copy',(native&&dir.label?card('Phone',actions(btn('new','New on phone'),btn('hub','Get from GitHub','primary','get'),btn('import','Import ZIP or folder','','new'))):native?setupPhone():'')+
+        (active()?card('Server',actions(btn('svc-new','New on server'),btn('svc-clone','Clone GitHub'),toolLink('serverRepos','Add existing'))):hint('Connect the server to manage its folders.')));
+    }
+    case 'duplicate':return dialog('Duplicate working files',row(arg,dir.label)+hint('Creates a new phone folder without private files, ignored untracked files, accounts or Git history.')+field('duplicateName','New folder',arg+'-copy'),btn('makeDuplicate','Create copy','primary',arg));
+    case 'makeDuplicate':{
+      const name=value('duplicateName').trim();
+      await rpc('duplicate',{...phoneRef(arg,null),name});
+      close();return choosePhone(name,'repos');
+    }
     case 'checkProjects':return checkProjects(true);
     case 'checkLocal':return checkProjects(false);
-    case 'jump-git':case 'jump-sync':case 'choose':case 'pin':{
-      const dest=name.startsWith('jump-')?name.slice(5):'';
-      if(dest&&editor&&value('editor')!==editor.original&&!window.confirm('Discard unsaved edits before switching?'))return;
-      if(dest)editor=null;
+    case 'jump-files':case 'jump-git':case 'jump-sync':case 'choose':case 'pin':{
+      const dest=name.startsWith('jump-')?name.slice(5):name==='choose'&&!load('followWork',false)?current:'';
+      if(name!=='pin'&&editor&&value('editor')!==editor.original&&!window.confirm('Discard unsaved edits before switching?'))return;
       const r=catalogue().find(r=>keyOf(r)===arg);
       required(r,'Repository list changed. Refresh the list.');
       if(name==='pin'){
@@ -1034,7 +1087,7 @@ async function act(name,arg){
       }
       return select(r.path,dest);
     }
-    case 'select-sync':case 'select-git':return select(arg,name.slice(7));
+    case 'select-sync':case 'select-git':case 'select-files':case 'select-home':case 'select-repos':case 'select-services':case 'select-updates':case 'select-tools':case 'select-settings':case 'select-inbox':return select(arg,name.slice(7));
     case 'select':return select(arg);
     case 'filter':filter=arg;return reload(false);
     case 'new':return dialog('New phone repository',small(dir.label)+field('project','Folder name')+small('Local Git starts on main. You can connect GitHub in Sync.'),btn('create','Create','primary'));
@@ -1058,7 +1111,7 @@ async function act(name,arg){
       return dialog(path,small('Changed region · previous and working versions')+diffView(d.before,d.after));
     }
     case 'all':case 'none':
-      (modal.open?modal:page).querySelectorAll('.pick').forEach(c=>{if(name==='none'||!c.hasAttribute('data-ignored'))c.checked=name==='all';});return;
+      (modal.open?modal:page).querySelectorAll('.pick').forEach(c=>{if(name==='none'||!c.hasAttribute('data-ignored'))c.checked=name==='all';});if(!modal.open)updatePicks();return;
     case 'phoneReview':return phoneReview(summary.changes).open();
     case 'commit':{
       const paths=picks(page,changeRows());required(paths.length,'Select files to commit.');
@@ -1176,21 +1229,28 @@ document.addEventListener('click',e=>{
   if(busy&&el.dataset.go&&!modal.open&&!editor){pendingNavigation=el.dataset.go;return;}
   run(()=>el.dataset.go?navigate(el.dataset.go):act(el.dataset.act,el.dataset.arg||''));
 });
+function updatePicks(){
+  const commit=page.querySelector('[data-act=commit]');if(!commit||!isPhone())return;
+  const n=page.querySelectorAll('.pick:checked').length;
+  const node=page.querySelector('.pick')?.closest('details:not(.ignore-list)')?.querySelector('summary');
+  if(node)node.textContent='Review files · '+n+' selected · '+summary.ignored.length+' ignored';
+  commit.disabled=!n;
+}
 document.addEventListener('input',e=>{
-  if(e.target.matches('#page .pick')&&current==='git'){
-    const summaryNode=page.querySelector('details summary');
-    if(summaryNode)summaryNode.textContent='Review files · '+page.querySelectorAll('.pick:checked').length+' selected · '+summary.ignored.length+' ignored';
-  }
+  if(e.target.matches('#page .pick')&&current==='git')updatePicks();
   if(e.target.id==='findRepo'){query=e.target.value;$('repoList').innerHTML=repoRows()||small('No matching repositories.');}
   if(e.target.id==='scale'){save('scale',Number(e.target.value));$('scaleValue').textContent=e.target.value+'%';display();}
 });
 document.addEventListener('change',e=>{
+  if(e.target.id==='followWork')save('followWork',e.target.checked);
+  if(e.target.id==='repoFilter'){filter=e.target.value;$('repoList').innerHTML=repoRows()||small('No matching repositories.');}
   if(e.target.id==='workspaceDev'){save('workspaceDev',e.target.checked);run(()=>reload(false));}
   if(e.target.id==='compact'){save('compact',e.target.checked);display();}
   if(e.target.id==='automatic')run(()=>refreshUpdates('automatic',{enabled:e.target.checked}));
 });
 modal.addEventListener('cancel',e=>{e.preventDefault();if(!busy)close();});
 window.deskBack=()=>{
+  const top=[...document.querySelectorAll('dialog.lc-dialog[open]')].pop();if(top){top.close();return true;}
   const approval=document.querySelector('.sg-approval[open]');if(approval){approval.close();return true;}
   if($('setupGuide')?.open){$('setupGuide').close();return true;}
   const review=document.querySelector('.ir-dialog[open]');

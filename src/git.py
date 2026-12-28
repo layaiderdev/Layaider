@@ -1013,6 +1013,9 @@ def do_files(action, body):
         if not valid_file(to) or safe_fs(to) is None:
             return 400, {"ok": False, "error": "bad target"}
         tp = safe_fs(to)
+        if (p != _files_root()/rel or tp != _files_root()/to or os.path.lexists(tp)
+                or p.is_symlink() or sh(["git","--literal-pathspecs","ls-files","--",to]) != ""):
+            return 409, {"ok": False, "error": "Choose an unused destination. Existing files cannot be replaced by rename."}
         made_dir = not tp.parent.exists()
         try:
             os.makedirs(tp.parent, exist_ok=True)
@@ -1020,10 +1023,16 @@ def do_files(action, body):
             made_dir = False
         ok, out = sh_full(["git", "mv", "--", rel, to])
         if not ok:
-            # git mv failed (e.g. dest not tracked). Fall back to a plain rename,
-            # then sync the index so it doesn't desync from the working tree.
+            # Only fall back for untracked files. A failed Git operation on a
+            # tracked path must leave the working file and index alone.
             try:
-                os.rename(p, tp)
+                if sh(["git", "--literal-pathspecs", "ls-files", "--", rel]) != "":
+                    raise ValueError("Git could not move this tracked file.")
+                if not p.is_file() or os.path.lexists(tp):
+                    raise ValueError("Choose a regular file and an unused destination.")
+                # Atomic no-replace for an untracked file. A failed unlink keeps both copies.
+                os.link(p, tp)
+                os.unlink(p)
             except Exception as e:
                 # Total failure: remove the dir we just created if it's now empty,
                 # so no stray directory is left behind.
@@ -1033,9 +1042,7 @@ def do_files(action, body):
                     except OSError:
                         pass
                 return 200, {"ok": False, "output": str(e)}
-            sh_full(["git", "rm", "--cached", "--", rel])
-            sh_full(["git", "add", "--", to])
-            ok, out = True, "renamed"
+            ok, out = True, "renamed (unstaged)"
         return 200, {"ok": ok, "output": out, "to": to}
     if action == "chmod":
         ex = bool(body.get("exec"))
@@ -1951,6 +1958,14 @@ def _do_sync(action, body):
 
 @_repo_write
 def do_write(action, body):
+    if action == "workbench":
+        import workbench
+        try:
+            if not _is_work_tree() or body.get("expectedRepo") != _repo_key():
+                raise ValueError("Repository changed. Open the tools again.")
+            return 200, workbench.run(Path(_repo_key()),body)
+        except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:
+            return 409, {"ok":False,"error":session.redact_secrets(str(exc))[:300]}
     if action == "integrity":
         if body.get("kind") == "restore" and session.aider_status()["active"]:
             return 423, {"ok": False, "error": "End the Aider session before restoring a file."}
@@ -2031,7 +2046,35 @@ def do_write(action, body):
     if action == "reset-hard":
         if not (h and HEX.match(h)):
             return 400, {"ok": False, "error": "bad hash"}
-        sh(["git", "stash", "push", "-u", "-m", "pre-reset"])
+        head = sh(["git", "rev-parse", "--verify", "HEAD"])
+        if not head or not sh(["git", "rev-parse", "--verify", h+"^{commit}"]):
+            return 409, {"ok": False, "error": "Select a valid commit before resetting."}
+        # A hard reset can silently replace even ignored, untracked content.
+        # Compare both file paths and file/directory collisions before stashing.
+        ignored = sh(["git","ls-files","--others","--ignored","--exclude-standard","-z"])
+        target = sh(["git","ls-tree","-rz","--name-only",h])
+        if ignored is None or target is None:
+            return 409, {"ok":False,"error":"Cannot verify ignored files. Reset cancelled."}
+        names = {v.casefold() for v in target.split("\0") if v}
+        dirs = {str(d).replace(os.sep,"/") for v in names for d in Path(v).parents}
+        for item in filter(None,ignored.split("\0")):
+            path = item.rstrip("/").casefold()
+            if path in names or path in dirs or any(str(d).replace(os.sep,"/") in names for d in Path(path).parents):
+                return 409, {"ok":False,"error":"Reset would replace an ignored path. Move it to safety first."}
+        recovery = "recovery/before-reset-" + uuid.uuid4().hex[:12]
+        if sh(["git", "branch", recovery, head]) is None:
+            return 409, {"ok": False, "error": "Could not preserve the current branch tip. Reset cancelled."}
+        dirty = sh(["git", "status", "--porcelain", "--untracked-files=all"])
+        if dirty is None:
+            return 409, {"ok": False, "error": "Cannot check working files. Reset cancelled."}
+        if dirty:
+            before = sh(["git","rev-parse","--verify","refs/stash"])
+            saved = sh(["git","stash","push","-u","-m",recovery])
+            after = sh(["git","rev-parse","--verify","refs/stash"])
+            if saved is None or not after or before == after or sh(["git","rev-parse",after+"^1"]) != head:
+                return 409, {"ok":False,"error":"Cannot verify the safety stash. Reset cancelled. Inspect stashes."}
+        if sh(["git","status","--porcelain","--untracked-files=all"]) != "" or sh(["git","rev-parse","HEAD"]) != head:
+            return 409, {"ok":False,"error":"Working copy changed. Reset cancelled. Check recovery branches and stashes."}
         return 200, {"ok": sh(["git", "reset", "--hard", h]) is not None}
 
     if action == "undo":

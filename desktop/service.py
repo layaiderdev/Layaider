@@ -250,7 +250,7 @@ class Handler(core.Handler):
                 if self.path in ("/desktop/release", "/desktop/upgrade"):
                     try:
                         if self.path == "/desktop/release":
-                            return self._json(stable_release())
+                            return self._json(owner.check_release())
                         if os.name != "nt":
                             return self._json({"error":"Use the Windows desktop app to install updates."},409)
                         if owner.active_aider() or owner.stopping.is_set():
@@ -345,6 +345,10 @@ class Host:
         self.stopping = threading.Event()
         self.upgrade = threading.Lock()
         self.updater = {}
+        self.available = ""
+        self.check_file = folder / "release-check.json"
+        self.checks = update.read(self.check_file, False) is True
+        self.check_due = 0
         self.pairing = Pairing(folder)
         self.sockets = []
         try:
@@ -364,6 +368,25 @@ class Host:
                 server.server_close()
             raise
         self.record = {"host": host, "port": port, "owner": vault.seal(self.key, "desktop-owner")}
+
+    def set_checks(self, enabled):
+        write_json(self.check_file, bool(enabled))
+        self.checks = bool(enabled)
+        self.check_due = 0
+
+    def check_release(self):
+        result = stable_release()
+        self.available = result["tag"] if result["newer"] else ""
+        self.check_due = time.monotonic() + 86400
+        return result
+
+    def background_checks(self):
+        while not self.stopping.wait(60):
+            if self.checks and time.monotonic() >= self.check_due:
+                try:
+                    self.check_release()
+                except Exception:
+                    self.check_due = time.monotonic() + 3600
 
     def active_aider(self):
         return core.session.aider_status()["active"]
@@ -388,6 +411,7 @@ class Host:
             from tray import Controls
             self.controls = Controls(self)
             self.controls.start()
+            threading.Thread(target=self.background_checks, daemon=True).start()
         for server in self.sockets:
             threading.Thread(target=server.serve_forever, daemon=True).start()
         path = self.folder / "running.json"

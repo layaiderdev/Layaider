@@ -78,6 +78,7 @@ function route(){
   document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('current', a.getAttribute('href') === '#' + page));
   document.getElementById('pageTitle').textContent = TITLES[page];
   Harbour.onPage(page);
+  pageControls(page);
   window.DeskPanel?.page();
   if (page === 'git') gitEnter();
   if (page === 'repos') reposEnter();
@@ -1539,7 +1540,96 @@ function repoFetch(url) {
   });
 }
 
+function desktopProjects(){
+  const lc=LayaControls, pinned=lc.read('pins',[]),recent=lc.read('recent',[]);
+  return REPO_CACHE.repos.map(r=>{
+    const a=window.LayaAttention?.info(r.path)||{},pin=pinned.includes(r.path);
+    return {key:r.path,title:(pin?'★ ':'')+r.name,sub:[r.branch,r.path].filter(Boolean).join(' · '),
+      detail:a.detail||'',current:r.path===REPO_CACHE.active,off:!r.available,
+      rank:pin?-2:recent.includes(r.path)?recent.indexOf(r.path):200,
+      groups:['Server',pin?'Pinned':'',recent.includes(r.path)?'Recent':'',a.review?'Review':'',a.sync?'Sync':'',a.problem||!r.available?'Issues':'']};
+  }).sort((a,b)=>a.rank-b.rank||a.title.localeCompare(b.title));
+}
+function repositoryPicker(){
+  const here=document.body.dataset.view||'status';
+  document.getElementById('repoList').hidden=true;
+  LayaControls.switcher(desktopProjects(),(item,dest)=>{
+    if(item.current){if(dest)location.hash=dest;return}
+    return switchRepo(item.key,dest||(LayaControls.read('follow',false)?'':here));
+  },[['manage','Manage',()=>location.hash='repos'],['folder','Add local folder',()=>{location.hash='repos';toggleRepoAddPanel(true)}],
+    ['clone','Clone GitHub',()=>{if(here==='sync'){const p=document.getElementById('githubSetup');if(p){p.open=true;const t=document.getElementById('ghTask');t.value='github-clone';t.dispatchEvent(new Event('change'));p.scrollIntoView()}}else Harbour.chooseGithub('clone')}],
+    ['refresh','Refresh',async()=>{await loadRepos();window.LayaAttention?.refresh('local');repositoryPicker()}]],document.getElementById('repoBtn'));
+}
+async function desktopEdit(file){
+  const repo=REPO_CACHE.active,epoch=repoEpoch;
+  const f=await repoFetch('/api/files/read?path='+encodeURIComponent(file)).then(r=>r.json());
+  if(epoch!==repoEpoch)return;
+  if(f.binary||f.truncated||!f.revision||typeof f.content!=='string')return filesToast('Open a UTF-8 file up to 256 KiB.',false);
+  const lc=LayaControls,d=lc.pop(file,repo),body=d.querySelector('section');
+  body.innerHTML='<textarea class="lc-code" aria-label="File contents" spellcheck="false"></textarea><div class="lc-bar">'+lc.button('save','Save working file',true)+lc.button('discard','Discard')+'</div>';
+  const area=body.querySelector('textarea');area.value=f.content;const initial=area.value;
+  lc.editorTools(area);
+  const leave=()=>{if(area.value===initial||confirm('Discard unsaved file edits?'))d.close()};
+  d.onclick=null;d.querySelector('header button').onclick=leave;
+  d.oncancel=e=>{e.preventDefault();leave()};
+  body.querySelector('[data-lc=discard]').onclick=leave;
+  body.querySelector('[data-lc=save]').onclick=async e=>{
+    const b=e.currentTarget;b.disabled=true;
+    try{
+      if(epoch!==repoEpoch||repo!==REPO_CACHE.active)throw Error('Active repository changed. Copy your draft before closing.');
+      const text=f.content.includes('\r\n')?area.value.replace(/\n/g,'\r\n'):area.value;
+      const r=await filesPost('save',{path:file,content:text,revision:f.revision},epoch);
+      if(!r?.ok)throw Error(r?.error||'Save failed. Check file changes and retain your draft.');
+      d.close();filesToast('Saved '+file,true);if(location.hash==='#files')loadFiles();window.LayaAttention?.refresh('local');
+      if(visible('fileLayer'))openWorkingFile(file);
+    }catch(error){const p=d.querySelector('[role=status]');p.hidden=false;p.textContent=error.message}
+    finally{b.disabled=false}
+  };
+}
+function openControls(tab,file='',ref=''){
+ const repo=REPO_CACHE.active,epoch=repoEpoch;
+ if(!repo)return gitToast('Choose a repository first.',false);
+ LayaControls.inspect({tab,name:repo,file,ref,edit:desktopEdit,
+  call:async args=>{
+    if(epoch!==repoEpoch)throw Error('Active repository changed. Reopen repository tools.');
+    const r=await fetch('/api/git/workbench',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...args,expectedRepo:repo})});
+    const result=await r.json();
+    if(!r.ok||!result.ok)throw Error(result.error||'Check the server version.');
+    return result;
+  },
+  refresh:async()=>{if(epoch===repoEpoch){window.LayaAttention?.refresh('local');route()}}
+ });
+}
+function pageControls(page){
+  const el=document.querySelector('.page[data-page="'+page+'"]');
+  if(!el||!['git','sync','files','repos','connections'].includes(page)||el.querySelector('.lc-desk'))return;
+  const bar=document.createElement('div');bar.className='lc-desk';
+  const lc=LayaControls;
+  bar.innerHTML=['files','compare','history','recovery'].map((k,i)=>lc.button(k,['Manage files','Compare','History','Recovery'][i])).join('')+
+    (page==='repos'?lc.toolbar('repos','<input type=search aria-label="Find repository" placeholder="Filter repositories"><select aria-label="Status"><option>All</option><option>Pinned</option><option>Recent</option><option>Review</option><option>Sync</option><option>Issues</option></select>')+
+    '<details><summary>View preferences</summary><label><input id="followSelection" type=checkbox '+(lc.read('follow',false)?'checked':'')+'> Open recommended task when switching from Home or Repositories</label></details>':'');
+  bar.onclick=e=>{if(e.target.dataset.lc)openControls(e.target.dataset.lc)};
+  el.prepend(bar);
+  if(page==='repos'){
+    lc.layout(el,page);
+    bar.querySelector('#followSelection').onchange=e=>lc.put('follow',e.target.checked);
+    bar.querySelector('[type=search]').oninput=filterProjects;
+    bar.querySelector('[aria-label=Status]').onchange=filterProjects;
+  }
+}
+function filterProjects(){
+ const root=document.querySelector('.page[data-page=repos]'),q=root.querySelector('.lc-bar input');
+ if(!q)return;
+ const filter=root.querySelector('[aria-label=Status]').value,items=desktopProjects();
+ for(const c of root.querySelectorAll('.repo-card')){
+  const row=items.find(r=>r.key===decodeURIComponent(c.dataset.path));
+  c.hidden=!(c.textContent.toLowerCase().includes(q.value.toLowerCase())&&(filter==='All'||row?.groups.includes(filter)));
+ }
+}
+
+
 function repoChanged(active) {
+  if(active)LayaControls.put('recent',[active,...LayaControls.read('recent',[]).filter(x=>x!==active)].slice(0,24));
   // Never reuse a file list, open action or staging decision across repositories,
   // even if both checkouts have the same filenames. Drop late responses by epoch.
   repoEpoch++;
@@ -1673,10 +1763,6 @@ async function loadRepos(openIfEmpty) {
       + envTag
       + '<span class="rbranch">' + (r.branch ? esc(r.branch) : '') + '</span></button>'
       + linkBtn
-      + '<button class="repodel" data-id="' + escAttr(rid) + '" data-path="' + pe
-      + '" data-avail="' + (r.available ? '1' : '0') + '" data-name="' + escAttr(r.name)
-      + '" title="' + (greyed ? 'remove from list' : 'delete this git')
-      + '" aria-label="' + (greyed ? 'remove from list' : 'delete this git') + '">×</button>'
       + '</div>';
   }).join('') || '<div class="gmuted">none found — type a path below to use or create one</div>';
   list.innerHTML = items
@@ -1692,20 +1778,13 @@ async function loadRepos(openIfEmpty) {
   list.querySelectorAll('.repolink').forEach(function (b) {
     b.addEventListener('click', function (e) { e.stopPropagation(); linkRepo(b.dataset.id, b.dataset.name); });
   });
-  list.querySelectorAll('.repodel').forEach(function (b) {
-    b.addEventListener('click', function (e) {
-      e.stopPropagation();
-      if (b.dataset.avail === '0') pruneRepo(b.dataset.id, b.dataset.name);          // other env: remove the entry
-      else deleteRepo(decodeURIComponent(b.dataset.path), b.dataset.name);           // here: de-init (.git removal)
-    });
-  });
   var input = document.getElementById('repoPathInput');
   document.getElementById('repoUseBtn').addEventListener('click', function () { if (input.value.trim()) switchRepo(input.value.trim()); });
   document.getElementById('repoNewBtn').addEventListener('click', function () { if (input.value.trim()) createRepo(input.value.trim()); });
   input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && this.value.trim()) switchRepo(this.value.trim()); });
   // Surface the picker only when explicitly asked (initial load) — never as a side
   // effect of a routine refresh (poll, settings toggle, post-action reload).
-  if (!found && openIfEmpty) list.hidden = false;
+  if (!found && openIfEmpty && !document.querySelector("dialog[open]")) repositoryPicker();
 }
 
 // Remove a roster entry (by id) that isn't reachable on this device — it belongs
@@ -1747,6 +1826,7 @@ function linkRepo(id, name) {
 
 async function switchRepo(p, destination) {
   if (repoChangeBusy) return;
+  if(p!==REPO_CACHE.active&&document.getElementById('commitMsg').value.trim()&&!confirm('Discard the unsaved commit message and switch repositories?'))return;
   repoChangeBusy = true;
   var res = await fetch('/api/repo', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }),
@@ -1756,7 +1836,7 @@ async function switchRepo(p, destination) {
     repoSelected(res.active);
     if(destination==='choose-account') Harbour.chooseGithub('setup', null, res.active);
     else if(destination){location.hash=destination;}
-    else if(['#repos','#status',''].includes(location.hash)){
+    else if(LayaControls.read('follow',false)&&['#repos','#status',''].includes(location.hash)){
       const scope=repoEpoch;
       const changed=await repoFetch('/api/git/changes').then(r=>r.json()).catch(()=>null);
       if(scope===repoEpoch&&['#repos','#status',''].includes(location.hash)&&changed?.repo){
@@ -1787,6 +1867,7 @@ async function switchRepo(p, destination) {
 
 async function createRepo(p) {
   if (repoChangeBusy) return;
+  if(p!==REPO_CACHE.active&&document.getElementById('commitMsg').value.trim()&&!confirm('Discard the unsaved commit message and switch repositories?'))return;
   repoChangeBusy = true;
   var res = await fetch('/api/repo/init', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }),
@@ -1838,7 +1919,7 @@ function forgetRepo(p, name) {
 }
 
 document.getElementById('repoBtn').addEventListener('click', function () {
-  var l = document.getElementById('repoList'); l.hidden = !l.hidden;
+  repositoryPicker();
 });
 document.addEventListener('click', function (e) {
   var w = document.querySelector('.repobar-wrap');
@@ -2072,7 +2153,9 @@ function repoCardHTML(r, active, s) {
       + '<button class="clink danger repo-act" data-act="deinit" data-path="' + pe + '" data-name="' + escAttr(r.name) + '" data-write>de-init</button>'
       + '</div>';
   }
-  return '<div class="repo-card' + (isActive ? ' active' : '') + (greyed ? ' greyed' : '') + '" data-path="' + pe + '">' + head + target + ctrls + '</div>';
+  return '<div class="repo-card' + (isActive ? ' active' : '') + (greyed ? ' greyed' : '') + '" data-path="' + pe + '">' + head +
+    (greyed?'':'<div class="lc-bar">'+['files','git','sync','pin'].map(k=>'<button data-path="'+pe+'" class="repo-act" data-act="'+k+'">'+(k==='pin'?(LayaControls.read('pins',[]).includes(r.path)?'★ Unpin':'☆ Pin'):k==='git'?'Git':k==='files'?'Files':'Sync')+'</button>').join('')+'</div>')+
+    '<details><summary>Details &amp; actions</summary>'+ target + ctrls + '</details></div>';
 }
 
 function renderReposTab() {
@@ -2088,6 +2171,7 @@ function renderReposTab() {
     : '<div class="gmuted">No repositories yet. <b>Add</b> one above (an existing folder, or create a new git).</div>';
   body.innerHTML = '<div class="repo-section"><div class="card-h">Repositories <span class="gmuted">' + repos.length + '</span></div>' + cards + '</div>';
   wireReposTab(body);
+  filterProjects();
   window.LayaAttention?.paint();
 }
 
@@ -2097,6 +2181,10 @@ function wireReposTab(body) {
       var act = b.getAttribute('data-act');
       var p = decodeURIComponent(b.getAttribute('data-path'));
       var name = b.getAttribute('data-name') || '';
+      if (act==='pin'){
+        const pins=LayaControls.read('pins',[]);LayaControls.put('pins',pins.includes(p)?pins.filter(x=>x!==p):[p,...pins]);renderReposTab();return;
+      }
+      if(['files','git','sync'].includes(act)){if(p===REPO_CACHE.active)location.hash=act;else switchRepo(p,act);return}
       if (act === 'account') {
         if (p === REPO_CACHE.active) Harbour.chooseGithub('setup', null, p);
         else switchRepo(p, 'choose-account');
@@ -3851,12 +3939,15 @@ async function openWorkingFile(file, gotoLine) {
     added: fvParseAdded(diffText), pendingJump: gotoLine || 0,
   };
   body.innerHTML =
+    '<div class="lc-bar"><button id="lcEdit">Edit text</button><button id="lcCompare">Compare / restore</button></div>'+
     metaEditHTML(file, FV.meta)
     + '<div class="fvtabs"><button class="fvtab" data-fvmode="diff">Diff</button><button class="fvtab current" data-fvmode="content">Content</button></div>'
     + fvToolbarHTML()
     + '<div class="outlinesec" id="fvOutline" hidden></div>'
     + '<div id="fvMain"></div>'
     + '<div class="cdactions" id="fvDanger"></div>';
+  document.getElementById('lcEdit').onclick=()=>desktopEdit(file);
+  document.getElementById('lcCompare').onclick=()=>openControls('compare',file);
   wireViewerCommon();
   document.getElementById('fvActions').innerHTML = fvQuickActionsHTML(FV.meta);
   document.getElementById('fvActions').querySelectorAll('[data-qa]').forEach(function (b) {
