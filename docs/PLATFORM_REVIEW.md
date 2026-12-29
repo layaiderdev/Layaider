@@ -1,4 +1,4 @@
-# Platform review · 2026.12.29.1
+# Platform review · 2026.12.30.1
 
 ## Start with the copy you want to change
 
@@ -14,7 +14,7 @@ The source label matters. **Last fetch** is a local comparison. **GitHub** means
 2. Quick staging includes tracked modifications and deletions and Git-visible new files. Git evaluates the working copy of .gitignore even before it is staged. A pending ignore rule does not untrack a previously committed file. Review tracked sensitive files separately. Credential filename protection is a safety check and cannot detect every secret.
 3. Existing staging wins. The shortcut will not expand a partial index into a blanket commit. Conflicts, protected files, integrity warnings and stale reviews need attention. A cancelled review or failed commit can leave files staged for inspection.
 4. Sync opens after a successful commit. Verify the displayed remote, branch, author and saved account. Preview the push or pull. A divergent history needs review before continuing. No background process publishes work.
-5. On Android, **Repositories → Check all projects** compares phone file contents against the selected GitHub branch using saved phone connections. Local checks can run separately. Phone commits remain in local history. They are independent of the GitHub commits created when publishing files. Review differences in both directions before applying. The phone keeps ignored files outside the selection and requires the existing extra confirmation to include them.
+5. On Android, **Repositories → Check all** checks GitHub tips for tracked copies. Fetch to refresh ahead and behind counts. Legacy file links still compare file contents.
 
 ## Windows updates
 

@@ -382,7 +382,34 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return
 
+    def _with_copy(self, handler):
+        # Scope a managed working copy to this request. No persistent selection.
+        keys = self.headers.get_all("X-Layaider-Copy", [])
+        if not keys:
+            return handler()
+        if not self._origin_ok() or keys != ["1"]:
+            return self._source_changed()
+        path = urlparse(self.path).path
+        if not (path.startswith(("/api/git/", "/api/files/", "/api/sync/")) or
+                path in ("/api/status", "/api/workcopy", "/api/scan")):
+            return self._source_changed()
+        try:
+            copy = unquote(self.headers.get("X-Layaider-Repo", ""), errors="strict")
+        except UnicodeError:
+            return self._source_changed()
+        if not copy or not self._matches_source(copy, required=True):
+            return self._source_changed()
+        with _MUTATION_LOCK:
+            if not any(r.get("path") == copy and r.get("available", True)
+                       for r in config.discover_repos()) or not config.is_git_repo(copy):
+                return self._source_changed()
+            with config.repository_snapshot(copy):
+                return handler()
+
     def do_GET(self):
+        return self._with_copy(self._get)
+
+    def _get(self):
         if not self._origin_ok():
             return self._send(403, "text/plain", b"forbidden")
         parsed = urlparse(self.path)
@@ -412,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Cannot check services. Check storage and repository access."}, 500)
         if path == "/api/ping":
             return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
-                               "unifiedVersion": 1, "activeRepo": config.active_repo(),
+                               "unifiedVersion": 1, "copyVersion": 1, "activeRepo": config.active_repo(),
                                "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
         if path == "/api/update/status":
             return self._json({"version": update.VERSION, "environment":update.environment(), "pid": os.getpid(), **update.status(config.state_dir())})
@@ -564,6 +591,9 @@ class Handler(BaseHTTPRequestHandler):
         self._serve_static(path)
 
     def do_POST(self):
+        return self._with_copy(self._post)
+
+    def _post(self):
         if not self._origin_ok():
             return self._send(403, "text/plain", b"forbidden")
         path = urlparse(self.path).path

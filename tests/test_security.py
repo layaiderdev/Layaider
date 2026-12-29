@@ -919,6 +919,27 @@ class StaticServerTests(unittest.TestCase):
         self.assertEqual(core.sh(["git", "diff", "--cached", "--name-only"]), "safe.txt")
 
     @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_client_copy_does_not_replace_the_active_repository(self):
+        a, b, other = [self.tmp / name for name in ("a","mobile + β","outside")]
+        for path in (a, b, other):
+            _init_repo(path)
+        config.set_active(str(b))
+        config.set_active(str(a))
+        self.assertEqual(self._api("ping", {})[1]["copyVersion"], 1)
+        scope = self._guard(b, **{"X-Layaider-Copy":"1"})
+        self.assertEqual(self._api("status",scope)[1]["activeRepo"],str(b))
+        self.assertEqual(self._api("files/new",scope,{"path":"here.txt"})[0],200)
+        self.assertTrue((b / "here.txt").exists())
+        self.assertFalse((a / "here.txt").exists())
+        self.assertEqual(self._api("files/new",scope,{"expectedRepo":str(a),"path":"there.txt"})[0],409)
+        self.assertEqual(self._api("repo",scope,{"path":str(b)})[0],409)
+        self.assertEqual(self._api("status",{**scope,"X-Layaider-Boot":"0"})[0],409)
+        with mock.patch.object(config,"discover_repos",return_value=[{"path":str(a)}]):
+            self.assertEqual(self._api("status",scope)[0],409)
+        self.assertEqual(self._api("ping",{})[1]["activeRepo"],str(a))
+        self.assertEqual(config.active_repo(),str(a))
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
     def test_unified_guard_serializes_concurrent_browser_selection(self):
         a, b = self.tmp / "a", self.tmp / "b"
         for path in (a, b):
@@ -1881,6 +1902,32 @@ class GithubSetupTests(unittest.TestCase):
         self.assertIsNone(state["preferredId"])
         self.assertEqual(state["targetBranch"], "main")
         self.assertEqual(gitmod.do_sync("prefer-connection", request)[0], 409)
+
+    @unittest.skipUnless(HAVE_GIT, "git not available")
+    def test_assign_connection_for_managed_copy_and_reject_stale_review(self):
+        a, b = [self.tmp / name for name in ("desktop","phone")]
+        for path in (a,b):
+            _init_repo(path)
+        config.set_active(str(a))
+        _, saved = gitmod.do_sync("connection-save",{"label":"Account"})
+        c = gitmod._profile(saved["id"])
+        data = dict(connectionId=c["id"],revision=c["revision"],expectedRepo=str(b),previous=None)
+        with config.repository_snapshot(str(b)):
+            self.assertEqual(gitmod.do_sync("assign-profile",dict(data,revision="wrong"))[0],409)
+            self.assertEqual(gitmod.do_sync("assign-profile",data)[0],200)
+            self.assertEqual(gitmod.do_sync("assign-profile",data)[0],409)
+            self.assertEqual(gitmod.git_sync_status()["preferredId"],c["id"])
+            remote = "https://github.com/example/project.git"
+            _git(["remote","add","origin",remote],b)
+            spec = dict(owner="example",repo="project",host="github.com",method="https",remoteName="origin",branch="main",connectionId=None)
+            gitmod._save_target(spec,{},str(b))
+            request = {**spec, **data}
+            with mock.patch.object(gitmod,"_remote_heads",return_value=("main",{},None)):
+                self.assertEqual(gitmod.do_sync("assign-profile",dict(request,owner="other"))[0],409)
+                self.assertEqual(gitmod.do_sync("assign-profile",request)[0],200)
+                self.assertEqual(gitmod.do_sync("assign-profile",request)[0],409)
+        self.assertEqual(config.active_repo(),str(a))
+        self.assertIsNone(gitmod.git_sync_status()["preferredId"])
 
     @unittest.skipUnless(HAVE_GIT, "git not available")
     def test_preference_is_local_and_deleted_id_cannot_be_rebound(self):

@@ -154,6 +154,10 @@ final class RepoFolder {
         return result;
     }
 
+    boolean hasGit(String name) throws IOException {
+        for(Node entry:children(project(name))) if(entry.name.equalsIgnoreCase(".git"))return true;
+        return false;
+    }
     private Node project(String name) throws IOException {
         single(name);
         Node n = child(root, name);

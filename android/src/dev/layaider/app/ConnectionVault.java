@@ -46,7 +46,7 @@ final class ConnectionVault {
         return new JSONObject(prefs.getString(id,""));
     }
     private JSONObject metadata(String id,JSONObject r) throws Exception {
-        return new JSONObject().put("id",id).put("login",r.getString("login")).put("label",r.getString("label"));
+        return new JSONObject().put("id",id).put("login",r.getString("login")).put("label",r.getString("label")).put("githubId",r.optString("githubId","")).put("name",r.optString("name",""));
     }
     JSONObject profile(String id) throws Exception {
         return metadata(id,record(id));
@@ -71,7 +71,7 @@ final class ConnectionVault {
             if(!other.equals(id)&&record(other).getString("label").equalsIgnoreCase(label))
                 throw new IOException("Name this connection separately or select the saved connection to replace its token.");
         if(id.isEmpty()) id=UUID.randomUUID().toString();
-        JSONObject r=new JSONObject().put("login",login).put("label",label);
+        JSONObject r=new JSONObject().put("login",login).put("label",label).put("githubId",u.getString("githubId")).put("name",u.optString("name",""));
         try {
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE,key(true));
@@ -82,6 +82,16 @@ final class ConnectionVault {
         } catch(Exception e){
             throw new IOException("Could not save the token. Check Android Keystore and free storage, then retry.");
         }
+        return metadata(id,r);
+    }
+    JSONObject verify(String id) throws Exception {
+        JSONObject r=record(id);
+        JSONObject u=new Hub("layaiderdev/Layaider","",unlock(id,r)).verifiedUser();
+        if(!r.getString("login").equalsIgnoreCase(u.getString("login"))||
+           !r.optString("githubId",u.getString("githubId")).equals(u.getString("githubId")))
+            throw new IOException("GitHub account changed. Review this connection.");
+        r.put("githubId",u.getString("githubId")).put("name",u.optString("name",""));
+        if(!prefs.edit().putString(id,r.toString()).commit())throw new IOException("Could not save verified profile.");
         return metadata(id,r);
     }
     JSONObject exportVerified(String id,String expected) throws Exception {

@@ -11,7 +11,7 @@ import java.util.zip.*;
 /**
  * App-owned, standard bare Git repository for an Android working folder.
  * Only reads loose objects and refs created here. Never imports a user-supplied
- * .git, executes hooks, or reads repository config. Network sync is independent.
+ * .git, executes hooks, or reads repository config. GitWire imports verified objects without executing repository content.
  * The caller stages a complete snapshot and handles reviewed SAF writes.
  */
 final class PhoneGit {
@@ -50,7 +50,7 @@ final class PhoneGit {
         } finally { Files.deleteIfExists(tmp); }
     }
 
-    private static String hex(byte[] bytes) {
+    static String hex(byte[] bytes) {
         StringBuilder out = new StringBuilder(bytes.length*2);
         for (byte b : bytes) out.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
         return out.toString();
@@ -67,12 +67,12 @@ final class PhoneGit {
         return value != null && value.length()==40 && value.matches("[0-9a-f]{40}");
     }
 
-    private static String checkedId(String value) throws IOException {
+    static String checkedId(String value) throws IOException {
         if (!isId(value)) throw new IOException("Invalid Git object ID.");
         return value;
     }
 
-    private static String validBranch(String name) throws IOException {
+    static String validBranch(String name) throws IOException {
         if (name == null || name.length()>180 || !name.matches("[A-Za-z0-9_][A-Za-z0-9_.\\-/]*")
                 || name.equalsIgnoreCase("HEAD") || name.contains("..") || name.matches("[a-fA-F0-9]{40}"))
             throw new IOException("Use a branch name such as main or feature/changes.");
@@ -188,7 +188,7 @@ final class PhoneGit {
         return root.resolve("objects").resolve(id.substring(0,2)).resolve(id.substring(2));
     }
 
-    private String put(String type,byte[] body) throws Exception {
+    String put(String type,byte[] body) throws Exception {
         byte[] header=utf8(type+" "+body.length+"\0");
         String id=objectId(header,body);
         Path path=objectPath(id);
@@ -209,7 +209,7 @@ final class PhoneGit {
         return id;
     }
 
-    private byte[] read(String id,String type) throws Exception {
+    byte[] read(String id,String type) throws Exception {
         Path path=objectPath(id);
         if (!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)) throw new IOException("Missing Git object "+id);
         try (DataInputStream input=new DataInputStream(new InflaterInputStream(Files.newInputStream(path)))) {
@@ -241,7 +241,7 @@ final class PhoneGit {
         return left.length-right.length;
     };
 
-    private String writeTree(Map<String,String> paths) throws Exception {
+    private String writeTree(Map<String,String> paths,String prefix,Set<String> executable) throws Exception {
         Map<String,String> entries=new TreeMap<>(TREE_ORDER);
         Map<String,Map<String,String>> children=new HashMap<>();
         for (Map.Entry<String,String> item:paths.entrySet()) {
@@ -252,11 +252,11 @@ final class PhoneGit {
                     .put(name.substring(slash+1),item.getValue());
         }
         for (Map.Entry<String,Map<String,String>> sub:children.entrySet())
-            entries.put(sub.getKey(),writeTree(sub.getValue()));
+            entries.put(sub.getKey(),writeTree(sub.getValue(),prefix+sub.getKey(),executable));
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         for (Map.Entry<String,String> entry:entries.entrySet()) {
             String key=entry.getKey();
-            String field=key.endsWith("/")?"40000 "+key.substring(0,key.length()-1):"100644 "+key;
+            String field=key.endsWith("/")?"40000 "+key.substring(0,key.length()-1):(executable.contains(prefix+key)?"100755 ":"100644 ")+key;
             out.write(utf8(field+"\0"));
             out.write(unhex(entry.getValue()));
         }
@@ -269,16 +269,28 @@ final class PhoneGit {
             throw new IOException("Invalid UTF-8 filename: "+path);
     }
 
+    private Set<String> executables(String id) throws Exception {
+        Set<String> modes=new HashSet<>();
+        if(!id.isEmpty())traverse(revision(id).tree,"",new TreeMap<>(),null,modes);
+        return modes;
+    }
     private String snapshot(Map<String,byte[]> files) throws Exception {
+        return snapshot(files,executables(head()));
+    }
+    private String snapshot(Map<String,byte[]> files,Set<String> modes) throws Exception {
         WorkspaceFiles.validateAll(files);
         for (String path:files.keySet()) eligible(path);
         Map<String,String> ids=new TreeMap<>();
         for (Map.Entry<String,byte[]> item:files.entrySet()) ids.put(item.getKey(),put("blob",item.getValue()));
-        return writeTree(ids);
+        return writeTree(ids,"",modes);
     }
 
     private void traverse(String tree,String prefix,Map<String,String> paths,Map<String,Integer> pack) throws Exception {
+        traverse(tree,prefix,paths,pack,null);
+    }
+    private void traverse(String tree,String prefix,Map<String,String> paths,Map<String,Integer> pack,Set<String> exec) throws Exception {
         if (pack!=null && pack.put(tree,2)!=null) return;
+        Set<String> entries=new HashSet<>();
         byte[] data=read(tree,"tree");
         for (int i=0;i<data.length;) {
             int j=i;
@@ -286,15 +298,17 @@ final class PhoneGit {
             if (j+21>data.length) throw new IOException("Incomplete Git tree entry.");
             String field=new String(data,i,j-i,StandardCharsets.UTF_8);
             boolean folder=field.startsWith("40000 ");
-            if (!folder && !field.startsWith("100644 ")) throw new IOException("Unsupported file mode in phone history.");
+            if (!folder && !field.startsWith("100644 ") && !field.startsWith("100755 ")) throw new IOException("Unsupported file mode in phone history.");
+            if(!Arrays.equals(utf8(field),Arrays.copyOfRange(data,i,j)))throw new IOException("Unsupported filename encoding.");
             String part=field.substring(folder?6:7);
-            if (part.contains("/")) throw new IOException("Invalid Git tree entry.");
+            if (!entries.add(part)||part.contains("/")) throw new IOException("Invalid Git tree entry.");
             String path=prefix+part;
             WorkspaceFiles.validate(path);
             String id=hex(Arrays.copyOfRange(data,j+1,j+21));
-            if (folder) traverse(id,path+"/",paths,pack);
+            if (folder) traverse(id,path+"/",paths,pack,exec);
             else {
                 eligible(path);
+                if(exec!=null&&field.startsWith("100755 "))exec.add(path);
                 if (pack!=null) pack.put(id,3);
                 if (paths!=null && (paths.put(path,id)!=null || paths.size()>WorkspaceFiles.COUNT))
                     throw new IOException("Invalid number of files in phone history.");
@@ -385,9 +399,12 @@ final class PhoneGit {
     }
 
     List<String[]> history(int limit) throws Exception {
-        String id=head();
+        return historyBetween(head(),"",limit);
+    }
+    List<String[]> historyBetween(String id,String exclude,int limit) throws Exception {
+        Set<String> skip=exclude.isEmpty()?Collections.emptySet():ancestors(exclude,new HashMap<>());
         List<String[]> rows=new ArrayList<>();
-        if (id.isEmpty() || limit<1) return rows;
+        if (id.isEmpty() || skip.contains(id) || limit<1) return rows;
         Map<String,Revision> revisions=new LinkedHashMap<>();
         PriorityQueue<String> queue=new PriorityQueue<>((a,b)->Long.compare(
                 Long.parseLong(revisions.get(b).seconds),Long.parseLong(revisions.get(a).seconds)));
@@ -397,7 +414,7 @@ final class PhoneGit {
             String next=queue.remove();
             Revision c=revisions.get(next);
             rows.add(new String[]{next,c.subject,c.author,c.seconds});
-            for (String parent:c.parents) if (!revisions.containsKey(parent)) {
+            for (String parent:c.parents) if (!skip.contains(parent)&&!revisions.containsKey(parent)) {
                 revisions.put(parent,revision(parent));
                 queue.add(parent);
             }
@@ -419,7 +436,7 @@ final class PhoneGit {
         return result;
     }
 
-    private String mergeBase(String left,String right) throws Exception {
+    String mergeBase(String left,String right) throws Exception {
         Map<String,List<String>> graph=new HashMap<>();
         Set<String> common=ancestors(left,graph);
         common.retainAll(ancestors(right,graph));
@@ -429,7 +446,7 @@ final class PhoneGit {
         return best.iterator().next();
     }
 
-    private Map<String,byte[]> combine(String base,String left,String right) throws Exception {
+    Map<String,byte[]> combine(String base,String left,String right) throws Exception {
         Map<String,String> before=fileIds(base), ours=fileIds(left), theirs=fileIds(right);
         SortedSet<String> paths=new TreeSet<>();
         paths.addAll(before.keySet()); paths.addAll(ours.keySet()); paths.addAll(theirs.keySet());
@@ -462,7 +479,11 @@ final class PhoneGit {
             String base=mergeBase(expectedHead,right);
             if (base.equals(right)) return expectedHead;
             Map<String,byte[]> preview=combine(base,expectedHead,right);
-            String id=base.equals(expectedHead)?right:record(snapshot(preview),
+            Set<String> modes=executables(expectedHead),before=executables(base),incoming=executables(right);
+            for(String path:preview.keySet())if(modes.contains(path)==before.contains(path)){
+                if(incoming.contains(path))modes.add(path);else modes.remove(path);
+            }
+            String id=base.equals(expectedHead)?right:record(snapshot(preview,modes),
                     Arrays.asList(expectedHead,right),message,name,email);
             update(HEADS+branch(),id);
             return id;
@@ -553,6 +574,70 @@ final class PhoneGit {
                 traverse(c.tree,"",null,objects);
             }
             target.write(utf8(header.append('\n').toString()));
+            writePack(target,objects);
+        }
+    }
+    boolean hasCommit(String id)throws Exception{
+        return Files.isRegularFile(objectPath(id))&&Files.exists(root.resolve("verified").resolve(checkedId(id)));
+    }
+    void validateHistory(String id)throws Exception{
+        if(!hasCommit(id)){
+            Map<String,Integer> objects=reachable(id,Collections.emptySet());
+            for(Map.Entry<String,Integer> entry:objects.entrySet())if(entry.getValue()==3)read(entry.getKey(),"blob");
+            atomic(root.resolve("verified").resolve(id),utf8(id));
+        }
+    }
+    private Map<String,Integer> reachable(String tip,Set<String> skip)throws Exception{
+        Map<String,Integer> objects=new LinkedHashMap<>();
+        Deque<String> queue=new ArrayDeque<>();queue.add(tip);
+        while(!queue.isEmpty()){
+            String id=queue.remove();
+            if(skip.contains(id)||objects.put(id,1)!=null)continue;
+            Revision c=revision(id);queue.addAll(c.parents);
+            traverse(c.tree,"",null,objects);
+            if(objects.size()>MAX_HISTORY)throw new IOException("Use desktop Git for this history.");
+        }
+        return objects;
+    }
+    int[] counts(String remote)throws Exception{
+        Map<String,List<String>> graph=new HashMap<>();
+        Set<String> local=head().isEmpty()?new HashSet<>():ancestors(head(),graph);
+        Set<String> other=remote.isEmpty()?new HashSet<>():ancestors(remote,graph);
+        int a=local.size(),b=other.size();local.retainAll(other);
+        return new int[]{a-local.size(),b-local.size(),local.size()};
+    }
+    Set<String> outgoingPrivate(String old)throws Exception{
+        Set<String> known=old.isEmpty()?Collections.emptySet():ancestors(old,new HashMap<>());
+        Set<String> protectedFiles=new TreeSet<>();
+        for(String id:ancestors(head(),new HashMap<>()))if(!known.contains(id)){
+            for(String path:fileIds(id).keySet())if(WorkspaceFiles.privatePath(path))protectedFiles.add(path);
+        }
+        return protectedFiles;
+    }
+    void packForPush(OutputStream target,String old,String head)throws Exception{
+        synchronized(LOCK){
+            checkHead(head);
+            if(!old.isEmpty()&&counts(old)[1]!=0)throw new IOException("Non-fast-forward push blocked. Pull or merge first.");
+            Set<String> known=old.isEmpty()?Collections.emptySet():reachable(old,Collections.emptySet()).keySet();
+            Map<String,Integer> outgoing=reachable(head,known);
+            outgoing.keySet().removeAll(known);
+            writePack(target,outgoing);
+        }
+    }
+    void track(String repoId,String branch,String tip)throws IOException{
+        if(!repoId.matches("[0-9]+"))throw new IOException("Invalid GitHub repository ID.");
+        String ref="refs/remotes/github-"+repoId+"/"+validBranch(branch);
+        if(tip.isEmpty())Files.deleteIfExists(root.resolve(ref));else update(ref,tip);
+    }
+    void fastForward(String expected,String next,String name)throws Exception{
+        synchronized(LOCK){
+            checkHead(expected);validBranch(name);
+            if(expected.isEmpty())setBranch(name);
+            else if(!branch().equals(name)||counts(next)[0]!=0)throw new IOException("Pull needs a fast-forward. Review divergent history first.");
+            if(!next.isEmpty())update(HEADS+name,next);
+        }
+    }
+    private void writePack(OutputStream target,Map<String,Integer> objects)throws Exception{
             MessageDigest checksum=MessageDigest.getInstance("SHA-1");
             DataOutputStream out=new DataOutputStream(new DigestOutputStream(target,checksum));
             out.writeBytes("PACK"); out.writeInt(2); out.writeInt(objects.size());
@@ -564,7 +649,6 @@ final class PhoneGit {
             out.flush();
             target.write(checksum.digest());
             target.flush();
-        }
     }
 
     byte[] bundle() throws Exception {

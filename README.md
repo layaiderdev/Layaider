@@ -1,6 +1,6 @@
 # Layaider
 
-## Layaider 2026.12.29.1
+## Layaider 2026.12.30.1
 
 **Account & devices** in Connections or Repositories opens the optional encrypted vault. See [account security and deployment](docs/ACCOUNTS.md) first. Use disposable tokens until the new service has been independently reviewed. Local workflows do not require a cloud account.
 
@@ -17,7 +17,7 @@ Use the repository name in the header to search or switch working copies while k
 
 See the [workspace and update guide](docs/WORKSPACE_CONTROLS.md) for staging comparisons, backups, Windows tray updates and the optional stopped-service updater for Termux or Debian.
 
-- **Phone** — Open **Repositories → Account** next to a folder or **Connections → Phone connections** and pick a folder. Tap **Use for** next to the saved login. Git and Sync also offer the account picker. In Sync choose **Review push**, enter the GitHub owner and repository, check the branch and login, compare files and confirm. Editing the target keeps the login selected.
+- **Phone** · Choose **Repositories → Account** or the profile icon. Verify older connections once to match GitHub IDs. Choose the working copies to associate. **Commit & review push** shows the outgoing branch and destination before publication.
 - **Desktop and server** — Choose an account in Repositories, Connections or Sync before the first commit. For a local repository without a remote, save the account, then validate the GitHub URL in Sync. For an existing remote, validate and connect to apply the new account. A saved preference alone never authorises a push.
 - **Clone** — Pick the account in the clone form or start from a saved connection. Phone and server credentials stay in separate stores. Public access is read only.
 
@@ -39,7 +39,7 @@ For manual releases only, set the Actions repository variable `LAYAIDER_AUTO_REL
 
 ## Saved GitHub connections
 
-- **Android phone projects** — In **Connections → Phone connections**, add a named account or choose **Add and save a token** during a review. GitHub verifies the login before Android saves it. Applying a link, pull or push remembers the selection for the project. Both Android workspace views use the same encrypted store.
+- **Android phone projects** · Use **Connections → Accounts & working copies** for saved GitHub credentials. Choose an author for one commit, follow the verified profile or save an override. Back up a token explicitly to use it through the encrypted vault on another installation.
 - **Server projects** — Use **GitHub accounts** to save one HTTPS connection per identity, then choose it when linking or cloning. Leaving the token blank during edits keeps it. Replace it or select **Forget stored token** to clear it. Account lists never reveal saved values.
 - **Chrome** — Pair once with Windows. The browser stores its encrypted pairing separately from the GitHub credentials on the server. Clearing site data requires pairing again.
 - **Setup & recovery** — Open Tools on the phone or Home on the server for setup commands, version checks, service startup order, encrypted storage diagnostics, Git backups and GitHub workflow status. Back up committed history before a major sync. Restore to a new folder and separately preserve uncommitted work.
@@ -61,7 +61,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.29.1
+## Harbour · 2026.12.30.1
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -69,7 +69,7 @@ Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
 
 | Where you work | Where your changes go |
 | --- | --- |
-| **Phone** | Edit files in Android storage and commit offline to Git history stored in the app. Sync can exchange selected working files with GitHub. |
+| **Phone** | Edit files in Android storage and commit offline to Git history stored in the app. Clone branches, fetch, pull and push commits with their IDs preserved. |
 | **Server** | Work in a separate checkout managed by the optional Python service. Use its Git history, remotes and saved connections. |
 
 Start with **Repositories** and choose Documents for the default
@@ -80,9 +80,7 @@ in **Settings → Colours & themes**.
 
 **Keep two backups for phone projects.** Before renaming or moving a project,
 clearing app data or uninstalling, use **Export ZIP** for working files and
-**Export bundle** for Git history after the first commit. A phone GitHub push
-creates new commits on GitHub from selected files. Your local branches and
-stashes stay on the device.
+**Export bundle** for Git history after the first commit. A push publishes the selected branch and its ancestors. Stashes and uncommitted work stay on the device. For an older file-only link, use **Fetch** to check ancestry or **Clone alongside** to preserve the original files.
 
 The [Android workspace guide](docs/ANDROID_WORKSPACE.md) covers setup, copying
 files from a laptop, moving from Debian, backups and transferring work between
@@ -91,7 +89,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.29.1` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.30.1` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

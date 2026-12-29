@@ -1,18 +1,16 @@
-# Layaider on Android · 2026.12.29.1
+# Layaider on Android · 2026.12.30.1
 
-## Choose a login before publishing
+## Accounts and working copies
 
-Use **Repositories → Account** beside a phone folder, or **Connections → Phone connections** and choose a folder. Tap **Use for** on the desired login. This works offline with a previously saved account, even before GitHub has a repository. Only the connection ID is stored against the folder. **Clear selection** keeps the target. **Forget** removes the login from the phone and leaves affected folders needing a new selection.
+Open the profile icon or **Connections → Accounts & working copies**. Review a connection without switching the active repository. Verify older HTTPS accounts once to match them by GitHub numeric ID. Two credentials for the same login can have different permissions. When exactly one credential matches in the other location you can assign both locations in one review. Only checked copies change. Review each result, especially if a server was offline or access was denied.
 
-In **Sync → Review push**, check the login, enter `owner/repo` and leave the branch blank for the GitHub default. Compare, select files, enter a commit message and confirm. The phone publishes working files as a separate GitHub commit. A GitHub token needs access to that repository and Contents write permission. The commit author on the phone is a separate setting.
-
-For a new copy use **Clone with this account** in Phone connections or **Get from GitHub** in Repositories. Confirm the login on the review before creating the folder. A public clone can be assigned a login later in Git or Sync. Server working copies use the server’s own connections.
+To publish a first commit, choose **Assign copies**, select the repository and review the proposed author. The saved account authenticates GitHub operations. The author name and email go into commits. Existing author overrides remain until you change them. Use **Commit identity → Follow account** on the phone to return to the verified profile. A connection can be assigned before a remote exists.
 
 The signed APK opens directly into Harbour. Use **Repositories** to choose a project, **Files** to edit it, **Git** to record changes and **Sync** to exchange them. The location label tells you which copy you are using.
 
 | Label | Working files | Git history | GitHub |
 | --- | --- | --- | --- |
-| **Phone** | A folder you select in Android Files | Stored privately in the app | Exchange selected working files with GitHub |
+| **Phone** | A folder you select in Android Files | Stored privately in the app | Git clone, fetch, pull, merge and push |
 | **Server** | A checkout managed by the optional local service | The checkout's own Git repository | Fetch, pull and push using its Git remote and connection |
 
 You can work on phone projects with the server and Aider both off. GitHub transfers need internet access. Installing the APK leaves existing Termux and Debian installations alone.
@@ -28,11 +26,11 @@ Use a local storage provider that can read, create, replace and delete files. So
 
 ### Bring over an existing project
 
-Back up the original checkout including `.git`. Check for local commits, unpushed branches, stashes and untracked work. Phone projects skip any existing `.git` directory and start an independent history. To keep working with an existing Git history, use a server checkout or desktop Git.
+Back up the original checkout including its Git metadata. Export both a ZIP and a bundle from existing phone projects. Keep the original folder in place.
 
-- **GitHub is current.** Download the branch's working files into a new project. Make a first phone commit to record that starting point.
-- **Your laptop or Debian copy is ahead.** Import its working files into a new project. Compare them with GitHub before publishing. Keep credentials, signing keys and personal configuration outside the project.
-- **You have an updated ZIP or folder.** Open the existing project, back it up and import the changes. For an archive with one outer folder, check whether to remove that wrapper. Review additions and replacements. Missing paths stay on disk.
+- If GitHub is current, choose **Get from GitHub**, check the login, remote, branch and new folder, then confirm. An empty GitHub repository starts with its default branch and no commits.
+- If a phone project already has history, use **Fetch** to compare it with GitHub. Use **Pull** on clean, behind copies or **Push commits** on ahead copies. A new empty remote can accept the existing phone history.
+- If the histories are unrelated or a separate checkout already has a .git directory, use **Clone alongside**. Optionally overlay eligible source files as uncommitted edits. Check for missing files separately, because the overlay never infers deletions. Review, commit and push from the new copy. This preserves the old history in the source folder and its exported bundle.
 
 ## Record work offline
 
@@ -70,20 +68,17 @@ Check the files and history before retiring the old copy. Compare your working Z
 
 ## Sync a phone project with GitHub
 
-**Phone sync compares working files.** A push creates new commits on GitHub from the files you select, including uncommitted edits. A pull writes selected files to your phone. Neither action transfers phone commits, branches or stashes. Switching phone branches does not switch the linked GitHub target.
+1. Open **Sync** and select the connection and branch. Leave the branch blank for the GitHub default. Confirm **Fetch** to save the target and comparison. **Create private repository** requires a separate confirmation. GitHub permissions and branch rules still apply.
+2. **Pull** applies a clean fast-forward. Save or stash uncommitted edits first. A pre-pull branch protects existing commits. **Merge** supports divergent related histories with non-conflicting file changes. Use desktop Git for conflicts or complex histories.
+3. Use **Git** to commit selected changes. Untracked files follow the working .gitignore. **Commit & review push** makes the commit immediately and opens a separate publication review. Cancelling publication leaves the commit on the phone.
+4. **Push commits** sends the reviewed branch history, including earlier versions and deletions. Check the account, destination and outgoing commits. Protected paths in outgoing history require extra confirmation. Never publish secrets. There is no force push. If confirmation times out, fetch before retrying.
+5. Use **File exchange · legacy** only for a selective file transfer. It can create a separate GitHub commit and requires another fetch.
 
-1. Enter `owner/repository` or a GitHub.com HTTPS URL. Leave the branch blank for the default or choose an existing branch. Public downloads can be anonymous. For private access or a push, select the saved account or add a token. Verify the login, repository and branch in the review. The phone commit author and GitHub account are independent.
-2. For an empty GitHub repository, use its default branch and add files locally. You can also confirm creation of an empty private repository under your personal account. Creation sends no files. A first push of multiple files creates two commits. If interrupted, inspect GitHub before retrying.
-3. If another device changed the project, back up your work and review a pull first. A difference can represent edits on either side. Choose only the files to add or replace. Commit the resulting phone changes if you want a local checkpoint.
-4. Review a push and check every selected path and the commit message before confirming. This flow does not delete files, merge conflicting edits or force-push. If the branch changed or a review expired, compare again.
-
-Use GitHub **Contents** read access for private downloads and write access to publish. Workflow changes and creating repositories require additional permissions. Branch rules still apply. Phone Git and GitHub push read root and nested `.gitignore` files in the working folder. Open **Ignored files** to see the matching rule or Layaider’s private-file exclusion. **Select all** skips these files. To include one, select it individually, confirm the listed overrides, then confirm the commit or push. An override lasts for that operation. Published credentials can remain in Git history.
-
-Gitignore patterns apply to untracked files. The phone commit checks the current phone branch, and a push checks the destination GitHub branch. Layaider’s private-file exclusions still require explicit review for subsequent changes. Local repository limits apply when reading the working folder, including ignored files. Laptop-wide Git exclusions and files inside `.git` are outside the phone workspace.
+Git objects live in app storage. The GitHub transport fetches one branch with its history. The phone supports ordinary files and executable modes, portable branch names, up to 2,000 files, 8 MiB per file, 24 MiB per checkout and 32 MiB per pack. Use the server for larger histories, symlinks, submodules and complex merges. Only enable a server you trust. The matching service scopes normal Git, file and sync operations to the selected client copy. Advanced tools can still require a shared selection and ask before changing it.
 
 ## Connect the optional server
 
-Use the matching **2026.12.29.1** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
+Use the matching **2026.12.30.1** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
 
 **Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 
@@ -109,7 +104,7 @@ Use the matching **2026.12.29.1** service for this APK. Follow [setup](SETUP.md)
 
 ### Setup and saved phone connections
 
-In **Connections → Phone connections**, save a name and token for each login. Separate names can use different scopes for the same login. After a successful review, link or apply to remember the connection. Selecting public read sends no credential. Editing the target keeps the account selected. Check the displayed login before applying. Replacing a saved token must preserve its verified GitHub login. Forget removes it across local projects. Server connections stay separate.
+Use **Accounts & working copies** to add a named Android connection or manage server profiles. Public read access sends no token. Restoring a credential from **Account & devices** requires explicit selection. Revoke access in GitHub to disable a token everywhere.
 
 Open **Tools → Open setup** to configure and export settings, copy installation commands, launch an installed Termux service or check dependencies. The Android launch option needs Termux and permission to run its fixed launcher. You can always run the command manually. See [the setup guide](SETUP.md#startup-and-recovery).
 

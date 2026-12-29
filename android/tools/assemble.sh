@@ -16,9 +16,11 @@ out="$RUNNER_TEMP/layaider-output"
 javac --release 8 -encoding UTF-8 -d "$work/policy" \
     android/src/dev/layaider/app/UpdatePolicy.java android/tests/UpdatePolicyTest.java \
     android/src/dev/layaider/app/WorkspaceFiles.java android/tests/WorkspaceFilesTest.java \
-    android/src/dev/layaider/app/PhoneGit.java android/tests/PhoneGitTest.java
+    android/src/dev/layaider/app/PhoneGit.java android/tests/PhoneGitTest.java \
+    android/src/dev/layaider/app/GitWire.java android/tests/GitWireTest.java
 java -cp "$work/policy" dev.layaider.app.WorkspaceFilesTest
 java -cp "$work/policy" dev.layaider.app.PhoneGitTest
+java -cp "$work/policy" dev.layaider.app.GitWireTest
 java -cp "$work/policy" dev.layaider.app.UpdatePolicyTest "$version" "$code"
 python3 android/tools/release.py --stage "$work/assets"
 cp "$work/assets/service.zip" "$out/Layaider-Service-v$version.zip"

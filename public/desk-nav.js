@@ -27,7 +27,7 @@ const describe={
   aider:'Set up models, provider keys and launch blueprints. You can configure Aider before starting it.',
   live:'Start a blueprint in a server repository or return to a running Aider session.',
   chathistory:'Read conversations stored with a server checkout. Aider can be stopped.',
-  accounts:'Manage GitHub connections stored on this server. Use Phone connections for accounts saved on Android.',
+  accounts:'Manage GitHub profiles across working copies.',
   servers:'Manage and monitor services configured on the connected host.',
   security:'Review the server’s scan scope and authorisations. Opening this page does not start a scan.',
   system:'Inspect resource usage, processes and storage on the connected host.',
@@ -47,6 +47,7 @@ function state(key,s){
     if(!s.working)return blocked('Choose copy','Open a phone or server repository in Repositories first. A phone copy works with the server off.');
     return open();
   }
+  if(key==='accounts'&&s.phone)return open('Profiles');
   if(!isTool(key))return open();
   if(!s.enabled)return blocked('Server off','Enable the Layaider connection and start the service on the same device. Your phone projects remain available.');
   if(!s.online)return blocked('Offline','The service did not respond. Check that Layaider is running and that the port matches the one shown at startup.');
@@ -103,7 +104,7 @@ function checks(key,s){
 }
 function roadmap(k){
   if(['aider','live','chathistory'].includes(k))return 'Open Setup to install Aider. Add a model and provider key in Aider, then choose a saved blueprint in Live.';
-  if(k==='accounts')return 'Server accounts are managed separately. Choose Phone connections for local GitHub work.';
+  if(k==='accounts')return 'Match verified identities and choose connections per copy.';
   return 'Open Setup to configure Termux or Debian, check versions and manage startup.';
 }
 function details(key,s){

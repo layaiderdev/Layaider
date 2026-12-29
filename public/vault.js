@@ -306,7 +306,7 @@ function describe(r){
  if(r.conflict)s.push('conflicts');
  if(r.issue)s.push(r.issue);
  else if(r.checking||r.stale)s.push('remote status uncertain');
- else if(r.different!=null)s.push(r.different+' different',r.remoteOnly+' only on GitHub');
+ else if(!r.tracked&&r.different!=null)s.push(r.different+' different',r.remoteOnly+' only on GitHub');
  else if(r.ahead!=null&&r.behind!=null)s.push(r.ahead+' ahead',r.behind+' behind');
  else s.push(r.action||'comparison unavailable');
  return s.join(' · ')
@@ -334,7 +334,7 @@ async function visit(item,copy){
  if(!r&&list.some(x=>x.slug.toLowerCase()===item.slug.toLowerCase()))fail('Repository identity changed. Review the remote manually.');
  if(!r&&!confirmText('Open Clone here for '+item.slug+'? Check the branch, destination and GitHub login before downloading.'))return;
  close();
- if(android)return phone().visit(r?.name,item.slug,item.branch);
+ if(android)return phone().visit(r?.name,item.slug,item.branch,r?.serverPath);
  if(r)return window.switchRepo(r.path,'sync');
  window.Harbour.chooseGithub('clone',null,null,item.slug)
 }

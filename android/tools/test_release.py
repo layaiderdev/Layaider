@@ -130,6 +130,7 @@ class ReleaseTests(unittest.TestCase):
             assert.equal(DeskNav.sidebar(s,'home').includes('data-go="'+k+'"'), k!=='bashrc');
           }
           for(const k of ['files','git','sync'])assert(access(k));
+          s.phone=true; assert(access('accounts')&&!access('serverGit')); s.phone=false;
           s.enabled=s.online=s.compatible=true;
           s.status={aider:{active:false}};
           assert(!access('live')&&!access('aider'));

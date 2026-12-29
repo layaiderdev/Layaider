@@ -52,10 +52,10 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
           'Initialize and open', async () => opened(await post('repo/init',{path:folder})));
       });
   }
-  async function github(clone,choose=false) {
+  async function github(clone,choose=false,connection=null) {
     const s = clone ? {} : await api('sync/status');
     const t = s.target?.host?.toLowerCase()==='github.com' ? s.target : null;
-    const preferred = t?.connectionId ?? s.preferredId;
+    const preferred = connection ?? t?.connectionId ?? s.preferredId;
     const saveOnly = choose && !s.target && !s.remote;
     const profiles = (await post('sync/connection-list')).connections
       .filter(c => (c.host || 'github.com').toLowerCase() === 'github.com' && ['ssh','https'].includes(c.method) && Number.isInteger(c.id))
@@ -138,7 +138,7 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
       join(changes.untracked,file => change(file,false,true));
     return head('Git',path(),server()) +
       card(changes.branch, hint(count(changes)) + actions(btn('svc-branches','Branches'),
-        btn('svc-identity','Commit identity'),more('serverGit','Git tools'))) +
+        btn('profiles','GitHub account'),btn('svc-identity','Commit identity'),more('serverGit','Git tools'))) +
       '<div class="grid"><div class="stack">' +
       (changes.reports?card('File integrity review',changes.reports.map((r,i)=>
         row(i?'Staged for commit':'Working files',FileReview.summary(r),btn('svc-integrity','Review','link',i))).join('')):
@@ -166,7 +166,7 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
     const s = await api('sync/status');
     if (!s.name || !s.email) return identity(s);
     if (!before.staged.length) throw new Error('Stage files before committing.');
-    prompt('Commit on ' + before.branch, row(path(),author(s),server()) +
+    prompt('Commit on ' + before.branch, row(path(),author(s),server()) + row('GitHub',s.connectionLabel||s.preferredLabel||'No saved connection') +
       '<details><summary>'+before.staged.length+' staged files</summary>'+join(before.staged,item => row(item.file,item.add == null ? 'Binary' : '+' + item.add + '  −' + item.del))+'</details>' +
       field('svc-message','Commit message'), 'Commit staged files', async () => {
         const message = required('svc-message','a commit message');
@@ -284,7 +284,7 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
         await reload();
         return commit();
       case 'svc-new': return init();
-      case 'svc-clone': return github(true);
+      case 'svc-clone': return github(true,false,arg?Number(arg):null);
       case 'svc-account': return github(false,true);
       case 'svc-setup': return github(false);
       case 'svc-advanced': close(); return advanced(arg);

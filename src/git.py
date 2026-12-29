@@ -593,7 +593,7 @@ def write_auths(auths):
 
 
 def _profiles(rows):
-    fields = ("id", "host", "username", "method", "label", "sshKey", "name", "email", "revision", "identityPref")
+    fields = ("id", "host", "username", "method", "label", "sshKey", "name", "email", "revision", "identityPref", "githubId")
     return [dict({k: c[k] for k in fields if k in c}, hasToken=bool(c.get("credential"))) for c in rows]
 
 
@@ -1672,6 +1672,7 @@ def _do_sync(action, body):
             if fields["username"] and fields["username"].casefold()!=profile["login"].casefold():
                 return 400, {"ok":False,"error":"This token belongs to a different GitHub login."}
             fields["username"]=profile["login"]
+            fields["githubId"]=str(profile.get("id") or "")
         cid = body.get("id")
         existing = next((c for c in conns if c.get("id") == cid), None) if cid is not None else None
         if cid is not None and not existing:
@@ -1682,6 +1683,8 @@ def _do_sync(action, body):
                 return 400, {"ok": False, "error": "Enter a new token or forget the saved token before changing host, account or method."}
             if body.get("forgetToken"):
                 existing.pop("credential", None)
+            if token or body.get("forgetToken"):
+                existing.pop("githubId", None)
             existing.update(fields)
             if token:  # empty token on edit keeps the stored one
                 existing["token"] = token
@@ -1700,6 +1703,49 @@ def _do_sync(action, body):
         cid = body.get("id")
         write_auths([c for c in read_auths() if c.get("id") != cid])
         return 200, {"ok": True, "connections": _profiles(read_auths())}
+
+    if action == "verify-profile":
+        cid = body.get("connectionId")
+        conn = _connection(cid) if type(cid) is int else None
+        if not conn or conn.get("host","").lower() != "github.com" or conn.get("method") != "https" or not conn.get("token"):
+            return 400, {"ok":False, "error":"Select an HTTPS GitHub account with a token."}
+        who, issue = _github_api("/user", conn["token"])
+        if issue or not who or not who.get("id") or (conn.get("username") and
+                conn["username"].casefold() != who["login"].casefold()):
+            return 409, {"ok":False,"error":"Check this account’s GitHub login and token."}
+        rows = read_auths()
+        match = next(row for row in rows if row["id"] == cid)
+        match["githubId"] = str(who["id"])
+        write_auths(rows)
+        return 200, {"ok": True, "login": who["login"], "githubId": str(who["id"])}
+
+    if action == "assign-profile":
+        cwd = _repo_key()
+        cid = body.get("connectionId")
+        profile = _profile(cid) if type(cid) is int else None
+        if (not cwd or cwd != body.get("expectedRepo") or not _is_work_tree() or not profile
+                or profile.get("revision") != body.get("revision") or profile.get("host","").lower() != "github.com"):
+            return 409, {"ok":False,"error":"Refresh the repository and saved GitHub connection."}
+        data = read_targets_all()
+        entry = data.get(cwd) or {}
+        target = _default_target(entry)
+        if not target:
+            return _do_sync("prefer-connection", body)
+        if (target.get("connectionId") != body.get("previous") or "previous" not in body or
+                any(body.get(key) != target.get(key) for key in ("owner","repo","remoteName","branch")) or
+                target.get("host","").lower() != "github.com" or target.get("method") != profile.get("method")):
+            return 409, {"ok":False,"error":"Target changed or transport differs. Review GitHub setup in Sync."}
+        url = _build_url(target, target["owner"], target["repo"])
+        remote = target["remoteName"]
+        if (not valid_remote_name(remote) or sh(["git","remote","get-url",remote],cwd=cwd) != url or
+                sh(["git","remote","get-url","--push","--all",remote],cwd=cwd) != url):
+            return 409, {"ok":False,"error":"Check the fetch and push addresses in Sync before assigning this account."}
+        code, result = _setup_remote("target-test", body)
+        if not result.get("ok"):
+            return code, result
+        target["connectionId"] = cid
+        write_targets_all(data)
+        return 200, {"ok":True}
 
     if action == "prefer-connection":
         # A local preference is never a credential source for an unverified remote.
@@ -1741,7 +1787,7 @@ def _do_sync(action, body):
                 "repoName": Path(key).name,
                 "count": len(targets),
                 "preferredId": preferred, "preferredLabel": preferred_conn.get("label") if preferred_conn else None,
-                "default": ({"owner": dt.get("owner"), "repo": dt.get("repo"),
+                "default": ({"host":dt.get("host"), "method":dt.get("method"), "owner": dt.get("owner"), "repo": dt.get("repo"),
                              "branch": dt.get("branch"), "remoteName": dt.get("remoteName"),
                              "connectionId": dt.get("connectionId")} if dt else None),
                 "connectionId": (dt.get("connectionId") if dt else None),
@@ -2157,5 +2203,5 @@ def vault_connection(body):
         if any(r.get("label")==item["label"] for r in records):
             return {"error":"That label is already in use. Choose a different name to preserve the existing connection."}
         code,result=do_sync("connection-save",dict(label=item["label"],username=login,token=token,host="github.com",
-                            name=item["name"],email=item["email"],method="https"))
+                            name=item["name"],email=item["email"],method="https",verifyGithub=True))
         return {"ok":True} if code==200 else {"error":"Cannot save connection."}

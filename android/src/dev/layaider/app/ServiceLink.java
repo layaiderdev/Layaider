@@ -8,6 +8,7 @@ import org.json.*;
 
 /** Narrow loopback client for the signed UI. Never a general URL or credential proxy. */
 final class ServiceLink {
+    private final boolean copy;
     private final String host, boot, repo;
 
     ServiceLink(JSONObject a) throws Exception {
@@ -15,6 +16,7 @@ final class ServiceLink {
         if(port<1||port>65535) throw new IOException("Invalid server port.");
         host="http://127.0.0.1:"+port;
         boot=a.optString("boot","");
+        copy=a.optBoolean("scoped",false);
         repo=a.optString("active","");
     }
 
@@ -23,7 +25,7 @@ final class ServiceLink {
         "sync/status","sync/branches","sync/incoming","sync/outgoing","update/status","themes","themes/read"));
     private static final Set<String> WRITE = new HashSet<>(Arrays.asList(
         "maintenance","update/check","attention","git/workbench","git/stage-reviewed","repo","repo/init","files/save","git/stage","git/unstage","git/commit","git/integrity","sync/preview","sync/apply",
-        "sync/fetch","sync/create","sync/switch","sync/connection-list","sync/prefer-connection","sync/github-clone","sync/github-setup",
+        "sync/fetch","sync/create","sync/switch","sync/connection-list","sync/targets-all","sync/verify-profile","sync/assign-profile","sync/prefer-connection","sync/github-clone","sync/github-setup",
         "sync/identity","sync/target-test","sync/target-save","themes","aider/input","aider/interrupt","aider/exit","update/preview","update/apply"));
 
     static String encode(String v) throws IOException {return URLEncoder.encode(v,"UTF-8").replace("+","%20");}
@@ -35,7 +37,7 @@ final class ServiceLink {
             JSONArray connections=result.getJSONArray("connections"),safe=new JSONArray();
             for(int i=0;i<connections.length();i++){
                 JSONObject entry=connections.getJSONObject(i),item=new JSONObject();
-                for(String key:Arrays.asList("id","label","hasToken","username","host","method","name","email"))
+                for(String key:Arrays.asList("id","label","hasToken","username","host","method","name","email","githubId","revision"))
                     if(entry.has(key))item.put(key,entry.get(key));
                 safe.put(item);
             }
@@ -71,7 +73,8 @@ final class ServiceLink {
             c.setUseCaches(false);
             c.setRequestProperty("Accept","application/json");
             c.setRequestProperty("Origin",host);
-            if(scoped||body!=null) {
+            if(copy)c.setRequestProperty("X-Layaider-Copy","1");
+            if(copy||scoped||body!=null) {
                 c.setRequestProperty("X-Layaider-Boot",boot);
                 c.setRequestProperty("X-Layaider-Repo",encode(repo));
             }

@@ -211,7 +211,7 @@ final class Hub {
 
     JSONObject verifiedUser() throws Exception {
         JSONObject u=get("/user");
-        return new JSONObject().put("login",u.getString("login")).put("githubId",u.getString("id"));
+        return new JSONObject().put("login",u.getString("login")).put("githubId",u.getString("id")).put("name",u.isNull("name")?"":u.optString("name",""));
     }
     String login() throws Exception {
         if (token.isEmpty()) return "";
@@ -237,6 +237,18 @@ final class Hub {
         return sha(object);
     }
 
+    GitWire wire() throws IOException {return GitWire.github(repo,token);}
+    Snapshot gitInfo() throws Exception {
+        String user = login();
+        JSONObject info = get(endpoint);
+        String canonical = info.getString("full_name");
+        if (!repo.equalsIgnoreCase(canonical)) throw new Problem("The repository has moved. Check its new name.");
+        String id = info.getString("id");
+        String defaultBranch = info.getString("default_branch");
+        String target = branch.isEmpty() ? defaultBranch : branch;
+        checkBranch(target);
+        return new Snapshot(canonical,id,target,"",user,"",new Files());
+    }
     Snapshot inspect() throws Exception {
         String user = login();
         JSONObject info = get(endpoint);

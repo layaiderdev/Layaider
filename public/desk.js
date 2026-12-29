@@ -84,7 +84,7 @@ function close(){
   if(modal.open)modal.close();
   modal.replaceChildren();
   creation=null;
-  if(plan){plan=null;rpc('cancelPlan').catch(()=>{});}
+  if(plan||gitApproval){gitApproval=null;plan=null;rpc('cancelPlan').catch(()=>{});}
 }
 function dialog(title,html,footer=''){
   modal.innerHTML='<div><div class="head"><h2 id="modalTitle">'+E(title)+'</h2>'+icon('close','Close','x')+'</div>'+html+
@@ -199,7 +199,7 @@ async function checkProjects(live,serverOnly=false){
     if($('checkNote'))$('checkNote').textContent='Checking '+r.path;
     try{
       const v=await rpc('overview',{...phoneRef(r.path,null),online:live&&!only(key)});
-      const sync=only(key)||!v.linked?'':live?v.issue?'Check GitHub again':[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
+      const sync=only(key)||!v.linked?'':v.tracked?gitCounts(v):live?v.issue?'Check GitHub again':[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
       overview.set(key,{changes:v.changes,sync,issue:v.issue||(only(key)?'Local only':!v.linked?'No remote':live?'Compared just now':'Local check · remote status may be stale')});
     }catch{overview.set(key,{issue:'Folder unavailable'});}
   }
@@ -234,8 +234,14 @@ function chrome(){
     pill('GitHub',!navigator.onLine?'offline':recent?'checked':'—',navigator.onLine&&recent?'on':'',selected?'sync':'services');
 }
 async function apiAt(ctx,path,body){
+  if(ctx.copyVersion){
+    const scoped=!!ctx.active&&/^(git\/|files\/|sync\/|status$|workcopy|scan$)/.test(path);
+    ctx={...ctx,scoped,active:scoped?ctx.active:ctx.global};
+    if(!scoped&&body&&'expectedRepo' in body&&['repo/init','repo'].includes(path))body={...body,expectedRepo:ctx.active};
+  }
   if(native)return rpc('api',{...ctx,path,body});
   const headers={Accept:'application/json'};
+  if(ctx.scoped)headers['X-Layaider-Copy']='1';
   if(ctx.boot){headers['X-Layaider-Boot']=ctx.boot;headers['X-Layaider-Repo']=encodeURIComponent(ctx.active);}
   const init={headers,cache:'no-store',redirect:'error'};
   if(body!==undefined){headers['Content-Type']='application/json';init.body=JSON.stringify(body);init.method='POST';}
@@ -245,7 +251,7 @@ async function apiAt(ctx,path,body){
   return data;
 }
 function availability(){
-  return {enabled,online,compatible,status,active:online?server.active:'',working:!!ready(),serverCopy:!!ready()&&!isPhone()};
+  return {phone:native,enabled,online,compatible,status,active:online?server.active:'',working:!!ready(),serverCopy:!!ready()&&!isPhone()};
 }
 function accessInfo(key){
   const s=availability(),state=navigation.state(key,s);
@@ -272,10 +278,18 @@ function accessInfo(key){
 }
 async function enterPanel(key,allowShell=false){
   const old=server;
+  if(key==='accounts')required(active()&&status?.capabilities?.panelVersion,'Connect a compatible server first.');
   if(online&&enabled)await probe(true);
   const gate=navigation.state(key,availability());
+  if(key==='accounts')required(active()&&status?.capabilities?.panelVersion,'Reconnect to the server.');
   if(!gate.open&&!(key==='live'&&allowShell&&gate.label==='Check Aider'))return accessInfo(key);
   if(navigation.forRepo.includes(key)&&!same(old,server))return accessInfo(key);
+  if((navigation.forRepo.includes(key)||['aider','live'].includes(key))&&server.copyVersion&&server.active!==server.global){
+    required(server.active,'Select a working copy first.');
+    if(!confirm('Advanced tools use a shared server repository. Set it to '+server.active+' for all clients?'))return;
+    await apiAt(server,'repo',{path:server.active});await probe();
+    required(server.global===server.active,'Server selection changed. Review again.');
+  }
   const tab=nav[key][2];
   if(native)return rpc('advanced',{port:number,tab,panel:true});
   location.assign('/?panel=1#'+tab);
@@ -334,19 +348,22 @@ function remember(r){
   if(!r)return;
   save('recent',[ident(),...load('recent',[]).filter(k=>k!==ident())].slice(0,24));
 }
+let scopedPath;
 async function probe(heartbeat=false){
   clearTimeout(healthTimer);
   const seq=++healthSeq,port=number;
-  if(!enabled){online=false;waiting=false;status=null;checked=0;aider=null;bound=null;compatible=false;chrome();return;}
+  if(!enabled){scopedPath=undefined;online=false;waiting=false;status=null;checked=0;aider=null;bound=null;compatible=false;chrome();return;}
   waiting=true;if(!online)chrome();
   try{
     const p=await apiAt({port},'ping');
     const ctx={port,active:p.activeRepo||'',boot:String(p.boot||''),version:p.version};
+    ctx.global=ctx.active;ctx.copyVersion=p.copyVersion||0;
+    if(ctx.copyVersion)ctx.active=scopedPath??(selected?.kind==='server'&&selected.site===String(port)?selected.path:ctx.global);
     required(p.ok===true&&p.version&&p.boot,'Unrecognised server.');
     const modern=!!ctx.boot&&p.unifiedVersion>=1;
     const scan=modern&&(!heartbeat||!same(server,ctx)||!online||Date.now()-lastCatalogue>90000);
     const [repos,details]=modern?await Promise.all([
-      scan?apiAt({port},'repos').catch(()=>null):null,apiAt({port},'status').catch(()=>null)]):[null,null];
+      scan?apiAt({port},'repos').catch(()=>null):null,apiAt(ctx.copyVersion?ctx:{port},'status').catch(()=>null)]):[null,null];
     if(seq!==healthSeq)return;
     // Keep a reachable server distinct from incomplete or obsolete checks.
     const changed=details&&((details.boot!=null&&String(details.boot)!==ctx.boot)||
@@ -358,7 +375,7 @@ async function probe(heartbeat=false){
     if(scan&&Array.isArray(repos?.repos)){
       lastCatalogue=Date.now();
       cached=save('servers.'+port,(repos.repos||[]).map(r=>({path:r.path,branch:r.branch})));
-      if(ctx.active&&!cached.some(r=>r.path===ctx.active))cached.unshift({path:ctx.active});
+      if(ctx.global&&!cached.some(r=>r.path===ctx.global))cached.unshift({path:ctx.global});
     }
   }catch(_){
     if(seq!==healthSeq)return;
@@ -390,10 +407,14 @@ async function select(path,destination){
   required(was.port===ctx.port&&was.boot===ctx.boot,'Server restarted. Review the repository list again.');
   if(ctx.active!==path){
     required(ctx.active===was.active,'The server selection changed. Refresh and select the intended copy.');
-    await apiAt(ctx,'repo',{path});
+    if(ctx.copyVersion)scopedPath=path;
+    else{
+      if(!confirm('Older service. Change the shared server selection for all clients to '+path+'?'))return;
+      await apiAt(ctx,'repo',{path});
+    }
     await probe();
   }
-  required(active()&&server.boot===ctx.boot&&server.active===path,'The server could not confirm the selected repository.');
+  required(active()&&server.boot===ctx.boot&&server.active===path&&(!ctx.copyVersion||status),'The server could not confirm the selected repository.');
   bound={...server};svc=service(bound);
   remember({kind:'server',path,site:String(number)});
   close();const row=overview.get(ident());
@@ -436,17 +457,23 @@ function serverInfo(){
 if(native)window.phoneVault={
  call:rpc,
  async projects(live){
-  await directory();required(dir.label&&!folderError,'Choose the phone repository folder first.');
+  await directory();required(!folderError,'Check phone storage.');
   const list=[];
   for(const name of dir.folders){
    const ref=phoneRef(name,null),key=keyOf({kind:'phone',site:dir.workspace,path:name});
    if(only(key))continue;
    const s=await rpc('overview',{...ref,online:live});
-   if(s.linked)list.push({...s,name,path:key,source:s.issue?'Unknown':live?'GitHub files':'Local check',checked:live&&!s.issue?Math.floor(Date.now()/1000):0});
+   if(s.linked)list.push({...s,name,path:key,source:s.issue?'Unknown':live?s.tracked?'GitHub commits':'GitHub files':'Local check',checked:live&&!s.issue?Math.floor(Date.now()/1000):0});
+  }
+  if(active()){
+   const ctx={...server},reports=await apiAt(ctx,'attention',{mode:live?'refresh':'local'});
+   for(const r of reports.repos)if(!r.localOnly&&r.slug)list.push({...r,serverPath:r.path,name:leaf(r.path),
+     path:keyOf({kind:'server',site:ctx.port,path:r.path}),source:'Server · '+(r.source||'Last check')});
   }
   return list
  },
- async visit(name,slug,branch){
+ async visit(name,slug,branch,serverPath){
+  if(serverPath)return select(serverPath,'sync');
   await directory();
   if(name){await choosePhone(name,'sync');return}
   if(!dir.label){await navigate('repos');return}
@@ -454,9 +481,9 @@ if(native)window.phoneVault={
  }
 };
 function services(){
-  return '<button type="button" class="lv-open" data-vault>Account &amp; devices</button>'+head('Connections','Phone projects work independently of these services.',btn('refresh','Recheck','','','reset'))+
+  return '<button type="button" class="lv-open" data-vault>Account &amp; devices</button>'+head('Connections','Accounts, working copies and optional services.',btn('refresh','Recheck','','','reset'))+
     grid(serverInfo()+card('GitHub',row(githubCheck?'Last checked '+new Date(githubCheck).toLocaleTimeString():'Check a repository in Sync',github||'No account checked this session.','','link')+
-      (native?'<p>Android saves tokens in encrypted storage on this phone. Server connections are managed separately.</p>'+btn('phoneAccounts','Phone connections'):'')+actions(active()&&server.active?btn('svc-account','Account for '+leaf(server.active)+' · Server'):'',go('sync','Open Sync','primary'),toolLink('accounts','GitHub accounts')))+
+      actions(btn('profiles','Accounts & working copies','primary'),go('sync','Open Sync'),active()?btn('advancedAccounts','Server profiles','link'):''))+
       (native?card('Service software','<p>Save the bundled service or check for a new signed release.</p>'+actions(go('updates','Updates'),toolLink('serviceSettings','Server settings'))):''),
       card('Access checks',navigation.details('services',availability())+
         actions(toolLink('aider','Aider setup'),toolLink('live','Live'),go('tools','All tools')),checked?small('Checked '+new Date(checked).toLocaleTimeString()):''));
@@ -495,7 +522,7 @@ function projectItems(){
     const key=keyOf(r),state=overview.get(key)||{},current=key===ident(),pin=pins.includes(key);
     return {key,project:r,title:(pin?'★ ':'')+leaf(r.path),current,pin,off:r.kind==='server'&&!active(),
       sub:keys[r.kind]+' · '+(r.branch||(current&&isPhone()?summary?.branch:'')||'')+' '+(r.kind==='phone'?dir.label:r.path),
-      detail:labelFor(overview.get(key)),rank:pin?-2:recent.includes(key)?recent.indexOf(key):100,
+      detail:[copyLabel(linksByKey.get(key)||{}),labelFor(overview.get(key))].filter(Boolean).join(' · '),rank:pin?-2:recent.includes(key)?recent.indexOf(key):100,
       groups:['All',keys[r.kind],pin?'Pinned':'',recent.includes(key)?'Recent':'',state.changes?'Review':'',state.sync?'Sync':'',
         (state.issue&&/error|failed|unavailable|check the|denied|missing/i.test(state.issue))?'Issues':'']};
   }).sort((a,b)=>a.rank-b.rank||a.title.localeCompare(b.title));
@@ -507,33 +534,51 @@ function repoRows(recentOnly=false){
       return `<article class="lc-project"><div><button class="plain grow" data-act="choose" data-arg="${E(key)}">
         <span class="marker">${I(r.kind)}</span><span class="grow"><b>${E(leaf(r.path))} ${chosen?'✓':''}</b>
         <small>${E(keys[r.kind]+(r.branch?' · '+r.branch:'')+' · '+(off?'Offline':i.detail||'Check status'))}</small></span></button>
-        ${recentOnly?'':(r.kind==='phone'?btn('phoneAccounts','Account','link',r.path):!off&&r.path===server.active?btn('svc-account','Account','link'):'')+
+        ${recentOnly?'':btn('copyProfile','Account','link',key)+
           '<button class="icon star" aria-label="'+(pin?'Unpin':'Pin')+'" data-act="pin" data-arg="'+E(key)+'">'+(pin?'★':'☆')+'</button>'}</div>
         ${recentOnly?'':'<details><summary>Details &amp; actions</summary>'+small(i.sub)+
         actions(...['files','git','sync'].map(k=>btn('jump-'+k,nav[k][0],'',key)),chosen?btn('workbench','Compare','','compare')+btn('workbench','Backups','','recovery'):'',
         r.kind==='phone'?btn('duplicate','Duplicate','link',r.path):toolLink('serverRepos','Manage on server'),btn('only',only(key)?'Enable Sync reminders':'Set local only','',key),btn('reminders','Reminders','',key))+'</details>'}</article>`;
     }).join('');
 }
+function linkedGroups(){
+  const groups=new Map();
+  for(const r of linksByKey.values()){
+    if(!r.slug)continue;
+    const name=r.slug.toLowerCase();
+    if(!groups.has(name))groups.set(name,[]);
+    groups.get(name).push(r);
+  }
+  const matches=[...groups.values()].filter(rows=>rows.length>1);
+  if(!matches.length)return '';
+  return '<details class="card"><summary>Shared GitHub destinations · '+matches.length+'</summary>'+
+    small('Grouped by owner and repository name. Each copy keeps its own branch, account and pending changes.')+
+    matches.map(rows=>card(rows[0].slug,rows.map(r=>row(keys[r.kind]+' · '+leaf(r.path),
+       [r.ref,r.saved?.label,labelFor(overview.get(r.key))].filter(Boolean).join(' · '),
+       actions(btn('jump-git','Git','link',r.key),btn('jump-sync','Sync','link',r.key)))).join(''))).join('')+'</details>';
+}
 function repos(){
-  const buttons=[];
+  const buttons=[btn('profiles','Accounts & working copies')];
   if(native)buttons.push('<button data-vault>Account &amp; devices</button>');
   if(native&&dir.label)buttons.push(btn('new','New on phone','primary','','plus'),btn('hub','Get from GitHub','','get','down'),btn('import','Import','','new','folder'));
   if(active())buttons.push(btn('svc-new','New on server'),btn('svc-clone','Clone on server'),toolLink('serverRepos','Add existing'));
   const filters=['All','Pinned','Recent','Review','Sync','Issues',...(native?['Phone']:[]),'Server'];
   return '<div class="lc-head"><h1>Repositories</h1>'+btn('projectActions','＋ Add')+btn('checkProjects','Check all','primary')+'</div>'+
-    (native&&!dir.label?setupPhone():'')+
+    (native&&!dir.label?setupPhone():'')+linkedGroups()+
     LC.toolbar('repos','<input id="findRepo" type="search" aria-label="Find a project" placeholder="Find a project" value="'+E(query)+'"><select aria-label="Filter repositories" id="repoFilter">'+opts(filters.map(k=>[k,k]))+'</select>')+
     '<small id="checkNote" role="status"></small><div id="repoList" class="lc-list">'+(repoRows()||small('No matching repositories.'))+'</div>'+
     card('Manage repositories',actions(...buttons,btn('checkLocal','Local changes'))+
-      small('Phone checks compare files. Server checks compare commits. No changes are applied.')+
+      small('Git checks compare commits. File links compare working files. No changes are applied.')+
       check('followWork','Open the recommended task when selecting a project',load('followWork',false)))+
     grid(serverInfo(),copyTools());
 }
 async function pickProject(){
   await directory();
+  await readDirectory();
   const actOn=(id,arg)=>()=>run(()=>act(id,arg));
   LC.switcher(projectItems(),(item,destination)=>run(()=>act(destination?'jump-'+destination:'choose',item.key)),[
     ['manage','Manage',()=>run(()=>navigate('repos'))],
+    ['accounts','Accounts',actOn('profiles')],
     ['add','＋ Add or clone',actOn('projectActions')],
     ['refresh','Refresh',actOn('refresh')]
   ],$('switcher'));
@@ -549,15 +594,6 @@ function workbench(tab,file='',ref=''){
 }
 function toolStrip(){
   return '<div class="lc-desk">'+[['files','Manage files'],['compare','Compare'],['history','History'],['recovery','Recovery']].map(([id,label])=>btn('workbench',label,'',id)).join('')+'</div>';
-}
-function profile(){
-  const p=load('profile.'+ident(),{});
-  return field('author','Author name',p.author||'')+field('email','Author email',p.email||'','email')+small('Stored for this phone project. This is separate from your GitHub login.');
-}
-function readProfile(){
-  const author=value('author').trim(),email=value('email').trim();
-  required(author&&email,'Enter a commit author and email.');
-  return save('profile.'+ident(),{author,email});
 }
 function history(list){
   return list.map(([sha,msg,author,seconds])=>'<div class="history"><code>'+E(short(sha))+'</code><h3>'+E(msg)+'</h3>'+small(author+' · '+new Date(+seconds*1000).toLocaleString())+btn('compareCommit','Compare / restore','link',sha)+'</div>').join('');
@@ -675,20 +711,101 @@ function phoneGit(){
     (s.changes.length&&s.head?actions(btn('stash','Stash changes')):small('Stash pending changes after a first commit.')));
   return head('Git',locationText(),badge(s.branch))+
     grid(changes+card('Commit history',history(s.history)||small('No phone commits yet.'),btn('bundle','Export bundle','link','',null,!s.head)),
-    card('GitHub',phoneIdentity())+branches+stashes+hint('Phone commits stay in app storage. Export a bundle for a Git backup. Sync publishes selected working files as a separate GitHub commit.'));
+    card('GitHub',phoneIdentity())+branches+stashes+hint('Git history lives in app storage. Use Sync to publish commits or export a Git bundle before moving the folder.'));
 }
 function phoneSync(){
-  const s=summary;
+  const s=summary,l=s.link||{};
+  const action=(id,label,style='')=>btn('wire',label,style,id);
+  const target=s.remote?row(s.remote,(l.tracked?'Git · ':'File link · ')+s.ref+' · '+(short(s.last)||'No commits yet'),btn('unlink','Disconnect','link')):small('Choose a remote when you fetch or push.');
+  const mismatch=l.tracked&&!s.upstream&&l.localBranch!==s.branch;
   return head('Sync',locationText(),source(selected))+grid(
-    card('GitHub',phoneIdentity()+row(s.remote||'Choose a repository',s.remote?s.ref+' · '+(short(s.last)||'No commits yet'):'Public or private · GitHub.com','','link')+
-    (overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
-    '<p>Compare the current files with a branch. Publishing creates a separate GitHub commit. Phone commits and branches stay on this device.</p>'+
-    actions(btn('hub','Review pull','','pull','down'),btn('hub','Review push','primary','push','upload'))+
-    actions(btn('hub',s.remote?'Change target':'Connect','link','connect'),btn('hub','Create private repo','link','create'),s.remote?btn('unlink','Disconnect','link'):''))
-    +copyTools(),
-    card('Working files','<p>Review files from a ZIP or an extracted folder before replacing any work.</p>'+
-      actions(btn('import','Import files','','existing','folder'),btn('export','Export ZIP','','','archive')))+
-      card('Git backup','<p>Save local commit history independently of the working files.</p>'+actions(btn('bundle','Export bundle','','','git',!s.head),go('git','Open Git'))));
+    card('GitHub',phoneIdentity()+target+row('Phone · '+s.branch,short(s.head)||'No commits yet',go('git','Review Git'))+
+      (s.upstream?small(s.ahead+' ahead · '+s.behind+' behind at last fetch'):'')+
+      (mismatch?hint('Upstream was selected for '+l.localBranch+'. Choose the branch for '+s.branch+'.',true):'')+
+      (overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
+      (s.embedded?hint('An existing .git belongs to another checkout. Keep it intact and clone alongside.',true):
+      actions(action('fetch',s.remote?'Fetch / change target':'Connect & fetch'),action('pull','Pull'),action('push','Push commits','primary'),action('merge','Merge')))+
+      small('Fetch updates the comparison. Pull fast-forwards clean files. Push sends committed history only.')+
+      actions(btn('hub','Create private repository','link','create'),btn('wire','Clone alongside','link','sibling')))+
+      (!l.tracked&&s.remote?card('Move from file exchange',small('Fetch first to compare histories. If they have no common commit, clone alongside, then review your local files on top. The source folder and its history stay intact.')):'')+copyTools(),
+    card('Backup & transfer',actions(btn('bundle','Export Git bundle','','','git',!s.head),btn('import','Import files','','existing','folder'),btn('export','Export ZIP'))+
+      '<details><summary>File exchange · legacy</summary>'+hint('This copies individual files. Publishing creates a separate GitHub commit. Fetch again before using Git sync.',true)+
+      actions(btn('hub','Receive files','','pull'),btn('hub','Publish files','','push'))+'</details>'));
+}
+let gitInput,gitApproval;
+async function gitDialog(action,chosen='',remote=''){
+  const sibling=action==='sibling',clone=sibling||action==='clone';
+  const s=action==='clone'?{}:summary;
+  const accounts=phoneProfiles=await rpc('accounts');
+  const id=chosen||s.account||(action==='clone'?load('defaultPhone',''):'');
+  const target=remote||s.remote||'';
+  gitInput={workspace:dir.workspace,project:clone?'':selected.path,action:clone?'clone':action,source:sibling?selected.path:''};
+  dialog(({sibling:'Clone alongside',clone:'Clone to phone',fetch:'Fetch & link',push:'Push commits',pull:'Pull commits',merge:'Merge histories'})[action],
+    (clone?small('Creates a new working copy with Git history. Empty repositories are supported.'):row(locationText(),s.branch+' · '+(short(s.head)||'No commits')))+
+    '<label class="field">GitHub account<select id="phoneAccount">'+opts([['','Public read'],...accounts.map(c=>[c.id,c.label+' · @'+c.login]),['new','Add a connection…']])+'</select></label>'+
+    '<div id="addPhoneToken">'+newToken()+'</div>'+
+    field('remote','GitHub repository',target,'text','owner/repository or GitHub HTTPS URL')+
+    field('ref','Remote branch',remote?'':s.link?.tracked&&s.link.localBranch!==s.branch?s.branch:s.ref||'','text','GitHub default')+
+    (clone?field('cloneName','New folder',sibling?selected.path+'-git':'','text','Defaults to repository name'):'')+
+    (sibling?check('overlay','Overlay eligible files from '+selected.path+' as uncommitted changes',false)+small('No local deletions are applied. Review missing files separately.'):'')+
+    (action==='merge'?profile():'')+
+    small('Confirmation saves this account and upstream for the copy. Review the remote branch before continuing.'),
+    btn('wireReview','Check & review','primary'));
+  const picker=$('phoneAccount');
+  picker.value=accounts.some(c=>c.id===id)?id:'';
+  picker.onchange=()=>{$('addPhoneToken').hidden=picker.value!=='new';if(picker.value!=='new')$('token').value='';};
+  picker.onchange();
+}
+async function gitReview(){
+  let account=value('phoneAccount');
+  const remote=value('remote').trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/i,'');
+  required(/^[\w.-]+\/[\w.-]+$/.test(remote),'Enter owner/repository or a GitHub HTTPS URL.');
+  const a={...gitInput,remote,ref:value('ref').trim()};
+  if(a.action==='clone')a.project=value('cloneName').trim()||remote.split('/')[1];
+  if(a.source&&!$('overlay').checked)a.source='';
+  if(a.action==='merge')Object.assign(a,readProfile());
+  if(account==='new'){
+    const c=await storeAccount('');account=c.id;
+    $('phoneAccount').add(new Option(c.label+' · @'+c.login,c.id));$('phoneAccount').value=c.id;$('phoneAccount').onchange();
+  }
+  const r=await rpc('gitReview',{...a,account});
+  github=r.login||'Public';githubCheck=Date.now();
+  gitApproval={...a,ticket:r.ticket,remote:r.remote,protected:r.protected.length};
+  const files=(title,list)=>'<details><summary>'+E(title)+' · '+list.length+'</summary>'+list.map(x=>row(x.path,x.kind+' · '+size(x.size))).join('')+'</details>';
+  const commits=(title,list,total)=>!list?.length?'':'<details><summary>'+E(title)+' · '+list.length+' of '+total+'</summary>'+
+    list.map(([sha,subject,author])=>row(subject,short(sha)+' · '+author)).join('')+'</details>';
+  const labels={clone:'Create clone',pull:'Fast-forward',merge:'Create merge commit',fetch:'Save upstream & fetch',push:'Publish commits'};
+  const unrelated=r.head&&r.tip&&!r.common;
+  dialog('Review '+a.action,row('Phone · '+a.project,r.localBranch+' · '+(short(r.head)||'Empty'))+
+    row(r.remote+' · '+r.branch,(short(r.tip)||'New branch')+' · '+(r.login?'@'+r.login:'Public read'))+
+    hint(r.ahead+' ahead · '+r.behind+' behind'+(unrelated?' · Unrelated histories. Clone alongside before combining files.':''),!!unrelated)+
+    (a.action==='push'?hint('Publishes all '+r.ahead+' outgoing commits, including earlier changes and deletions. Uncommitted files stay here.'+(!r.tip?' This creates a remote branch.':''),!r.tip):'')+
+    (a.action==='fetch'?small('Only the tracking ref and connection will change. The list compares the two committed trees.'): '')+
+    (a.action==='merge'?row('Merge author',a.author+' · '+a.email):'')+
+    commits('Outgoing commits',r.outgoing,r.ahead)+commits('Incoming commits',r.incoming,r.behind)+
+    files(a.action==='push'?'Net changes on GitHub':'File changes',r.files)+
+    (a.source?files('Uncommitted overlay',r.overlay):'')+
+    (r.protected.length?hint('Protected paths occur in outgoing history. Removing them in a later commit still publishes earlier versions. Cancel if any secrets were committed.',true)+
+      r.protected.map(p=>row(p)).join('')+field('confirmRemote','Type '+r.remote+' to acknowledge protected history'):''),
+    btn('close','Cancel')+btn('wireApply',labels[a.action],'primary'));
+}
+async function gitApply(){
+  const a=gitApproval;
+  const confirmRemote=a.protected?value('confirmRemote'):'';
+  required(!a.protected||confirmRemote===a.remote,'Confirm the exact destination.');
+  if(a.protected&&!confirm('Publish the listed protected paths in history to '+a.remote+'?'))return;
+  const r=await rpc('gitApply',{ticket:a.ticket,workspace:a.workspace,confirmRemote});
+  const key=keyOf({kind:'phone',site:a.workspace,path:a.project});
+  overview.delete(key);close();
+  await choosePhone(a.project,a.source?'git':'sync');
+  const v=await rpc('overview',phoneRef(a.project,null));
+  overview.set(key,{changes:v.changes,sync:only(key)?'':gitCounts(v)});
+  await reload(false);
+  notify(a.action+' complete · '+r.remote+' / '+r.ref+' · '+(short(r.last)||'Empty'));
+}
+function gitCounts(v){
+  return v.moved?'Fetch to compare':v.tracked?[v.ahead?v.ahead+' ahead':'',v.behind?v.behind+' behind':''].filter(Boolean).join(' · '):
+    [v.different?v.different+' different':'',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · ');
 }
 async function files(){
   let entries;
@@ -740,52 +857,147 @@ async function saveFile(){
 
 const verbs={push:'Push to GitHub',pull:'Pull from GitHub',connect:'Connect GitHub',get:'Get from GitHub',create:'Create private repository',
   toPhone:'Copy to phone',toServer:'Copy to server',import:'Import files',switch:'Switch branch',merge:'Merge branch',stash:'Stash changes',restore:'Reapply stash'};
-let phoneProfiles=[],accountContext=null;
+let phoneProfiles=[],directoryState,linksByKey=new Map();
 function phoneIdentity(){
   const c=phoneProfiles.find(x=>x.id===summary.account);
-  return row(c?c.label+' · @'+c.login:summary.account?'Connection removed':'No phone account',
-    c?'Saved for this folder':'Choose a connection before your first push',
-    btn('phoneAccounts',c?'Change account':'Choose account','link',selected.path));
+  const p=authorFor(c);
+  return row(c?c.label+' · @'+c.login:summary.account?'Connection removed':'Choose an account',
+    p.email?'Commit as '+p.author+' · '+p.email:'Set an author before committing',
+    btn('profiles',c?'Change':'Choose','link'))+actions(btn('authorEdit','Commit identity','link'));
 }
-async function phoneAccounts(project){
-  if(project===undefined)project=isPhone()&&ready()?selected.path:'';
-  const ref=phoneRef(project,null);
-  const previous=project?await rpc('accountFor',ref):'';
-  const saved=phoneProfiles=await rpc('accounts');
-  accountContext={ref,previous};
-  const missing=previous&&!saved.some(c=>c.id===previous);
-  const picker=dir.folders.length?'<label class="field">Phone repository<select id="accountProject">'+
-    opts([['','Choose a folder'],...dir.folders.map(x=>[x,x])])+'</select></label>':'';
-  dialog('Phone connections',picker+
-    (missing?hint('This folder’s connection was removed. Choose a replacement.',true):'')+
-    hint('Select an account even before connecting GitHub. This changes no files, commit author or remote. Server connections are separate.')+
-    (saved.map(c=>card(c.label+' · @'+c.login,actions(
-      project&&c.id!==previous?btn('usePhone','Use for '+project,'primary',c.id):'',
-      dir.label?btn('clonePhone','Clone with this account','',c.id):'',
-      btn('editAccount','Replace token','link',c.id),btn('forgetAccount','Forget','link',c.id)),
-      c.id===previous?badge('Selected'):'' )).join('')||small('No phone accounts saved yet.'))+
-    small('Encrypted on this phone. Forgetting removes local access. Revoke the token on GitHub to disable it everywhere.'),
-    (previous?btn('usePhone','Clear selection','link'):'')+btn('editAccount','Add connection','primary'));
-  if(picker){
-    $('accountProject').value=project;
-    $('accountProject').onchange=e=>{
-      const next=e.target.value;
-      e.target.disabled=true;
-      run(()=>phoneAccounts(next));
-    };
+function identityOf(c){
+  const login=c?.login||c?.username||'';
+  return {author:c?.name||login,email:c?.email||(c?.githubId&&login?c.githubId+'+'+login+'@users.noreply.github.com':'')};
+}
+function authorFor(c){
+  return load('profile.'+ident(),null)||identityOf(c);
+}
+function profile(){
+  const c=phoneProfiles.find(x=>x.id===summary?.account),p=authorFor(c);
+  return (c?row('GitHub · @'+c.login,c.githubId?'Verified account':'Verify for GitHub’s private commit email',c.githubId?btn('authorFill','Use profile','link'):''):'')+
+    field('author','Commit author',p.author||'')+field('email','Commit email',p.email||'','email')+
+    check('rememberAuthor','Save as an override for this copy',!!load('profile.'+ident(),null))+
+    small('The author and email are public in published commits. Leave unchecked for this commit only.');
+}
+function readProfile(){
+  const author=value('author').trim(),email=value('email').trim();
+  required(author&&email,'Enter a commit author and email.');
+  if($('rememberAuthor')?.checked)save('profile.'+ident(),{author,email});
+  return {author,email};
+}
+async function readDirectory(){
+  const ctx={...server},list=catalogue(),issues=[];
+  const library=ctx.copyVersion?{...ctx,active:ctx.global}:ctx;
+  const safe=async(p,msg,d)=>{try{return await p;}catch(e){issues.push(msg+' · '+e.message);return d;}};
+  const [phone,links,profiles,targets]=await Promise.all([
+    native?safe(rpc('accounts'),'Phone accounts',[]):[],
+    native&&dir.label?safe(rpc('links',{workspace:dir.workspace}),'Phone links',[]):[],
+    active()?safe(apiAt(library,'sync/connection-list',{}),'Server accounts',{}):{},
+    active()?safe(apiAt(library,'sync/targets-all',{}),'Server links',{}):{}
+  ]);
+  phoneProfiles=phone;
+  const accounts=[...phone.map(c=>({...c,kind:'phone'})),...(profiles.connections||[]).filter(c=>c.host?.toLowerCase()==='github.com')
+    .map(c=>({...c,kind:'server',login:c.username}))];
+  const copies=list.map(r=>{
+    const phone=r.kind==='phone',x=phone?links.find(l=>l.project===r.path):targets.repos?.[r.path];
+    const t=x?.default,account=phone?x?.account??'':t?.connectionId??x?.preferredId??null;
+    const saved=accounts.find(c=>c.kind===r.kind&&c.id===account);
+    const slug=phone?x?.remote:t?.host==='github.com'?t.owner+'/'+t.repo:'';
+    return {...r,key:keyOf(r),slug,account,t,saved,ref:phone?x?.ref:t?.branch,repoId:x?.repoId,
+      available:phone?!!x:active()&&!!targets.repos&&(ctx.copyVersion||ctx.active===r.path)};
+  });
+  linksByKey=new Map(copies.map(r=>[r.key,r]));
+  return {accounts,copies,issues,ctx};
+}
+function copyLabel(r){
+  return [r.slug,r.ref,r.saved?'@'+(r.saved.login||r.saved.label):r.account?'Missing connection':''].filter(Boolean).join(' · ');
+}
+async function accountsView(focus=ident()){
+  await directory();
+  const d=directoryState=await readDirectory();
+  d.focus=focus;
+  const groups=new Map();
+  d.accounts.forEach((c,i)=>{
+    const key=c.githubId?'github:'+c.githubId:c.kind+':'+c.id;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(i);
+  });
+  const accountCard=indices=>{
+    const first=d.accounts[indices[0]],id=first.githubId;
+    return card('@'+(first.login||first.label),small(id?'Verified GitHub ID '+id:'Verify to match across locations')+indices.map(i=>{
+      const c=d.accounts[i],phone=c.kind==='phone',matched=d.copies.filter(r=>r.saved===c);
+      return row(c.label,keys[c.kind]+' · '+(c.method||'https')+' · '+matched.length+' copies'+(phone&&load('defaultPhone','')===c.id?' · Clone default':''))+
+        actions(btn('assign','Assign copies','primary',i),btn('verifyLogin','Verify','',i),
+        phone?(dir.label?btn('clonePhone','Clone here','',c.id):'')+btn('defaultLogin','Clone default','link',i)+
+          btn('editAccount','Replace token','link',c.id)+btn('forgetAccount','Forget','link',c.id):
+          btn('svc-clone','Clone on server','',c.id))+
+        (matched.length?small(matched.map(r=>leaf(r.path)).join(' · ')):'');
+    }).join(''));
+  };
+  const rows=d.copies.slice().sort((a,b)=>Number(b.key===focus)-Number(a.key===focus)||(a.slug||'').localeCompare(b.slug||''));
+  dialog('GitHub accounts',hint('Choose a profile to assign one or more copies. Viewing accounts keeps your active copy and branch.')+
+    d.issues.map(x=>hint(x,true)).join('')+
+    (!active()&&native?small('Server offline. Cached copies remain listed. Reconnect to verify their accounts.'):'')+
+    (rows.length?'<details open><summary>Working copies · '+rows.length+'</summary>'+rows.map(r=>
+      row(leaf(r.path)+(r.key===ident()?' ✓':''),keys[r.kind]+' · '+(copyLabel(r)||r.path),r.available?btn('assignCopy','Choose','link',r.key):badge('Unavailable'))).join('')+'</details>':'')+
+    ([...groups.values()].map(accountCard).join('')||small('No available GitHub profiles.'))+
+    small('Credentials stay encrypted where saved. To use one on another device, back it up and restore it in Account & devices. Matching IDs never copy secrets automatically.')+
+    actions(go('services','Connections'),go('sync','Sync'),active()?btn('advancedAccounts','Server profiles'):''),
+    (native?btn('editAccount','Add connection','primary'):'')+btn('close','Done'));
+}
+function assignDialog(index,key){
+  const d=directoryState;
+  const c=d.accounts[index];
+  if(!c){
+    const r=d.copies.find(x=>x.key===key);
+    return dialog('Account for '+leaf(r.path),row(keys[r.kind],r.path)+d.accounts.map((x,i)=>x.kind===r.kind?
+      row(x.label+' · @'+(x.login||'?'),x.method||'HTTPS',btn('assignSingle',x===r.saved?'Selected':'Use','',i)): '').join('')+
+      (r.kind==='phone'?actions(btn('editAccount','Add connection'),r.account?btn('clearPhone','Clear selection','link'):''):actions(btn('advancedAccounts','Manage server profiles'))),
+      btn('profiles','All accounts'));
   }
+  d.index=index;
+  // Reuse a verified identity across both stores only if the other store
+  // has exactly one matching credential. Every binding is shown before saving.
+  const other=d.accounts.filter(x=>x.kind!==c.kind&&c.githubId&&x.githubId===c.githubId);
+  d.chosen={[c.kind]:c};
+  if(other.length===1)d.chosen[other[0].kind]=other[0];
+  const candidates=d.copies.filter(r=>d.chosen[r.kind]&&r.available&&(!key||key===r.key));
+  const p=identityOf(c);
+  dialog('Use '+c.label+' · '+keys[c.kind],row('@'+(c.login||'unverified'),p.email||'Keep existing author')+
+    (candidates.map(r=>check('copy-'+d.copies.indexOf(r),keys[r.kind]+' · '+r.path+' → '+d.chosen[r.kind].label+' · '+(copyLabel(r)||'No target'),!!key||r.key===d.focus)).join('')||
+     hint('No eligible copies in this location. Restore the credential there or reconnect to the server.'))+
+    (p.author&&p.email?check('applyAuthor','Also set commit author to '+p.author+' <'+p.email+'> for selected copies',false):'')+
+    small('Only checked copies change. Other copies, branches and remotes keep their settings. Each assignment is checked separately.'),
+    btn('profiles','Back')+(candidates.length?btn('saveAssignments','Apply to checked copies','primary'):''));
 }
-async function usePhone(account){
-  const {ref,previous}=accountContext;
-  required(ref.project&&ref.workspace===dir.workspace,'Select the phone repository again.');
-  const c=phoneProfiles.find(x=>x.id===account);
-  required(!account||c,'Choose an available connection.');
-  await rpc('useAccount',{...ref,previous,account});
-  github='';githubCheck=0;
-  overview.delete(keyOf({kind:'phone',site:ref.workspace,path:ref.project}));
-  close();
-  await choosePhone(ref.project,'sync');
-  notify(c?'Selected @'+c.login+' for '+ref.project+'.':'Cleared the account for '+ref.project+'.');
+async function applyAssignments(){
+  const d=directoryState,c=d.accounts[d.index],useIdentity=$('applyAuthor')?.checked,p=identityOf(c);
+  const items=d.copies.filter((r,i)=>$('copy-'+i)?.checked);
+  required(items.length,'Choose at least one working copy.');
+  const results=[];
+  for(const r of items){
+    const c=d.chosen[r.kind];
+    let applied=false;
+    try{
+      required(c.kind===r.kind,'Choose a matching location.');
+      if(r.kind==='phone'){
+        await rpc('useAccount',{workspace:r.site,project:r.path,account:c.id,previous:r.account});
+        applied=true;
+        if(useIdentity)save('profile.'+r.key,p);
+      }else{
+        required(active()&&same(server,d.ctx),'Server changed. Review again.');
+        const ctx={...d.ctx,active:r.path};
+        if(ctx.copyVersion)await apiAt(ctx,'sync/assign-profile',{...r.t,expectedRepo:r.path,connectionId:c.id,previous:r.account,revision:c.revision});
+        else await apiAt(ctx,'sync/prefer-connection',{expectedRepo:r.path,connectionId:c.id,previous:r.account});
+        applied=true;
+        if(useIdentity)await apiAt(ctx,'sync/identity',{expectedRepo:r.path,name:p.author,email:p.email,scope:'repo'});
+      }
+      overview.delete(r.key);
+      results.push(row(r.path,'Saved · '+c.label+(useIdentity?' · author updated':'')));
+    }catch(e){results.push(row(r.path,(applied?'Account saved. Check author. ':'Unchanged. ')+e.message));}
+  }
+  githubCheck=0;
+  await reload();dialog('Assignment results',results.join(''),btn('profiles','Accounts')+btn('close','Done','primary'));
 }
 function newToken(){
   return field('accountName','Connection name','','text','Defaults to GitHub login')+
@@ -799,14 +1011,15 @@ async function storeAccount(id){
   return rpc('saveAccount',{account:id,token,label:value('accountName').trim()});
 }
 async function hub(action,chosen='',remote=''){
+  if(action==='get')return gitDialog('clone',chosen,remote);
+  if(action==='connect')return gitDialog('fetch',chosen,remote);
   const saved=await rpc('accounts');
-  const fresh=['get','create'].includes(action);
+  const fresh=action==='create';
   const linked=chosen||(action==='get'?'':summary.account);
   const use=saved.some(c=>c.id===linked)?linked:'';
   const write=['push','create'].includes(action);
   const choice=use||(linked?'missing':!saved.length&&write?'new':'');
-  dialog(verbs[action],(action==='get'?hint('Creates a new phone folder. An empty GitHub repository is fine. Commit history stays on GitHub.'):
-    action==='create'?hint('Creates an empty private repository under your own account. You’ll confirm the name first.'):small(locationText()))+
+  dialog(verbs[action],(action==='create'?hint('Creates an empty private repository under your own account. You’ll confirm the name first.'):small(locationText()))+
     '<label class="field">Phone connection<select id="phoneAccount"><option value="">'+(write?'Choose an account':'Public read · no token')+'</option>'+
       (linked&&!use?'<option value="missing" disabled>Connection removed · choose again</option>':'')+
       saved.map(c=>'<option value="'+E(c.id)+'">'+E(c.label)+' · @'+E(c.login)+'</option>').join('')+
@@ -863,7 +1076,7 @@ async function applyPlan(){
   if($('author'))Object.assign(fields,readProfile());
   if(!link&&!['switch','merge','stash','restore'].includes(action)&&r.rows.length)required(fields.paths.length,'Select files to transfer.');
   if(!a.project){required(fields.name,'Enter a new folder name.');required(!dir.folders.includes(fields.name),'Choose a new folder name.');}
-  if(a.boot)required(active()&&same(a,server),'The server changed. Compare the copies again.');
+  if(a.boot)required(active()&&(a.scoped?a.boot===server.boot&&a.port===server.port:same(a,server)),'The server changed. Compare the copies again.');
   const finish=async reviewed=>{
     let result;
     try{result=await rpc(link?'link':'apply',reviewed);}finally{plan=null;close();}
@@ -901,7 +1114,7 @@ function compare(){
   dialog('Compare working copies',
     '<label class="field">Phone<select id="phoneCopy">'+opts(projects.map(p=>[p,p]).concat([['','Create a new phone folder']]))+'</select></label>'+
     '<label class="field">Server<select id="serverCopy">'+opts(cached.map(r=>[r.path,r.path]))+'</select></label>'+
-    hint('Opening a different server copy changes the server’s active repository. Each comparison shows a single direction. No commits are copied.')+
+    hint('Review one direction at a time. This transfers working files only.')+
     check('pair','Remember this pair',!!paired),
     btn('compareRun','To phone','','toPhone','down',!cached.length)+btn('compareRun','To server','primary','toServer','upload',!cached.length));
   const chosen=!isPhone()&&ready()?selected.path:paired?.port===number?paired.path:server.active;
@@ -911,7 +1124,7 @@ async function compareRun(action){
   const project=value('phoneCopy'),path=value('serverCopy'),pair=$('pair').checked;
   required(project||action==='toPhone','Select an existing phone project to copy to the server.');
   required(active()&&path,'Select a connected server project.');
-  if(path!==server.active){
+  if(path!==server.active&&!server.copyVersion){
     const prev=server;
     if(!window.confirm('Switch the active server repository for all clients to '+path+'?'))return;
     await apiAt(prev,'repo',{path});await probe();
@@ -929,7 +1142,7 @@ async function compareRun(action){
     save('pairs',pairs);
   }
   const details=project?await rpc('summary',phoneRef(project,null)):null;
-  await present('review',{...phoneRef(project,details),...server,action},path);
+  await present('review',{...phoneRef(project,details),...server,active:path,scoped:!!server.copyVersion,action},path);
 }
 function settings(){
   const scale=load('scale',100);
@@ -1014,12 +1227,14 @@ async function reload(read=true){
   let html;
   try{
     if(['home','repos','settings','services'].includes(current)&&read)await directory();
+    if(read&&current==='repos')await readDirectory();
     if(['files','git','sync'].includes(current)&&!ready()){
       html=head(nav[current][0],locationText())+hint(selected?'This copy is unavailable or needs to be selected again. Open it from Repositories to continue.':'Choose a phone or server working copy first.')+
         actions(go('repos','Repositories','primary'),go('services','Connections'));
     }else{
       if(['home','git','files','sync'].includes(current)&&isPhone()&&ready()&&(read||!summary)){
         summary=await rpc('summary',phoneRef(selected.path,null));
+        if(summary.upstream){summary.ref=summary.upstream;summary.last=summary.tip;summary.link.localBranch=summary.branch;}
         if(['git','sync'].includes(current))phoneProfiles=await rpc('accounts');
       }
       switch(current){
@@ -1051,6 +1266,7 @@ async function reload(read=true){
 }
 async function navigate(key){
   if(!Object.prototype.hasOwnProperty.call(nav,key))return;
+  if(key==='accounts'){menu(false);return accountsView();}
   if(navigation.isTool(key)){
     menu(false);close();
     if(!navigation.state(key,availability()).open)return accessInfo(key);
@@ -1067,6 +1283,7 @@ async function navigate(key){
 }
 let themeContext;
 async function act(name,arg){
+  if(name==='svc-account')return accountsView();
   if(name.startsWith('svc-')){
     if(['svc-clone','svc-new','svc-account'].includes(name))svc=service({...server});
     const result=await svc.action(name,arg);
@@ -1094,7 +1311,7 @@ async function act(name,arg){
     case 'connect':
       enabled=save('enabled',true);await probe();await serverVersion();await reload();
       return toast(online?'Connected':'Server offline. Phone files are available.');
-    case 'port':return dialog('Local server',field('port','Port on this phone',number,'number')+small('Use the port printed by Layaider at startup.'),btn('setPort','Connect','primary'));
+    case 'port':scopedPath=undefined;return dialog('Local server',field('port','Port on this phone',number,'number')+small('Use the port printed by Layaider at startup.'),btn('setPort','Connect','primary'));
     case 'setPort':{
       const portNo=Number(value('port'));required(Number.isInteger(portNo)&&portNo>0&&portNo<=65535,'Enter a port from 1 to 65535.');
       serverRelease=null;number=save('port',portNo);cached=load('servers.'+number,[]);bound=null;close();return act('connect');
@@ -1114,16 +1331,36 @@ async function act(name,arg){
       if(dir.label&&!window.confirm('Choose a repository root? No files will be moved. Reopen the original folder to access its local history.'))return;
       dir=await rpc('pick',{kind:arg});folderError='';if(isPhone()&&selected.site!==dir.workspace)remember(null);
       return navigate('repos');
-    case 'profiles':{
-      const phone=isPhone()&&ready();
-      const options=phone?btn('phoneAccounts','Switch phone account','primary',selected.path):active()&&server.active?btn('svc-account','Switch server account','primary'):'';
-      if(phone){
-        await phoneAccounts(selected.path);
-        modal.querySelector('#dialogError').before(Object.assign(document.createElement('div'),{innerHTML:actions(go('services','Connections'),go('sync','Sync'))}));
-        return;
-      }
-      return dialog('GitHub profiles',hint(active()&&server.active?'Server · '+server.active:'Choose a connected repository to associate an account.')+actions(options,go('services','Connections'),go('sync','Sync')));
+    case 'profiles':return accountsView();
+    case 'phoneAccounts':return accountsView(arg?keyOf({kind:'phone',site:dir.workspace,path:arg}):ident());
+    case 'copyProfile':return accountsView(arg);
+    case 'advancedAccounts':close();return enterPanel('accounts');
+    case 'assign':return assignDialog(+arg);
+    case 'assignCopy':directoryState.single=arg;return assignDialog(-1,arg);
+    case 'assignSingle':return assignDialog(+arg,directoryState.single);
+    case 'saveAssignments':return applyAssignments();
+    case 'clearPhone':{
+      const d=directoryState,r=d.copies.find(x=>x.key===d.single);
+      await rpc('useAccount',{workspace:r.site,project:r.path,previous:r.account,account:''});
+      overview.delete(r.key);await reload();return accountsView(r.key);
     }
+    case 'defaultLogin':save('defaultPhone',directoryState.accounts[+arg].id);return accountsView();
+    case 'verifyLogin':{
+      const c=directoryState.accounts[+arg];
+      if(c.kind==='phone')await rpc('verifyAccount',{account:c.id});
+      else await apiAt(directoryState.ctx,'sync/verify-profile',{connectionId:c.id});
+      await reload();return accountsView();
+    }
+    case 'authorEdit':return dialog('Commit identity',profile(),btn('authorReset','Follow account')+btn('authorSave','Save override','primary'));
+    case 'authorFill':{
+      const p=identityOf(phoneProfiles.find(c=>c.id===summary.account));
+      $('author').value=p.author;$('email').value=p.email;return;
+    }
+    case 'authorReset':save('profile.'+ident(),null);close();return reload();
+    case 'authorSave':save('profile.'+ident(),readProfile());close();return reload();
+    case 'wire':return gitDialog(arg);
+    case 'wireReview':return gitReview();
+    case 'wireApply':return gitApply();
     case 'reminders':return LayaFlags.manage(arg,catalogue().find(r=>keyOf(r)===arg)?.path||title(),['Git','Sync'],refreshMarkers);
     case 'updateReminders':return LayaFlags.manage(updateKey(),'App and service',['Updates'],refreshMarkers,updateTag());
     case 'serviceRelease':await serverVersion();return reload(false);
@@ -1164,7 +1401,7 @@ async function act(name,arg){
       }
       if(r.kind==='phone')return choosePhone(r.path,dest);
       if(!active())return navigate('services');
-      if(server.active!==r.path&&server.active){
+      if(!server.copyVersion&&server.active!==r.path&&server.active){
         return dialog('Switch server repository?',row('Current',server.active)+row('Open',r.path)+hint('Other clients connected to this service also use its active repository.'),
           btn(dest?'select-'+dest:'select','Switch repository','primary',r.path));
       }
@@ -1199,10 +1436,10 @@ async function act(name,arg){
     case 'commit':{
       const paths=picks(page,changeRows());required(paths.length,'Select files to commit.');
       return dialog('Commit on '+summary.branch,small(locationText())+field('message','Commit message')+profile()+'<details><summary>'+paths.length+' files selected</summary>'+paths.map(p=>row(p)).join('')+'</details>',
-        btn('makeCommit',changeRows().some(r=>r.ignored&&paths.includes(r.path))?'Review ignore override':'Commit '+paths.length+' files','primary'));
+        (only(ident())?'':btn('commitPush','Commit & review push'))+btn('makeCommit',changeRows().some(r=>r.ignored&&paths.includes(r.path))?'Review ignore override':'Commit '+paths.length+' files','primary'));
     }
     case 'ignoreNext':return pendingOverride?.();
-    case 'makeCommit':{
+    case 'commitPush':case 'makeCommit':{
       const fields={...phoneRef(),...readProfile(),message:value('message').trim(),paths:picks(page,changeRows())};
       required(fields.message,'Enter a commit message.');
       const marked=new Set(fields.paths);
@@ -1212,7 +1449,9 @@ async function act(name,arg){
         const sha=await rpc('commit',reviewed);
         const local=only(ident())||!summary.remote;
         overview.set(ident(),{changes:0,sync:local?'':'Review phone changes for GitHub'});
-        close();await navigate(local?'git':'sync');return notify('Committed '+short(sha)+' on this phone.'+(local?'':' Review Sync before publishing.'));
+        close();await navigate(name==='commitPush'?'sync':local?'git':'sync');
+        if(name==='commitPush'){notify('Committed '+short(sha)+' locally.');return gitDialog('push');}
+        return notify('Committed '+short(sha)+' on this phone.'+(local?'':' Review Sync before publishing.'));
       });
     }
     case 'branch':case 'stash':
@@ -1243,18 +1482,16 @@ async function act(name,arg){
         check:async()=>{if(enabled)await probe(true);required(active(),'Connect the Layaider service first, then check again.');return apiAt({...server},'maintenance');},
         connect:async port=>{if(native){number=save('port',port);enabled=save('enabled',true);}await probe();await reload();return active();},
         post:body=>apiAt({...server},'maintenance',body)});
-    case 'phoneAccounts':return phoneAccounts(arg||undefined);
-    case 'usePhone':return usePhone(arg);
     case 'clonePhone':return hub('get',arg);
     case 'editAccount':{
       const c=arg&&(await rpc('accounts')).find(x=>x.id===arg);
       return dialog(c?'Replace token for @'+c.login:'Add phone connection',newToken(),btn('saveAccount','Verify and save','primary',arg));
     }
     case 'saveAccount':
-      await storeAccount(arg);return phoneAccounts(accountContext.ref.project);
+      await storeAccount(arg);return accountsView(directoryState?.focus);
     case 'forgetAccount':
       if(!window.confirm('Remove this connection from every phone repository that uses it?'))return;
-      await rpc('forgetAccount',{account:arg});githubCheck=0;await reload();return phoneAccounts(accountContext.ref.project);
+      await rpc('forgetAccount',{account:arg});githubCheck=0;await reload();return accountsView(directoryState?.focus);
     case 'inspect':{
       const remote=value('remote').trim();
       required(remote,'Enter owner/name.');
@@ -1360,9 +1597,9 @@ async function start(){
     if(app.busy)updateTimer=setTimeout(()=>refreshUpdates().catch(showError),1200);
   }
   cached=load('servers.'+number,[]);
-  if(!native){
+  if(!native||enabled&&selected?.kind==='server'){
     await probe();
-    if(active()&&server.active&&(!selected||selected.path===server.active)){
+    if(active()&&server.active&&(!selected||selected.kind==='server'&&selected.path===server.active)){
       bound={...server};svc=service(bound);remember({kind:'server',path:server.active,site:String(number)});
     }
   }

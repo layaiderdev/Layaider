@@ -1061,14 +1061,14 @@ _request_repo = ContextVar("request_repo", default=None)
 
 
 @contextmanager
-def repository_snapshot():
+def repository_snapshot(copy=None):
     """Bind a request's paths and Git subprocesses to one selection.
 
     The HTTP handler is threaded. A selection in another tab can change the
     global pointer between validation and the final filesystem or Git call.
     Even an empty selection must remain empty for the whole operation.
     """
-    repo = active_repo()
+    repo = active_repo() if copy is None else copy
     token = _request_repo.set(repo)
     try:
         yield repo
