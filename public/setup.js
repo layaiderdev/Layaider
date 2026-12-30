@@ -122,7 +122,7 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
     const d=document.createElement('dialog');
     d.id='setupGuide';d.setAttribute('aria-label','Setup and recovery');
     document.body.append(d);
-    let cfg=defaults(ctx.number), tab=tabs[ctx.tab]?ctx.tab:'guide', data, activity, conflict, available, working=false;
+    let detailsChecked=0,cfg=defaults(ctx.number), tab=tabs[ctx.tab]?ctx.tab:'guide', data, activity, conflict, available, working=false;
     try{cfg=validate(JSON.parse(localStorage.getItem(store)));}catch{}
     const get=k=>d.querySelector('#sg-'+k);
     const tell=s=>{if(d.open)d.querySelector('[role=status]').textContent=s;};
@@ -338,10 +338,13 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
       tell('Checking…');
       if(op==='check'){await check();draw();return;}
       if(op==='activity'){
+        if(activity&&Date.now()-detailsChecked<60000){
+          tell('Showing the last result · '+new Date(detailsChecked).toLocaleTimeString()+'. Refresh available after one minute.');return;
+        }
         await check();
         if(!data?.device)throw Error('Connect the matching Layaider service to use GitHub controls. Update older services with the service ZIP.');
         if(!data.repo)throw Error('Select a server repository first.');
-        activity=await post('activity');draw();return;
+        activity=await post('activity');detailsChecked=Date.now();draw();return;
       }
       if(['jobs','dispatch','retry','draft','publishDraft','pagesSwitch'].includes(op))return githubAction(op,k);
       if(op==='versions'){available=await post(op);draw();tell('Latest stable release · '+available.tag);return;}
@@ -385,7 +388,7 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
       if(b.dataset.job==='close'){d.close();return;}
       if(working)return;
       working=true;b.disabled=true;
-      try{await run(b);}catch(error){tell(error.message);}finally{b.disabled=false;working=false;}
+      try{await window.LayaActivity.track(tab==='github'?'GitHub details':'Setup & recovery',()=>run(b),{page:true});}catch(error){tell(error.message);}finally{b.disabled=false;working=false;}
     };
     d.onchange=async e=>{
       const el=e.target;

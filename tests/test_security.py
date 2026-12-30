@@ -2033,6 +2033,103 @@ class GithubSetupTests(unittest.TestCase):
         self.assertNotEqual(later["id"], cid)
 
 
+class GitHubPacingTests(unittest.TestCase):
+    def setUp(self):
+        for name in ("_limits","_tags","_releases"):
+            patch=mock.patch.dict(getattr(github_ops,name),clear=True)
+            patch.start()
+            self.addCleanup(patch.stop)
+        clock=mock.patch.object(github_ops.time,"time",return_value=10000)
+        self.clock=clock.start()
+        self.addCleanup(clock.stop)
+        wire=mock.patch.object(urllib.request,"build_opener")
+        self.wire=wire.start().return_value.open
+        self.addCleanup(wire.stop)
+
+    @staticmethod
+    def error(status,headers,body=b''):
+        import io
+        return urllib.error.HTTPError("https://api.github.com/",status,"test",headers,io.BytesIO(body))
+
+    @staticmethod
+    def response(headers):
+        response=mock.MagicMock()
+        response.__enter__.return_value=response
+        response.headers=headers
+        response.read.return_value=b'{"commit":{"sha":"abc"}}'
+        return response
+
+    def test_cooldown_guards_retries_without_blocking_different_token(self):
+        self.wire.side_effect=[self.error(429,{"Retry-After":"90","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"10150"}),self.response({})]
+        for _ in range(2):
+            with self.assertRaises(github_ops.Problem) as error:
+                github_ops.request("/test","example")
+            self.assertEqual(error.exception.code,429)
+        self.assertEqual(self.wire.call_count,1)
+        self.assertEqual(github_ops.budget("example")["until"],10151)
+        self.assertEqual(github_ops.request("/test","second")["commit"]["sha"],"abc")
+
+    def test_secondary_limit_delays_increase_and_plain_403_is_preserved(self):
+        self.wire.side_effect=[self.error(403,{},b'permission denied'),
+                               self.error(403,{},b'secondary rate limit'),self.error(429,{})]
+        for now,code,until in [(10000,403,0),(10001,429,10061),(10062,429,10182)]:
+            self.clock.return_value=now
+            with self.assertRaises(github_ops.Problem) as err:
+                github_ops.request("/test","x")
+            self.assertEqual(err.exception.code,code)
+            self.assertEqual(github_ops.budget("x").get("until",0),until)
+
+    def test_overview_etag_is_bound_to_token_and_route(self):
+        self.wire.side_effect=[self.response({"ETag":'"abc"'}),self.error(304,{}),self.response({})]
+        def get(token):
+            return github_ops.request("/test",token,headers={"overview":True})
+        self.assertEqual(get("first"),get("first"))
+        self.assertEqual(self.wire.call_args.args[0].get_header("If-none-match"),'"abc"')
+        get("second")
+        self.assertIsNone(self.wire.call_args.args[0].get_header("If-none-match"))
+
+    def test_reserve_protects_explicit_git_operations(self):
+        self.wire.side_effect=[self.response({"X-RateLimit-Remaining":"8","X-RateLimit-Reset":"10100"}),self.response({})]
+        github_ops.request("/test",None)
+        with self.assertRaises(github_ops.Problem) as exc:
+            github_ops.request("/test",None,headers={"overview":True})
+        self.assertEqual(exc.exception.code,429)
+        github_ops.request("/test",None)
+        self.assertEqual(self.wire.call_count,2)
+
+    def test_refresh_is_scoped_to_known_copy(self):
+        import attention
+        with mock.patch.object(attention.scan,"_known_repos",return_value={"/a":"A","/b":"B"}), \
+                mock.patch.object(attention.git,"read_targets_all",return_value={}), \
+                mock.patch.object(attention.git,"read_json",return_value=[]), \
+                mock.patch.object(attention,"_inspect",return_value={}) as inspect:
+            self.assertTrue(attention.overview("refresh","/a")["ok"])
+            self.assertFalse(attention.overview("refresh","/missing")["ok"])
+            inspect.assert_called_once_with(("/a","A"),{},"refresh",False)
+
+    def test_linked_copies_share_work_and_enforce_check_floor(self):
+        import attention
+        key=("org/repo","main",None,None)
+        with mock.patch.object(attention,"_workers") as workers, mock.patch.object(attention,"_pending",set()), \
+                mock.patch.object(attention,"_cache",{}),mock.patch.object(attention,"_paths",{}):
+            def check(path,mode):
+                row={}
+                attention._remote(path,"origin","main",None,"https://github.com/org/repo.git",mode,row)
+                return row
+            check("/a","local")
+            workers.submit.assert_not_called()
+            self.assertTrue(check("/a","refresh")["checking"])
+            self.assertTrue(check("/b","refresh")["checking"])
+            self.assertEqual(workers.submit.call_count,1)
+            attention._pending.clear()
+            attention._cache[key]=(9995,"a"*40,"","1")
+            self.assertTrue(check("/b","refresh")["reused"])
+            self.clock.return_value=10056
+            self.assertFalse(check("/b","auto")["checking"])
+            self.assertTrue(check("/a","refresh")["checking"])
+            self.assertEqual(workers.submit.call_count,2)
+
+
 class GitSyncStatusTests(unittest.TestCase):
     """T3: git_sync_status state machine over a real bare remote + clone."""
 

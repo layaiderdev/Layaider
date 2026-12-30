@@ -10,7 +10,7 @@ const action=r=>r.localOnly?'':r.action||(r.ahead&&r.behind?'Diverged · '+r.ahe
   r.ahead?'Push · '+r.ahead+' ahead':r.behind?'Pull · '+r.behind+' behind':r.fetch?'Refresh tracking':'');
 const count=r=>r.conflict?'Resolve conflicts':r.changes?'Review '+r.changes+' change'+(r.changes===1?'':'s'):'';
 const time=v=>new Date(v*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-const detail=r=>[r.branch,r.target,r.remaining!=null?'GitHub budget · '+r.remaining+' left until '+time(r.reset):'',r.source==='GitHub'?(r.stale?'Stale · ':'GitHub · ')+time(r.checked):r.source,r.checking?'Checking…':r.issue].filter(Boolean).join(' · ');
+const detail=r=>[r.branch,r.target,r.remaining!=null?'GitHub budget · '+r.remaining+' left until '+time(r.reset):'',r.source==='GitHub'?(r.stale?'Stale · ':'GitHub · ')+time(r.checked):r.source,r.checking?'Checking…':r.retryAt?'Paused until '+time(r.retryAt):r.reused?'Recent result':r.issue].filter(Boolean).join(' · ');
 const queue=page=>failed?[]:rows.filter(r=>!LayaFlags.muted(r.path,page==='git'?'Git':'Sync')&&(page==='git'?count(r):action(r)));
 const reminders=r=>LayaFlags.manage(r.path,r.name,['Git','Sync'],paint);
 function preferences(r){
@@ -54,7 +54,7 @@ function paintList(){
     box.append(b,button("Reminders · "+r.name,()=>{close();reminders(r)}));
   }
   if(!list.length)box.append(make('p',failed?'Check unavailable':pending?'Checking…':rows.some(r=>r.issue)?'Some repositories could not be checked. See Repositories.':'No pending actions'));
-  box.append(button('Refresh repositories',()=>refresh('refresh')));
+  box.append(button('Check all on GitHub',()=>refresh('refresh')));
 }
 function show(node,page){
   clearTimeout(hideTimer);anchor=node;openPage=page;
@@ -100,14 +100,14 @@ const remote=make('div','','attention-line');
 document.querySelector('[data-page="sync"]').prepend(remote);
 const home=make('div','','attention-line');
 document.querySelector('.hla-grid').before(home);
-let auto=true;
-try{auto=localStorage.getItem('layaider.remoteChecks')!=='off';}catch{}
+let auto=false,scanJob=null,attempts=0;
+try{auto=localStorage.getItem('layaider.remoteChecks')==='on';}catch{}
 function paint(){
   markers();
   bar.replaceChildren(make('strong',queue('git').length+' to review · '+queue('sync').length+' to sync'));
-  const refreshBtn=button(pending?'Checking…':'Check GitHub now',()=>refresh('refresh'));
-  refreshBtn.disabled=pending;
-  const label=make('label',' Check GitHub automatically');
+  const refreshBtn=button(pending||scanJob?'Checking…':'Check all on GitHub',()=>refresh('refresh'));
+  refreshBtn.disabled=pending||!!scanJob;
+  const label=make('label',' Check on GitHub every 30 min (public · 60 min)');
   const cb=make('input');cb.type='checkbox';cb.checked=auto;
   cb.onchange=()=>{auto=cb.checked;try{localStorage.setItem('layaider.remoteChecks',auto?'on':'off');}catch{}refresh(auto?'auto':'local');};
   label.prepend(cb);bar.append(refreshBtn,label);
@@ -128,25 +128,45 @@ function paint(){
       if(failed)el.append(make('small','Check failed · previous result'));
       if(el===remote)el.append(preferences(current()));
       if(el===remote&&current().fetch&&!current().localOnly)el.append(make('small','Fetch to refresh the comparison below. Preview before applying changes.'));
-      el.append(button('Check now',()=>refresh('refresh')));
+      if(!current().localOnly)el.append(button('Check GitHub now',()=>refresh('refresh',current()?.path)));
     }
   }
   if(!box.hidden&&!box.contains(document.activeElement))paintList();
 }
-async function refresh(mode='auto'){
-  if(document.hidden&&mode!=='refresh')return;
-  if(pending){if(!rerun||mode==='refresh')rerun=mode;return;}
+async function refresh(mode='auto',path){
+  if(mode==='refresh'&&(scanJob||pending)){if(scanJob)return LayaActivity.open();rerun={mode,path};return;}
+  if(mode==='auto'&&scanJob)mode='local';
+  if(document.hidden&&mode!=='refresh'&&!scanJob)return;
+  if(pending){if(!rerun)rerun=mode;return;}
   clearTimeout(pollTimer);pending=true;
   if(!auto&&mode==='auto')mode='local';
+  if(mode==='refresh'){
+   attempts=0;
+   scanJob=LayaActivity.start('Checking GitHub',{type:'GitHub checks',scope:path||'',location:path?path.split(/[\\/]/).pop():'Server',recover:true,retry:()=>refresh('refresh',path)});
+   scanJob.path=path;
+  }
   try{
-    const response=await fetch('/api/attention',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode}),signal:AbortSignal.timeout(60000)});
+    const response=await fetch('/api/attention',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode,path}),signal:AbortSignal.timeout(60000)});
     const data=await response.json();
     if(!data.ok||!Array.isArray(data.repos))throw Error();
-    if(!rerun){rows=data.repos;last=data.time;failed=false;}
+    if(path)rows=rows.filter(x=>x.path!==path).concat(data.repos);
+    else rows=data.repos;
+    last=data.time;failed=false;
   }catch{failed=true;}
   finally{
-    pending=false;paint();
-    if(rerun){const next=rerun;rerun=null;refresh(next);}
+    pending=false;
+    if(scanJob){
+     const items=rows.filter(r=>!scanJob.path||r.path===scanJob.path),n=items.filter(x=>x.checking).length;
+     const paused=items.filter(x=>x.retryAt).length;
+     const bad=items.filter(x=>x.issue&&!x.localOnly&&!x.retryAt).length;
+     if(failed||!n||++attempts>60){
+      scanJob.results=items.map(x=>x.name+' · '+detail(x));
+      scanJob.finish(failed?'Failed':n?'Unknown':bad?'Needs attention':paused?'Paused':'Completed',failed||n?'Recheck the server.':items.length+' checked'+(paused?' · '+paused+' paused':'')+(bad?' · '+bad+' unavailable':''));
+      scanJob=null;
+     }else scanJob.step((items.length-n)+' of '+items.length+' checked','Waiting for service',items.length-n,items.length);
+    }
+    paint();
+    if(rerun){const next=rerun;rerun=null;typeof next==='string'?refresh(next):refresh(next.mode,next.path);}
     else if(!failed&&rows.some(r=>r.checking))pollTimer=setTimeout(()=>refresh('local'),3000);
   }
 }
@@ -163,7 +183,7 @@ window.LayaAttention={refresh,paint,review:(path,data)=>{
 window.addEventListener('hashchange',()=>{close();if(['#repos','#git','#sync','#status'].includes(location.hash))refresh();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
 document.addEventListener('layaider:repochange',()=>{paint();refresh();});
-setInterval(()=>{if(!document.hidden)refresh();},60000);
+setInterval(()=>{if(!document.hidden)refresh();},300000);
 refresh();
 })();
 
@@ -274,15 +294,15 @@ function paint(){
    const n=document.createElement('b');n.className='attention-count';n.textContent='1';link.append(n);
  }
 }
-async function check(){
+async function check(manual=false){
  const b=box.firstChild;b.disabled=true;message.textContent='Checking GitHub…';
  try{
-   const data=await updateRequest('check',{});
+   const data=await updateRequest('check',{manual});
    if(!data?.ok)throw Error(data?.error||'Retry later.');
    stable=data;
    message.textContent=data.environment+' · installed '+data.current+' · GitHub '+data.tag+(data.newer?' · Update available. Preview GitHub update to continue.':' · No newer stable version.');
  }catch(e){message.textContent=e.message}finally{b.disabled=false;paint()}
 }
-box.onclick=e=>{if(e.target.dataset.lc==='check')check();if(e.target.dataset.lc==='manage')LayaFlags.manage(key,'This service',['Updates'],paint,stable?.newer?stable.tag:'')};
+box.onclick=e=>{if(e.target.dataset.lc==='check')check(true);if(e.target.dataset.lc==='manage')LayaFlags.manage(key,'This service',['Updates'],paint,stable?.newer?stable.tag:'')};
 paint();check();setInterval(()=>{if(!document.hidden)check()},86400000);setInterval(paint,60000);
 })();

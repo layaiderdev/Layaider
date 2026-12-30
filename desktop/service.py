@@ -131,10 +131,9 @@ class Pairing:
             return self.tickets.pop(ticket, 0) > time.monotonic()
 
 
-def stable_release():
-    address = "https://api.github.com/repos/layaiderdev/Layaider/releases/latest"
-    with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent":"Layaider-Desktop"}), timeout=12) as response:
-        data = json.loads(response.read(2 * 1024 * 1024))
+def stable_release(fresh=False,manual=False):
+    import github_ops
+    data = github_ops.release_info(fresh,manual)
     tag = data.get("tag_name", "")
     if data.get("draft") or data.get("prerelease") or not re.fullmatch(r"v20\d\d\.\d\d\.\d\d\.[1-9]\d{0,2}", tag):
         raise ValueError("Invalid stable release.")
@@ -149,7 +148,7 @@ def stable_release():
 
 
 def install_stable(tag, folder, checksum, progress, launch, local=""):
-    release = stable_release()
+    release = stable_release(fresh=True)
     if not release["newer"] or tag != release["tag"] or release["checksum"] != checksum:
         raise ValueError("The release changed. Check for updates again.")
     folder.mkdir(parents=True, exist_ok=True)
@@ -291,7 +290,7 @@ class Handler(core.Handler):
                 if self.path in ("/desktop/release", "/desktop/upgrade"):
                     try:
                         if self.path == "/desktop/release":
-                            return self._json(owner.check_release())
+                            return self._json(owner.check_release(manual=True))
                         if os.name != "nt":
                             return self._json({"error":"Use the Windows desktop app to install updates."},409)
                         if owner.active_aider() or owner.stopping.is_set():
@@ -371,8 +370,17 @@ class Handler(core.Handler):
                     return self._json({"ticket": ticket})
             return self._json({"error": "Pair again using a new code from this PC."}, 403)
         path = urlsplit(self.path).path
-        if path.startswith("/api/update/") or path == "/api/system/restart":
+        if path.startswith("/api/update/") and path != "/api/update/check" or path == "/api/system/restart":
             return self._json({"ok": False, "error": "Use Desktop setup to restart, or install a stable Windows release to update."}, 409)
+        if path.startswith(("/api/git/","/api/sync/","/api/scan/","/api/attention","/api/maintenance")):
+            owner=self.server.owner
+            with owner.task_lock:
+                owner.tasks+=1
+            try:
+                return super().do_POST()
+            finally:
+                with owner.task_lock:
+                    owner.tasks-=1
         return super().do_POST()
 
 
@@ -385,6 +393,8 @@ class Host:
         self.controls = None
         self.stopping = threading.Event()
         self.upgrade = threading.Lock()
+        self.tasks=0
+        self.task_lock=threading.Lock()
         self.updater = {}
         self.available = ""
         self.check_file = folder / "release-check.json"
@@ -415,8 +425,8 @@ class Host:
         self.checks = bool(enabled)
         self.check_due = 0
 
-    def check_release(self):
-        result = stable_release()
+    def check_release(self,manual=False):
+        result = stable_release(manual=manual)
         self.available = result["tag"] if result["newer"] else ""
         self.check_due = time.monotonic() + 86400
         return result

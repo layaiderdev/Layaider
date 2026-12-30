@@ -179,3 +179,53 @@ h1{font-size:1.55rem}
  .la-fold .row .grow{flex-basis:50%}
  .la-fold .row .right{max-width:100%;flex-shrink:1}
 }
+
+/* Reserve short labels. Let the description or the whole action move instead. */
+#bar #switcher .badge,.row>.badge,.row>button.link,.lc-project button[data-act=copyProfile],.lc-desk button,.la-summary button:not([data-act=pickProject]){
+ flex-shrink:0;word-break:normal;overflow-wrap:normal;white-space:normal
+}
+#page .row,#modal .row,.lc-head,.head{flex-wrap:wrap}
+#page .row>.grow,#modal .row>.grow{flex:1 1 9em}
+#page .row>button.link,#modal .row>button.link{margin-left:auto}
+#page .row>.right,#modal .row>.right{max-width:100%}
+#page .actions button,#modal .actions button,#modal footer button,.lc-head button{overflow-wrap:normal;flex-shrink:0;max-width:100%;white-space:normal}
+#page .row label.check.grow{align-items:flex-start;flex:1 1 10em}
+#page .row label.check input{margin-top:4px}
+#page .row .check span{min-width:0}
+#page .row .check span small{display:block;text-align:left;margin:2px 0}
+#page .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,22em),1fr))}
+#page .lc-project{container-type:inline-size}
+.lc-project>.la-repo-row{align-items:center}
+.la-repo-row .grow{display:block;min-width:0;text-align:left}
+.la-repo-row button.grow{display:flex;align-items:center;gap:9px}
+.la-repo-row .grow b,.la-repo-row .grow small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.la-repo-row .grow b{font-size:1em}
+.la-repo-row button.grow .grow{flex:1}
+.la-repo-row .star{flex:none}
+.la-mini{font-weight:550;font-size:.8rem;color:var(--muted);margin:2px 0 0 48px}
+.la-scan{margin:8px 0 12px;display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.la-scan small{flex:1 1 100%}
+.la-loading{display:grid;gap:12px;padding:16px 0}
+.la-loading i{display:block;border-radius:12px;background:var(--line);height:12px;width:65%}
+.la-loading i:nth-child(2){width:90%}
+.la-loading i:last-child{width:42%}
+#bar .badge{flex:none}
+#switcher b{min-width:0}
+#modal.pending footer::before{display:none}
+#modal.pending button:not(.la-pulse){pointer-events:auto}
+#page .head>div:first-child{min-width:0;max-width:100%}
+#page button[data-act=pickProject]{overflow-wrap:anywhere}
+@media(max-width:550px){
+ #tools #colourBtn{display:none}
+ #page .lc-desk{display:flex;flex-wrap:wrap}
+ #page .lc-desk button{flex:1 1 8em;min-width:0}
+ #page .grid{grid-template-columns:minmax(0,1fr)}
+ #page .lc-project button[data-act=copyProfile]{min-height:44px}
+ .la-mini{margin-left:42px}
+ .la-summary{padding-inline:10px}
+ .la-summary>.actions{justify-content:flex-start}
+ .la-summary button{padding-inline:8px}
+ #bar{padding-inline:5px}
+ #tools button[data-act=refresh]{display:none}
+}
+@media(max-width:365px){#switcher>svg:first-child{display:none}}

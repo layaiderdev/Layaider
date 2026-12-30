@@ -125,6 +125,10 @@ class Controls:
         return bool(style & WS_EX_TOOLWINDOW and not style & WS_EX_APPWINDOW)
 
     def status(self):
+        if self.owner.upgrade.locked():
+            return "Updating Windows · "+self.owner.updater.get("phase","Preparing")
+        if self.owner.tasks:
+            return "Running · %d server request(s) in progress" % self.owner.tasks
         seconds = int(time.monotonic() - self.owner.started)
         return "Running   ·   %s   ·   %dh %02dm %02ds" % (
             self.address, seconds // 3600, seconds // 60 % 60, seconds % 60)
@@ -211,6 +215,10 @@ class Controls:
                 self.add_icon()
             elif message == 0x113:
                 set_text(self.label, self.status())
+                tip="Layaider server · "+(self.status() if self.owner.tasks or self.owner.upgrade.locked() else self.address)
+                if self.icon_visible and self.tray.tip!=tip[:127]:
+                    self.tray.tip=tip[:127]
+                    notify(1,c.byref(self.tray))
                 if not self.icon_visible:
                     self.add_icon()
             else:

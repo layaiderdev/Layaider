@@ -439,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Cannot check services. Check storage and repository access."}, 500)
         if path == "/api/ping":
             return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
-                               "unifiedVersion": 1, "copyVersion": 1, "activeRepo": config.active_repo(),
+                               "unifiedVersion": 1, "copyVersion": 1, "scopedCheck": True, "activeRepo": config.active_repo(),
                                "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
         if path == "/api/update/status":
             return self._json({"version": update.VERSION, "environment":update.environment(), "pid": os.getpid(), **update.status(config.state_dir())})
@@ -623,7 +623,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error":"Could not verify or unlock the selected connection."},400)
         if path == "/api/update/check":
             try:
-                return self._json(update.check_release())
+                return self._json(update.check_release(body.get("manual") is True))
             except (ValueError,KeyError,TypeError,OSError):
                 return self._json({"ok":False,"error":"Stable release unavailable. Check GitHub access and retry."},502)
         if path == "/api/attention":
@@ -637,7 +637,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json" or body.get("mode") not in ("auto","local","refresh"):
                 return self._json({"error": "Invalid overview request."},400)
             import attention
-            return self._json(attention.overview(body["mode"]))
+            return self._json(attention.overview(body["mode"],body.get("path")))
         with _MUTATION_LOCK:
             repo = config.active_repo()
             if not self._matches_source(repo, required=path == "/api/workcopy"):

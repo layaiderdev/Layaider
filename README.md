@@ -1,6 +1,15 @@
 # Layaider
 
-## Layaider 2026.12.30.2
+## Layaider 2026.12.30.3
+
+### GitHub checks and Activity
+
+- **Sync → Check GitHub now** checks one working copy. **Repositories → Check all** looks across the available copies. Expand **Check by location** to check just the phone, just the server or only the local tracking state. A status check never applies files. Use Fetch when the branch moved and a full comparison is needed.
+- The unified dashboard checks remote repositories manually. The advanced server dashboard also offers **Check all on GitHub** and an optional automatic check, off by default. Eligible server results refresh after 30 minutes with a saved connection or 60 minutes without one while the dashboard is active. Local status refreshes can occur independently. Local-only copies skip the remote checks.
+- Repeated manual checks reuse recent results for one minute. Server checks share results for matching connections and branches, use conditional requests where possible and pause near quota exhaustion. The server and Android apply GitHub retry windows independently. There is no global quota shared across devices. Git transfers, sign-in and validating an installation are separate actions. A timestamp or last fetch is not a guarantee that GitHub is still current.
+- **Updates** checks stable releases separately. The Windows tray and Android app normally check daily when enabled. Idle service release checks share a six-hour cache. A manual request can refresh it after one minute. Installation verifies the release again.
+- Tap the **Activity** pulse in the header for current operations, time spent, steps and recent results. Expand a task to hide one run, snooze, mute by type or working copy, or request a completion alert. Under **Muted activities & preferences** reset individual rules. A mute does not stop work or clear an error. Alerts stay in the app. Use **Stop after current step** on a running dashboard scan to skip remaining copies.
+- Keep the app open while work runs. You can leave the page during a dashboard scan or approved push. After interruption, check the branch and local state before repeating a write. Activity does not automatically replay transfers. History is capped at 80 entries in the current tab, with a separate interruption marker for the Android workspace. Clear history from Activity. Developer timing exports omit repository names, file contents and request data.
 
 ### Review, sync and combine connections
 
@@ -70,7 +79,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.30.2
+## Harbour · 2026.12.30.3
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -98,7 +107,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.30.2` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.30.3` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

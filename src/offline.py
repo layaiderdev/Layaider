@@ -15,12 +15,16 @@ OWNER = "layaiderdev/Layaider"
 TAG = r"v20\d\d\.\d\d\.\d\d\.[1-9]\d{0,2}"
 
 
-def metadata(tag=""):
+def metadata(tag="",cached=False,manual=False):
     if tag and not re.fullmatch(TAG, tag):
         raise ValueError("Use a tag like v2026.12.29.1.")
     endpoint = "tags/"+tag if tag else "latest"
-    with urllib.request.urlopen("https://api.github.com/repos/"+OWNER+"/releases/"+endpoint,timeout=25) as response:
-        meta = json.load(response)
+    if cached and not tag:
+        import github_ops
+        meta=github_ops.release_info(manual=manual)
+    else:
+        with urllib.request.urlopen("https://api.github.com/repos/"+OWNER+"/releases/"+endpoint,timeout=25) as response:
+            meta = json.load(response)
     version = meta["tag_name"]
     if meta["draft"] or meta["prerelease"] or not re.fullmatch(TAG,version) or (tag and tag!=version):
         raise ValueError("Choose a published stable release.")

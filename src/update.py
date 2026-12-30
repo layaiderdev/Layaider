@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.30.2"
+VERSION = "2026.12.30.3"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -240,9 +240,9 @@ def newer(tag):
     return tuple(map(int,tag[1:].split("."))) > tuple(map(int,VERSION.split(".")))
 
 
-def check_release():
+def check_release(manual=False):
     import offline
-    tag,asset=offline.metadata()
+    tag,asset=offline.metadata(cached=True,manual=manual)
     return {"ok":True,"current":"v"+VERSION,"tag":tag,"newer":newer(tag),
             "size":asset["size"],"environment":environment()}
 

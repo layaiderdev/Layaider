@@ -235,3 +235,267 @@ window.LayaFlags=(()=>{
  }
  return {muted,manage};
 })();
+
+// Activity is separate from repository reminders. Only labels and timings are retained.
+// Request bodies, URLs, raw exception strings, credentials and file contents never enter the journal.
+window.LayaActivity=(()=>{
+ 'use strict';
+ const D=document, q=s=>D.querySelector(s), now=()=>Date.now(), storage='layaider.activity.1.';
+ const read=(key,defaultValue,session=false)=>{try{return JSON.parse((session?sessionStorage:localStorage).getItem(storage+key))??defaultValue}catch{return defaultValue}};
+ const store=(key,data,session=false)=>{try{(session?sessionStorage:localStorage).setItem(storage+key,JSON.stringify(data))}catch{}};
+ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const duration=n=>n<1000?'under 1s':(n>=60000?Math.floor(n/60000)+'m ':'')+Math.floor(n/1000)%60+'s';
+ const clock=n=>new Date(n).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+ const jobs=new Map(), options=read('options',{days:1}), rules=read('rules',{}), retries=new Map();
+ let serial=0, panel, preview, hooks={}, grouping=false, scheduled=false;
+ const cutoff=()=>now()-(Number(options.days)||1)*86400000;
+ let past=read('past',[],true).filter(j=>j.end>cutoff());
+ const tabOnly=location.origin!=='https://appassets.androidplatform.net';
+ const previous=read('running',[],tabOnly);
+ for(const j of previous)past.unshift({...j,status:'Unknown',end:now(),detail:'View closed before confirmation. Check the result before repeating this operation.'});
+ const snapshot=j=>({id:j.id,type:j.type,title:j.title,scope:j.scope,location:j.location,route:j.route,start:j.start,
+   end:j.end,status:j.status,detail:j.detail,stages:j.stages,done:j.done,total:j.total,results:j.results});
+ function persist(){
+  past=past.filter(j=>j.end>cutoff()).slice(0,80);
+  store('past',past,true);
+  store('running',[...jobs.values()].filter(j=>j.recover).map(snapshot),tabOnly);
+ }
+ persist();
+ const active=()=>[...jobs.values()];
+ const important=j=>['Failed','Unknown','Needs attention','Waiting for you'].includes(j.status);
+ const ruleID=(j,k)=>JSON.stringify([k,k==='repository'?j.scope:j.type]);
+ function policy(j){
+  const prefs=[rules[ruleID(j,'type')],rules[ruleID(j,'repository')]].filter(Boolean);
+  return prefs.find(x=>x.mode==='mute'||x.until>now())?.mode||prefs.find(x=>x.mode==='failures')?.mode||prefs.find(x=>x.mode==='notify')?.mode||'normal';
+ }
+ const hidden=j=>!important(j)&&(j.hide||['mute','snooze','failures'].includes(policy(j)));
+ const visible=()=>active().filter(j=>!hidden(j)&&now()-j.start>=200);
+ const button=(action,label)=>'<button type="button" data-activity="'+action+'">'+esc(label)+'</button>';
+ const trigger='<button type="button" class="la-pulse" aria-label="Activity" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><b hidden></b></button>';
+ function mount(){
+  const bar=q('#bar')||q('header.bar')||q('#siteUpdate')?.closest('header');
+  if(!bar)return;
+  if(!bar.querySelector('.la-pulse')){
+   const target=q('#tools [data-go=inbox]')||q('#notifBtn')||q('#siteUpdate');
+   if(target)target.insertAdjacentHTML('beforebegin',trigger);else bar.insertAdjacentHTML('beforeend',trigger);
+  }
+  if(!bar.querySelector('.la-progress'))bar.insertAdjacentHTML('beforeend','<div class="la-progress" role="progressbar" aria-label="Loading" hidden><i></i></div>');
+  paint();
+ }
+ function paint(){
+  const list=visible(),focus=active().find(j=>j.page&&now()-j.start>=200);
+  const alert=list.some(important)||past.some(j=>important(j)&&j.end>read('seen',0,true));
+  D.querySelectorAll('.la-pulse').forEach(b=>{
+    const count=b.querySelector('b');
+    b.classList.toggle('running',list.length>0);b.classList.toggle('alerting',alert);
+    count.hidden=!list.length&&!alert;
+    const text=list.length?String(list.length):alert?'!':'';
+    if(count.textContent!==text)count.textContent=text;
+    b.setAttribute('aria-label','Activity'+(list.length?' · '+list.length+' running':'')+(alert?' · review needed':''));
+  });
+  const bar=q('.la-progress');
+  if(bar){
+    bar.hidden=!focus;
+    if(focus){
+      bar.setAttribute('aria-label',focus.title);
+      if(focus.total)bar.setAttribute('aria-valuenow',Math.round(100*focus.done/focus.total));
+      else bar.removeAttribute('aria-valuenow');
+      bar.firstChild.style.width=focus.total?Math.round(100*focus.done/focus.total)+'%':'36%';
+    }
+  }
+  D.querySelectorAll('dialog[open]:not(.la-activity)').forEach(d=>{
+    const anchor=d.querySelector('.la-dialog-activity');
+    if(!list.length){anchor?.remove();return}
+    if(!anchor){
+     const node=D.createElement('div');node.className='la-dialog-activity';
+     node.innerHTML=trigger+'<small role="status"></small>';d.prepend(node);
+    }
+    const txt=d.querySelector('.la-dialog-activity small');
+    const m=list[0]?.detail||list[0]?.title||'Activity';
+    if(txt&&txt.textContent!==m)txt.textContent=m;
+  });
+  if(preview&&!preview.hidden)preview.textContent=list.map(j=>j.title+' · '+(j.detail||j.status)).join('\n')||'No visible tasks';
+ }
+ function schedule(){
+  if(scheduled)return;scheduled=true;
+  requestAnimationFrame(()=>{scheduled=false;paint();if(panel?.open)render()});
+ }
+ function start(title,p={}){
+  const t=now(),j={id:t+'-'+(++serial),type:p.type||title,title,scope:p.scope||'',location:p.location||'',
+   status:p.status||'Processing',detail:p.detail||'',start:t,last:t,stages:[],results:[],page:p.page,route:p.route,
+   recover:p.recover,cancel:p.cancel,retry:p.retry,quiet:p.quiet,done:0,total:0};
+  jobs.set(j.id,j);if(j.recover)persist();
+  setTimeout(schedule,210);
+  j.step=(detail,status='Processing',done=0,total=0)=>{
+   if(j.end)return;
+   if(detail!==j.detail||status!==j.status)j.stages.push([now()-j.start,detail,status]);
+   j.stages=j.stages.slice(-80);Object.assign(j,{detail,status,done,total,last:now()});
+   if(now()-t>=200||panel?.open)schedule();
+  };
+  j.finish=(status='Completed',detail='')=>{
+   if(j.end)return;
+   const muted=hidden(j),mode=policy(j);
+   j.end=now();j.status=status;j.detail=detail||j.detail;j.cancel=null;
+   jobs.delete(j.id);
+   if(important(j)||j.recover||!j.quiet&&j.end-t>200||j.end-t>5000){
+    past.unshift(snapshot(j));
+    if(j.retry&&(important(j)||status==='Paused'))retries.set(j.id,j.retry);
+    persist();
+    for(const id of retries.keys())if(!past.some(x=>x.id===id))retries.delete(id);
+   }
+   if((important(j)||!muted&&(mode==='notify'||j.notify))&&!j.quiet){
+    const message=j.title+' · '+status;
+    if(hooks.note)hooks.note(message,j.location);
+    else{
+     const notice=D.createElement('div');notice.className='la-peek la-note';notice.setAttribute('role','status');notice.textContent=message;
+     D.querySelector('.la-note')?.remove();D.body.append(notice);setTimeout(()=>notice.remove(),5000);
+    }
+    if(options.vibrate&&navigator.vibrate)try{navigator.vibrate(55)}catch{}
+   }
+   schedule();
+  };
+  return j;
+ }
+ async function track(title,fn,p={}){
+  const j=start(title,p);
+  try{const result=await fn(j);j.finish();return result}
+  catch(err){j.finish(err.name==='AbortError'||/^Cancelled/.test(err.message)?'Cancelled':'Failed',p.recover?'Check the resulting state before repeating this action.':'Open the page for details.');throw err}
+ }
+ const seconds=j=>duration((j.end||now())-j.start);
+ function entry(j){
+  const running=!j.end;
+  const time=seconds(j),id=esc(j.id);
+  const notice=running&&now()-j.last>15000?'Waiting for a response · '+duration(now()-j.last):'';
+  const totals=j.total?'<progress max="'+j.total+'" value="'+j.done+'"></progress>':'';
+  const tags=hidden(j)?' · Hidden':'';
+  return '<details class="la-task" data-job="'+id+'"><summary><span><strong>'+esc(j.title)+'</strong><small>'+
+   esc([j.location,j.detail].filter(Boolean).join(' · '))+'</small></span><span class="la-state '+(important(j)?'warn':running?'live':'')+'">'+esc(j.status+tags)+'</span></summary>'+totals+
+   '<div class="la-inner"><small>Started '+clock(j.start)+' · <span data-elapsed>'+time+'</span></small><small data-delay>'+esc(notice)+'</small>'+
+   '<div class="la-commands">'+(j.route&&hooks.visit?button('open','Open page'):'')+
+   (running&&j.cancel?button('cancel','Stop after current step'):'')+(retries.has(j.id)?button('retry','Retry check'):'')+
+   (running?button('hide',j.hide?'Show this task':'Hide this run'):'')+
+   (running?button('notify',j.notify?'Clear completion alert':'Notify on completion'):'')+'</div>'+
+   '<details class="la-settings"><summary>Visibility &amp; reminders</summary><small>Applies to '+esc(j.type)+'. Hiding keeps the work running. Failures stay available.</small>'+
+   '<div class="la-commands">'+button('15','15 min')+button('60','1 hour')+button('tomorrow','Tomorrow')+button('mute','Mute this type')+
+   (j.scope?button('repo','Mute this repository'):'')+button('failures','Failures only')+button('always','Always notify')+button('reset','Show normally')+'</div></details>'+
+   '<details class="la-settings"><summary>Details · '+(j.results?.length||j.stages.length)+' entries</summary>'+
+   (j.results||[]).map(x=>'<p>'+esc(x)+'</p>').join('')+
+   j.stages.map(([ms,name,state])=>'<small>+'+duration(ms)+' · '+esc(state)+' · '+esc(name)+'</small>').join('')+
+   (j.end?'<small>Finished '+clock(j.end)+'</small>':'')+(hooks.developer?.()?'<small>Task '+id+' · '+((j.end||now())-j.start)+' ms</small>':'')+
+   button('copy','Copy timings')+'</details></div></details>';
+ }
+ function render(){
+  if(!panel?.open)return;
+  const ids=Array.from(panel.querySelectorAll('details[open]'),n=>n.dataset.job||n.id||n.closest('[data-job]').dataset.job+n.querySelector('summary').textContent.split(' · ')[0]);
+  const list=active(),on=list.filter(j=>!hidden(j)),off=list.filter(hidden),old=past.slice();
+  const scroll=panel.scrollTop,focus=D.activeElement;
+  const action=focus?.dataset.activity,job=focus?.closest('[data-job]')?.dataset.job;
+  if(grouping)old.sort((x,y)=>x.location.localeCompare(y.location));
+  let group=null;
+  const saved=Object.entries(rules).filter(([id,r])=>!r.until||r.until>now());
+  panel.querySelector('.la-body').innerHTML='<h3>In progress · '+on.length+'</h3>'+
+   (on.map(entry).join('')||'<small>No visible tasks running.</small>')+
+   (off.length?'<details id="la-hidden"><summary>Hidden tasks · '+off.length+'</summary>'+off.map(entry).join('')+'</details>':'')+
+   '<details id="la-rules"><summary>Muted activities &amp; preferences · '+saved.length+'</summary>'+
+   (saved.map(([key,r],i)=>'<div class="la-rule"><span>'+esc(r.name)+' · '+esc(r.until?'Until '+new Date(r.until).toLocaleString():r.mode)+'</span>'+button('restore-'+i,'Reset')+'</div>').join('')||'<small>No custom rules.</small>')+
+   '<div class="la-commands">'+button('group',grouping?'Sort by time':'Group by repository')+button('retention','History · '+options.days+' day'+(options.days===1?'':'s'))+
+   (navigator.vibrate?button('vibrate','Vibration · '+(options.vibrate?'on':'off')):'')+
+   (hooks.developer?.()?button('export','Export timings')+button('overflow','Highlight layout issues'):'')+'</div>'+
+   '<small>History stays in this tab, up to 80 tasks. Tap history to cycle through 1, 3 and 7 days.</small></details>'+
+   '<h3>Recent · '+old.length+'</h3>'+old.map(j=>{
+     const heading=grouping&&group!==j.location?'<h4>'+esc(j.location||'General')+'</h4>':'';
+     group=j.location;return heading+entry(j);
+   }).join('')+'<div class="la-commands">'+(retries.size?button('again','Retry failed checks'):'')+button('clear','Clear history')+'</div>';
+  panel.saved=saved;
+  for(const n of panel.querySelectorAll('details')){
+   const ref=n.dataset.job||n.id||n.closest('[data-job]').dataset.job+n.querySelector('summary').textContent.split(' · ')[0];
+   n.open=ids.includes(ref);
+  }
+  if(action)Array.from(panel.querySelectorAll('[data-activity]')).find(x=>x.dataset.activity===action&&x.closest('[data-job]')?.dataset.job===job)?.focus({preventScroll:true});
+  panel.scrollTop=scroll;
+ }
+ function timings(list){
+   return JSON.stringify(list.map(j=>({type:j.type,status:j.status,started:new Date(j.start).toISOString(),
+      ms:(j.end||now())-j.start,steps:j.stages.map(([ms,label,state])=>({ms,state}))})),null,2);
+ }
+ function open(settings=false){
+  if(!panel){
+   panel=D.createElement('dialog');panel.className='la-activity';panel.setAttribute('aria-label','Activity');
+   panel.innerHTML='<header><h2>Activity</h2>'+button('close','Done')+'</header><div class="la-body"></div><small role="status"></small>';
+   D.body.append(panel);
+   panel.onclick=async e=>{
+    const b=e.target.closest('[data-activity]');if(!b)return;
+    const a=b.dataset.activity,id=b.closest('[data-job]')?.dataset.job,j=jobs.get(id)||past.find(x=>x.id===id);
+    const tell=text=>panel.querySelector('[role=status]').textContent=text;
+    try{
+     if(a==='close')return panel.close();
+     if(a==='open'){panel.close();return hooks.visit(j)}
+     if(a==='group')grouping=!grouping;
+     if(a==='clear'){past=[];retries.clear();persist()}
+     if(a==='vibrate')options.vibrate=!options.vibrate;
+     if(a==='retention'){options.days=({1:3,3:7,7:1})[options.days]||1;persist()}
+     if(a==='overflow'){
+      panel.close();
+      D.querySelectorAll('.la-overflow').forEach(x=>x.classList.remove('la-overflow'));
+      D.querySelectorAll('button,.row,.card,.badge,summary,h2').forEach(x=>{
+       if(x.offsetWidth&&(x.scrollWidth>x.clientWidth+2||x.offsetHeight>84&&x.tagName==='BUTTON'&&x.offsetWidth<85)){
+        x.classList.add('la-overflow');setTimeout(()=>x.classList.remove('la-overflow'),15000);
+       }
+      });return;
+     }
+     if(a==='copy'){await navigator.clipboard.writeText(timings([j]));tell('Timings copied.')}
+     if(a==='export'){
+      const link=D.createElement('a');link.download='Layaider-timings.json';
+      link.href=URL.createObjectURL(new Blob([timings([...active(),...past])],{type:'application/json'}));
+      link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);
+     }
+     if(a==='again'||a==='retry'){
+      const pending=a==='again'?[...new Set(retries.values())]:[retries.get(id)];
+      if(a==='again')retries.clear();else retries.delete(id);
+      panel.close();for(const retry of pending)if(retry)await retry();return;
+     }
+     if(a.startsWith('restore-'))delete rules[panel.saved[+a.split('-')[1]][0]];
+     if(j){
+      const type=ruleID(j,'type'),repo=ruleID(j,'repository');
+      if(a==='cancel'&&j.cancel)j.cancel();
+      if(a==='hide')j.hide=!j.hide;
+      if(a==='notify')j.notify=!j.notify;
+      if(a==='repo')rules[repo]={mode:'mute',name:j.location};
+      if(a==='reset'){delete rules[type];delete rules[repo];j.hide=false}
+      if(['always','failures','mute'].includes(a))rules[type]={mode:a==='always'?'notify':a,name:j.type};
+      if(['15','60','tomorrow'].includes(a)){
+       const d=new Date();d.setHours(24,0,0,0);
+       rules[type]={mode:'snooze',name:j.type,until:a==='tomorrow'?+d:now()+Number(a)*60000};
+      }
+     }
+     store('options',options);store('rules',rules);render();paint();
+    }catch{tell('Unable to complete this action. Check permissions or try again.')}
+   };
+  }
+  if(preview)preview.hidden=true;
+  if(!panel.open)panel.showModal();panel.querySelector('[role=status]').textContent='';
+  store('seen',now(),true);render();paint();
+  if(settings)panel.querySelector('#la-rules').open=true;
+ }
+ D.addEventListener('click',e=>{if(e.target.closest('.la-pulse')){e.preventDefault();open()}},true);
+ D.addEventListener('pointerover',e=>{
+  const b=e.target.closest('.la-pulse');if(!b||e.pointerType!=='mouse'||panel?.open)return;
+  if(!preview){preview=D.createElement('aside');preview.className='la-peek';D.body.append(preview)}
+  preview.hidden=false;preview.style.top=(b.getBoundingClientRect().bottom+6)+'px';paint();
+  b.onpointerleave=()=>preview.hidden=true;
+ });
+ setInterval(()=>{
+   if(D.hidden)return;
+   if(active().length)paint();
+   if(panel?.open){
+    for(const j of active()){
+     const row=panel.querySelector('[data-job="'+j.id+'"]');
+     if(!row)continue;
+     row.querySelector('[data-elapsed]').textContent=seconds(j);
+     if(now()-j.last>15000)row.querySelector('[data-delay]').textContent='Waiting for a response · '+duration(now()-j.last);
+    }
+   }
+ },1000);
+ D.addEventListener('DOMContentLoaded',mount);
+ return {interrupted:previous.length>0,open,mount,start,track,paint,configure:opts=>hooks=opts,active};
+})();

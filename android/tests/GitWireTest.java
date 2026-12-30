@@ -17,6 +17,16 @@ public final class GitWireTest {
     }
     static void check(boolean v){if(!v)throw new AssertionError();}
     public static void main(String[] args)throws Exception{
+        long now=System.currentTimeMillis()/1000;
+        GitWire.Pacing rate=GitWire.Pacing.of("sample",true);
+        rate.record(429,-1,0,0,now);
+        if(rate.resume()!=now+60)throw new AssertionError("throttle");
+        rate.record(429,-1,0,0,now+60);
+        if(rate.resume()!=now+180)throw new AssertionError("backoff");
+        rate.record(403,0,now+700,120,now);
+        if(rate.resume()!=now+701)throw new AssertionError("reset");
+        GitWire.Pacing.of("other",true).allow(true);
+        GitWire.Pacing.of("sample",false).allow(true);
         base=Files.createTempDirectory("git phone test");
         try{
             run("git","init","--bare","-q","-b","main","remote");

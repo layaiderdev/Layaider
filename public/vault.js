@@ -34,7 +34,7 @@ dialog.onclose=()=>{if(!updating)clear()};
 dialog.oncancel=e=>{if(busy)e.preventDefault()};
 async function work(fn){
  if(busy)return;busy=true;say('Working…');main.inert=true;
- try{await fn();if(status.textContent==='Working…')say('')}
+ try{await window.LayaActivity.track('Account & vault',fn,{type:'Vault',page:true});if(status.textContent==='Working…')say('')}
  catch(e){say(e.name==='TimeoutError'?'Connection timed out. Refresh before trying again.':e.message||'Could not complete request.')}
  finally{main.inert=false;busy=false}
 }
@@ -313,7 +313,7 @@ function describe(r){
 }
 async function publishReport(automatic=false){
  if(!automatic&&!confirmText('Check GitHub and encrypt a report of linked working copies, branch names, account labels, commit IDs and counts? No files, local paths or local-only projects will be uploaded.'))return;
- const list=await repos(true),accounts=(await connection('list')).items,rows=[];
+ const list=await repos(!automatic),accounts=(await connection('list')).items,rows=[];
  for(const r of list){
   if(r.localOnly||!r.slug)continue;
   const user=accounts.find(c=>c.id===r.account);
@@ -340,11 +340,11 @@ async function visit(item,copy){
 }
 function scheduleKey(){return 'lv.period.'+session.uid+'.'+device.id}
 function scheduleControls(){
- const s=panel('Refresh schedule','Opt in per device. Checks run only while this dashboard is open and visible. The last reported time stays visible on other devices. No remote files are modified.');
+ const s=panel('Refresh schedule','Optional scheduled reports share local status and the last known tracking data while this dashboard is visible. Use Check GitHub for a live comparison.');
  const menu=row();
  for(const minutes of [0,15,30,60]){
   const b=btn(minutes?minutes+' min':'Manual',()=>{
-   if(minutes&&!confirmText('Periodically compare linked projects with GitHub and publish encrypted status when this dashboard is visible?'))return;
+   if(minutes&&!confirmText('Periodically share encrypted local status while this dashboard is visible? GitHub will not be contacted.'))return;
    localStorage.setItem(scheduleKey(),String(minutes));localStorage.setItem(scheduleKey()+'.last','0');render()
   });
   b.setAttribute('aria-pressed',String(Number(localStorage.getItem(scheduleKey()))===minutes));menu.append(b)
@@ -359,9 +359,10 @@ async function timedReport(){
   await restore();if(!session)return;
   const id=scheduleKey(),minutes=Number(localStorage.getItem(id));
   if(![15,30,60].includes(minutes)||Date.now()-Number(localStorage.getItem(id+'.last'))<minutes*60000)return;
+  localStorage.setItem(id+'.last',String(Date.now()));
   info=await api('read');if(!info.box||info.due)return;
   await unlock();if(!state||!state.members[device.id])return;
-  await publishReport(true);localStorage.setItem(id+'.last',String(Date.now()))
+  await window.LayaActivity.track('Sharing device status',()=>publishReport(true),{type:'Scheduled reports',quiet:true});
  }catch{ /* Keep the old report and its timestamp. No automatic conflict overwrite. */ }
  finally{clear();updating=false}
 }

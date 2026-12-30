@@ -32,7 +32,10 @@ function rpc(op,args={}){
   return new Promise((resolve,reject)=>{
     required(port,'The Android workspace is unavailable.');
     const id=++serial;
-    requests.set(id,{resolve,reject});
+    const timed=readOps.has(op)||op==='api'&&(!args.body||args.path==='attention'||args.path==='update/check');
+    if(opLabels[op]&&op!=='overview'&&op!=='updates')stage(opLabels[op],op==='pick'?'Waiting for you':'Processing');
+    const timer=timed?setTimeout(()=>{requests.delete(id);reject(Error('Read timed out. Try refreshing the view.'))},op==='overview'||args.path==='attention'?110000:60000):0;
+    requests.set(id,{resolve,reject,timer});
     try{port.postMessage(JSON.stringify({id,op,args}));}catch(err){requests.delete(id);reject(err);}
   });
 }
@@ -80,17 +83,18 @@ const phoneRef=(project=selected?.path||'',s=summary)=>({workspace:dir.workspace
 const locationText=()=>selected?keys[selected.kind]+'  ·  '+(isPhone()?dir.label+'/':'')+selected.path:'Choose a working copy';
 const go=(key,label=nav[key][0],style='',img='')=>'<button class="'+style+'" data-go="'+key+'">'+(img?I(img,18):'')+E(label)+'</button>';
 function close(){
-  pendingOverride=null;
+  saveDraft();pendingOverride=null;
   if(modal.open)modal.close();
   modal.replaceChildren();
   creation=null;
   if(plan||gitApproval){gitApproval=null;plan=null;rpc('cancelPlan').catch(()=>{});}
 }
 function dialog(title,html,footer=''){
-  modal.innerHTML='<div><div class="head"><h2 id="modalTitle">'+E(title)+'</h2>'+icon('close','Close','x')+'</div>'+html+
+  saveDraft();modal.innerHTML='<div><div class="head"><h2 id="modalTitle">'+E(title)+'</h2>'+icon('close','Close','x')+'</div>'+html+
     '<div id="dialogError" role="alert" hidden></div></div>'+(footer?'<footer>'+footer+'</footer>':'');
   if(!modal.open)modal.showModal();
   modal.scrollTop=0;
+  const field=$('message')||$('svc-message');if(field&&!field.value)field.value=drafts.get(draftKey())||'';
 }
 function toast(text,undo=false){
   clearTimeout(toastTimer);
@@ -98,8 +102,8 @@ function toast(text,undo=false){
   $('toast').hidden=false;
   toastTimer=setTimeout(()=>{$('toast').hidden=true;undoNote=null;},undo?6500:4000);
 }
-function notify(text){
-  notes.unshift({id:Date.now()+'-'+serial,when:Date.now(),text,repo:selected?keys[selected.kind]+' · '+title():'Layaider',read:false});
+function notify(text,sourceName){
+  notes.unshift({id:Date.now()+'-'+serial,when:Date.now(),text,repo:sourceName||(selected?keys[selected.kind]+' · '+title():'Layaider'),read:false});
   save('notes',notes=notes.slice(0,75));chrome();toast(text);
 }
 function showError(e){
@@ -109,19 +113,79 @@ function showError(e){
     $('dialogError').hidden=false;$('dialogError').innerHTML=hint(text,true);$('dialogError').scrollIntoView({block:'nearest'});
   }else dialog('Couldn’t finish',hint(text,true),btn('close','Close'));
 }
-async function run(fn){
-  if(busy)return;
-  busy=true;page.setAttribute('aria-busy','true');
-  const timer=setTimeout(()=>{$('busy').textContent='Working…';$('busy').hidden=false;
-    if(modal.open)modal.classList.add('pending');},240);
-  try{await fn();}catch(e){showError(e);}
-  finally{
-    clearTimeout(timer);busy=false;page.removeAttribute('aria-busy');
-    $('busy').hidden=true;modal.classList.remove('pending');
-    // A tap during a slow refresh may navigate, but can never repeat a write.
-    const next=pendingNavigation;pendingNavigation='';
-    if(next&&!modal.open&&!editor&&!document.querySelector('dialog[open]'))run(()=>navigate(next));
+const activity=window.LayaActivity, inFlight=new Set(),drafts=new Map();
+let foreground=null,updateJob=null,updateStart=0,rendered='',lastDelay=0;
+const locationName=()=>selected?keys[selected.kind]+' · '+title():'Layaider';
+const draftKey=()=>JSON.stringify([ident(),isPhone()?summary?.branch:server.boot]);
+const saveDraft=()=>{const el=$('message')||$('svc-message');if(el)drafts.set(draftKey(),el.value)};
+const labels={refresh:'Refreshing workspace',profiles:'Loading accounts',wireReview:'Reviewing GitHub',wireApply:'Updating Git',
+ commitPush:'Committing files',commitPull:'Committing files',makeCommit:'Committing files',saveAssignments:'Assigning repositories',
+ finishMerge:'Saving connection',verifyLogin:'Verifying GitHub account',decision:'Updating working files',saveFile:'Saving file',
+ 'svc-confirm':'Applying reviewed action','svc-preview':'Comparing commits','svc-fetch':'Fetching Git data',
+ 'svc-decision':'Reviewing files',import:'Importing files',bundle:'Exporting bundle',connect:'Connecting to service',
+ serviceRelease:'Checking release',serviceZip:'Saving service archive',openFile:'Opening file',compareRun:'Comparing files'};
+const readOps=new Set(['summary','overview','accounts','directory','links','updates','diff','read','reviewFile','accountFor']);
+const opLabels={summary:'Reading working files',directory:'Reading folders',accounts:'Reading saved connections',links:'Reading repository links',
+ gitReview:'Checking remote history',gitApply:'Applying reviewed Git action',pick:'Choose a file or folder',commit:'Recording selected changes',fileDecision:'Saving file decisions',review:'Preparing review',saveAccount:'Verifying connection',mergeAccounts:'Saving merged profile',useAccount:'Assigning connection'};
+function stage(label,state){
+ if(foreground&&label)foreground.step(label,state);
+}
+function noteAt(text,location){notify(text,location||'Layaider')}
+activity.configure({note:noteAt,developer:()=>load('workspaceDev',false),visit:j=>{
+ if(busy||modal.open||document.querySelector('dialog[open]'))return toast('Finish the current action first.');
+ if(j.scope&&ident()!==j.scope){
+  if(!catalogue().some(x=>keyOf(x)===j.scope))return toast('This copy is unavailable.');
+  if(editor)return toast('Close the editor to switch repositories.');
+  return run(()=>act('jump-'+(['git','sync','files'].includes(j.route)?j.route:'git'),j.scope));
+ }
+ run(()=>navigate(j.route));
+}});
+async function run(fn,action='',route=''){
+ if(busy){toast('An action is in progress. Open Activity for details.');return}
+ busy=true;page.setAttribute('aria-busy','true');
+ const writing=['makeCommit','commitPush','commitPull','saveAssignments','finishMerge','decision','saveFile','createRemote'].includes(action);
+ const label=route?'Opening '+(nav[route]?.[0]||'workspace'):labels[action]||(!booted?'Opening Layaider':'Updating workspace');
+ const job=foreground=activity.start(label,{page:true,type:route?'Page loading':label,scope:ident(),location:locationName(),route:route||current,recover:writing,quiet:!action||!!route});
+ const timer=setTimeout(()=>{if(modal.open)modal.classList.add('pending');activity.paint()},240);
+ try{await fn();job.finish('Completed','')}
+ catch(e){job.finish(/^Cancelled/.test(e.message)?'Cancelled':'Failed','Review the result before retrying.');showError(e);}
+ finally{
+  clearTimeout(timer);foreground=null;busy=false;page.removeAttribute('aria-busy');modal.classList.remove('pending');
+  const next=pendingNavigation;pendingNavigation='';
+  if(next&&!modal.open&&!editor&&!document.querySelector('dialog[open]'))run(()=>navigate(next),'',next);
+ }
+}
+function backgroundSync(task,phone,action='push'){
+ const key=ident(),label=locationName(),ctx={...server},location=selected.path,scope=dir.workspace;
+ required(!inFlight.has(key),'A transfer is already in progress for this copy.');
+ const job=activity.start(action==='clone'?'Cloning repository':'Pushing commits',{type:'Git transfer',scope:key,location:label,route:'sync',recover:true});
+ inFlight.add(key);
+ job.step('Sending the reviewed request');
+ const work=task();
+ // The reviewed request now owns its ticket. Never send cancelPlan for it.
+ gitApproval=null;close();
+ void (async()=>{
+  let sent=false;
+  try{
+   await work;sent=true;job.step('Checking local tracking state');
+   if(phone){
+    const v=await rpc('overview',{workspace:scope,project:location,online:false});
+    updateRow(key,v,false,true);
+   }else{
+    const data=await apiAt(ctx,'attention',{mode:'local',path:location});
+    const v=data.repos.find(x=>x.path===location);if(!v)throw Error('Refresh required');
+    updateRow(key,v,false,false);
+   }
+   job.finish('Completed','Push confirmed · tracking refreshed');
+  }catch(e){
+   job.finish(sent?'Needs attention':'Unknown',sent?'Push completed. Refresh the repository status.':'Verify the branch on GitHub before retrying. No automatic retry.');
+   overview.set(key,{...overview.get(key),issue:'Verify the push result',sync:'Check GitHub'});
+   if(!sent&&key===ident()&&!modal.open&&!busy)showError(e);
+  }finally{
+   inFlight.delete(key);refreshMarkers();
+   if(key===ident()&&!busy&&!modal.open&&!editor&&!document.querySelector('dialog[open]')&&['git','sync','home'].includes(current))run(()=>reload());
   }
+ })();
 }
 function menu(open){document.body.classList.toggle('menu',open);$('veil').hidden=!open;}
 const overview=new Map();
@@ -133,10 +197,10 @@ function flagged(r,tab){
  const key=keyOf(r),row=overview.get(key);
  return row&&!LayaFlags.muted(key,tab==='git'?'Git':'Sync')&&(tab==='git'?row.changes:!only(key)&&row.sync);
 }
-async function serverVersion(){
+async function serverVersion(manual=false){
  if(!active())return;
  const snap={...server};
- const result=await apiAt(snap,'update/check',{}).catch(()=>({error:'Release check unavailable. Retry or open Server settings.'}));
+ const result=await apiAt(snap,'update/check',{manual}).catch(()=>({error:'Release check unavailable. Retry or open Server settings.'}));
  if(same(snap,server)){serverRelease=result;refreshMarkers();if(current==='updates'&&!modal.open)page.innerHTML='<section>'+updates()+'</section>'}
 }
 function serverVersionUI(){
@@ -182,29 +246,124 @@ function refreshMarkers(){
     });
   }
 }
-async function checkProjects(live,serverOnly=false){
-  await directory();
-  if(active()){
-    try{
-      const data=await apiAt(server,'attention',{mode:live?'refresh':'local'});
-      for(const r of data.repos){
-        const sync=r.action||(r.ahead&&r.behind?'Diverged':r.ahead?r.ahead+' ahead':r.behind?r.behind+' behind':r.fetch?'Fetch':'');
-        overview.set(keyOf({kind:'server',site:number,path:r.path}),{changes:r.changes,localOnly:r.localOnly,sync,issue:r.checking?'Checking GitHub…':r.issue||r.source});
-      }
-      if(data.repos.some(r=>r.checking))setTimeout(()=>{if(!busy&&current==='repos')run(()=>checkProjects(false,true));},4000);
-    }catch{for(const r of catalogue().filter(x=>x.kind==='server'))overview.set(keyOf(r),{issue:'Check the matching server version'});}
+let scanTask=null,lastScan='',scanQueue=[];
+const timestamp=v=>v?new Date(v*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
+function scanOptions(){
+ return '<div class="la-scan">'+(native?btn('scanScope','Check phone','','phone'):'')+
+  (active()?btn('scanScope','Check server','','server'):'')+btn('checkLocal','Local only','link')+
+  '<small>GitHub checks are manual here. Results are reused for one minute. Local only reads this device and connected workspaces.</small></div>';
+}
+function quickCheck(){
+ const s=overview.get(ident());
+ return actions(btn('checkCopy','Check GitHub now','','', 'sync',!!only(ident())))+
+   '<small id="copyCheck" role="status">'+E(only(ident())?'Local only · automatic checks off':s?.checkText||'Read this branch without pulling files.')+'</small>';
+}
+function syncLabel(r){
+ return r.action||(r.ahead&&r.behind?'Diverged':r.ahead?r.ahead+' ahead':r.behind?r.behind+' behind':r.fetch?'Fetch':'');
+}
+function updateRow(key,r,live,phone){
+ const prior=overview.get(key)||{};
+ const issue=r.retryAt?'Paused until '+timestamp(r.retryAt):r.issue||'';
+ const stamp=r.checked?' · '+timestamp(r.checked):'';
+ const budget=r.remaining!=null?' · '+r.remaining+' API requests left'+(r.reset?' until '+timestamp(r.reset):''):'';
+ const detail=r.localOnly||phone&&only(key)?'Local only':phone&&!r.linked?'No remote':
+  r.checking?'Checking GitHub…':issue||(r.reused?'Recent result':phone?live?'Compared with GitHub':'Local check':r.source||'Local check');
+ const checkText=detail+stamp+budget;
+ const sync=phone?(only(key)||!r.linked?'':r.tracked?gitCounts(r):live&&r.moved?'GitHub changed':live&&!issue?'':prior.sync||''):syncLabel(r);
+ overview.set(key,{...prior,changes:r.changes,localOnly:r.localOnly,sync,issue:detail,checkText});
+ if(ident()===key&&$('copyCheck'))$('copyCheck').textContent=checkText;
+ return checkText;
+}
+function paintScan(note,rows=false){
+ lastScan=note;
+ if($('checkNote'))$('checkNote').textContent=note;
+ refreshMarkers();
+ if(rows&&current==='repos'&&$('repoList')&&!$('repoList').contains(document.activeElement)){
+  const opened=new Set([...$('repoList').querySelectorAll('details[open]')].map(d=>d.parentElement.querySelector('[data-act=choose]')?.dataset.arg));
+  $('repoList').innerHTML=repoRows()||small('No matching repositories.');
+  for(const d of $('repoList').querySelectorAll('details'))if(opened.has(d.parentElement.querySelector('[data-act=choose]')?.dataset.arg))d.open=true;
+ }
+}
+function enqueueScan(live=true,scope='all'){
+ if(scanTask){
+  if(live&&(!scanTask.live||scanTask.key!==scope)&&!scanQueue.some(x=>x.key===scope)){
+   const job=activity.start('Repository check',{type:'GitHub checks',route:'repos',status:'Queued',detail:'Waiting for the current scan'});
+   job.cancel=()=>{scanQueue=scanQueue.filter(x=>x.job!==job);job.finish('Cancelled')};
+   scanQueue.push({key:scope,job});
+  }else if(live)activity.open();
+  return;
+ }
+ void checkProjects(live,scope);
+}
+async function checkProjects(live,scope='all',queued){
+ const ctx={...server},site=dir.workspace,one=scope.includes('|'),st=one?catalogue().find(r=>keyOf(r)===scope):null;
+ let stop=false,finished=0,failed=0,paused=0;
+ const job=queued||activity.start(live?'Checking GitHub':'Checking local changes',{type:live?'GitHub checks':'Local checks',
+   route:'repos',location:st?keys[st.kind]+' · '+leaf(st.path):scope==='all'?'All repositories':keys[scope],
+   scope:st?scope:'',quiet:!live,recover:live});
+ scanTask={key:scope,job,live};job.cancel=()=>{stop=true;job.step('Finishing current check','Stopping')};
+ job.retry=()=>{if(!one||catalogue().some(r=>keyOf(r)===scope))enqueueScan(live,scope)};
+ const results=job.results;
+ try{
+  const copies=catalogue().filter(r=>(scope==='all'||scope===r.kind||scope===keyOf(r))&&(r.kind==='phone'||active()));
+  const total=copies.length;
+  if(one&&!total)throw Error('Working copy unavailable');
+  let remoteRows;
+  for(const r of copies){
+   if(stop)break;
+   const key=keyOf(r),label=keys[r.kind]+' · '+leaf(r.path),phone=r.kind==='phone';
+   const note=finished+' of '+total+' · '+label;
+   paintScan(note);job.step(note,'Processing',finished,total);
+   try{
+    if(inFlight.has(key))throw Error('Busy');
+    let v;
+    if(phone){
+     if(dir.workspace!==site)throw Error('Folder changed');
+     v=await rpc('overview',{workspace:site,project:r.path,online:live&&!only(key)});
+    }else{
+     if(ctx.boot!==server.boot||ctx.port!==server.port)throw Error('Service changed');
+     if(live){
+      if(!ctx.scopedCheck)throw Error('Update service');
+      let attempts=0;
+      do{
+       const out=await apiAt(ctx,'attention',{mode:attempts?'local':'refresh',path:r.path});
+       v=out.repos.find(x=>x.path===r.path);
+       if(!v)throw Error('Missing');
+       if(!v.checking)break;
+       if(++attempts>25)throw Error('Unconfirmed');
+       job.step(note+' · waiting for GitHub','Waiting for service',finished,total);
+       await new Promise(resolve=>setTimeout(resolve,Math.min(4000,attempts*750)));
+      }while(true);
+     }else{
+      remoteRows??=(await apiAt(ctx,'attention',{mode:'local'})).repos;
+      v=remoteRows.find(x=>x.path===r.path);
+      if(!v)throw Error('Missing');
+     }
+    }
+    if(dir.workspace!==site&&phone||!phone&&(ctx.port!==server.port||ctx.boot!==server.boot))throw Error('Changed');
+    if(v.retryAt)paused++;
+    else if(v.issue&&!v.moved&&!v.localOnly)failed++;
+    results.push(label+' · '+updateRow(key,v,live,phone));
+   }catch(error){
+    failed++;
+    const msg=error.message==='Update service'?'Update the service for scoped checks':error.message==='Busy'?'Busy · check again after sync':'Check unavailable · last known result';
+    results.push(label+' · '+msg);
+    overview.set(key,{...overview.get(key),issue:msg,checkText:msg});
+    if(key===ident()&&$('copyCheck'))$('copyCheck').textContent=msg;
+   }
+   finished++;
+   if(total>1&&live)paintScan(finished+' of '+total,true);
   }
-  if(!serverOnly)for(const r of catalogue().filter(x=>x.kind==='phone')){
-    const key=keyOf(r);
-    if($('checkNote'))$('checkNote').textContent='Checking '+r.path;
-    try{
-      const v=await rpc('overview',{...phoneRef(r.path,null),online:live&&!only(key)});
-      const sync=only(key)||!v.linked?'':v.tracked?gitCounts(v):live?v.issue?'Check GitHub again':[v.moved?'GitHub changed':'',v.different?v.different+' different': '',v.remoteOnly?v.remoteOnly+' only on GitHub':''].filter(Boolean).join(' · '):overview.get(key)?.sync||'';
-      overview.set(key,{changes:v.changes,sync,issue:v.issue||(only(key)?'Local only':!v.linked?'No remote':live?'Compared just now':'Local check · remote status may be stale')});
-    }catch{overview.set(key,{issue:'Folder unavailable'});}
-  }
-  await reload(false);
-  if($('checkNote'))$('checkNote').textContent='Checked '+new Date().toLocaleTimeString();
+  const summary=(stop?'Stopped · ':'')+finished+' of '+total+' checked'+(paused?' · '+paused+' paused':'')+(failed?' · '+failed+' unavailable':'')+' · '+timestamp(Date.now()/1000);
+  job.done=finished;job.total=total;
+  job.finish(stop?'Cancelled':failed?'Needs attention':paused?'Paused':'Completed',summary);
+  paintScan(summary,true);
+ }catch{
+  job.finish('Failed','Check the service or working copy and retry.');paintScan('Check interrupted. See Activity.');
+ }finally{
+  scanTask=null;
+  const next=scanQueue.shift();if(next)void checkProjects(true,next.key,next.job);
+ }
 }
 function chrome(){
   if(!active())serverRelease=null;
@@ -223,6 +382,7 @@ function chrome(){
   const unread=notes.filter(n=>!n.read).length;
   $('tools').innerHTML='<button id="colourBtn" class="icon" data-act="colours" aria-label="Colours">'+I('palette')+'</button>'+
     '<button class="icon" data-act="profiles" aria-label="GitHub profiles">'+I('link')+'</button><button class="icon" data-go="inbox" aria-label="Notifications">'+I('bell')+(unread?'<span class="count">'+unread+'</span>':'')+'</button>'+icon('refresh','Refresh','reset');
+  activity.mount();
   const pill=(name,state,cls,route='services')=>'<button data-go="'+route+'"><i class="dot '+cls+'"></i>'+name+' '+E(state)+'</button>';
   const recent=githubCheck&&Date.now()-githubCheck<300000;
   if($('serverReadings')){
@@ -239,12 +399,17 @@ async function apiAt(ctx,path,body){
     ctx={...ctx,scoped,active:scoped?ctx.active:ctx.global};
     if(!scoped&&body&&'expectedRepo' in body&&['repo/init','repo'].includes(path))body={...body,expectedRepo:ctx.active};
   }
+  if(path.startsWith('git/'))stage('Reading repository state');
+  if(path==='sync/status')stage('Reading branch and upstream');
+  if(path==='sync/preview')stage('Comparing the remote branch');
+  if(path==='sync/apply')stage('Applying the reviewed sync');
   if(native)return rpc('api',{...ctx,path,body});
   const headers={Accept:'application/json'};
   if(ctx.scoped)headers['X-Layaider-Copy']='1';
   if(ctx.boot){headers['X-Layaider-Boot']=ctx.boot;headers['X-Layaider-Repo']=encodeURIComponent(ctx.active);}
   const init={headers,cache:'no-store',redirect:'error'};
   if(body!==undefined){headers['Content-Type']='application/json';init.body=JSON.stringify(body);init.method='POST';}
+  if((body===undefined||['attention','update/check'].includes(path))&&AbortSignal.timeout)init.signal=AbortSignal.timeout(90000);
   const response=await fetch('/api/'+path,init);
   const data=await response.json();
   required(response.ok&&data.ok!==false,data.reason||data.output||data.error||'Request declined.');
@@ -324,7 +489,7 @@ function toolsPage(){
       actions(btn('guide','Open setup','primary'),btn('guide','Health & backups','','health')));
 }
 function service(ctx){
-  return window.ServiceDesk({fold,copyStatus,load,save,small,afterCommit:async()=>{
+  return window.ServiceDesk({quickCheck,backgroundSync,clearDraft,fold,copyStatus,load,save,small,afterCommit:async()=>{
     const key=keyOf({kind:'server',site:number,path:ctx.active});
     const data=await apiAt(ctx,'attention',{mode:'local'}).catch(()=>null);
     if(!same(ctx,server))return;
@@ -357,7 +522,7 @@ async function probe(heartbeat=false){
   try{
     const p=await apiAt({port},'ping');
     const ctx={port,active:p.activeRepo||'',boot:String(p.boot||''),version:p.version};
-    ctx.global=ctx.active;ctx.copyVersion=p.copyVersion||0;
+    ctx.scopedCheck=p.scopedCheck===true;ctx.global=ctx.active;ctx.copyVersion=p.copyVersion||0;
     if(ctx.copyVersion)ctx.active=scopedPath??(selected?.kind==='server'&&selected.site===String(port)?selected.path:ctx.global);
     required(p.ok===true&&p.version&&p.boot,'Unrecognised server.');
     const modern=!!ctx.boot&&p.unifiedVersion>=1;
@@ -463,10 +628,15 @@ if(native)window.phoneVault={
    const ref=phoneRef(name,null),key=keyOf({kind:'phone',site:dir.workspace,path:name});
    if(only(key))continue;
    const s=await rpc('overview',{...ref,online:live});
-   if(s.linked)list.push({...s,name,path:key,source:s.issue?'Unknown':live?s.tracked?'GitHub commits':'GitHub files':'Local check',checked:live&&!s.issue?Math.floor(Date.now()/1000):0});
+   if(s.linked)list.push({...s,name,path:key,source:s.issue?'Unknown':live?'GitHub branch':'Local check',checked:live&&!s.issue?s.checked||0:0});
   }
   if(active()){
-   const ctx={...server},reports=await apiAt(ctx,'attention',{mode:live?'refresh':'local'});
+   const ctx={...server};
+   let reports=await apiAt(ctx,'attention',{mode:live?'refresh':'local'});
+   for(let poll=0;live&&poll<6&&reports.repos.some(r=>r.checking);poll++){
+     await new Promise(ok=>setTimeout(ok,1500));
+     reports=await apiAt(ctx,'attention',{mode:'local'});
+   }
    for(const r of reports.repos)if(!r.localOnly&&r.slug)list.push({...r,serverPath:r.path,name:leaf(r.path),
      path:keyOf({kind:'server',site:ctx.port,path:r.path}),source:'Server · '+(r.source||'Last check')});
   }
@@ -531,12 +701,13 @@ function repoRows(recentOnly=false){
   return projectItems().filter(i=>recentOnly||i.groups.includes(filter)&&[i.title,i.sub,i.detail].join(' ').toLowerCase().includes(query.toLowerCase()))
     .slice(0,recentOnly?4:Infinity).map(i=>{
       const {key,project:r,current:chosen,pin,off}=i;
-      return `<article class="lc-project"><div><button class="plain grow" data-act="choose" data-arg="${E(key)}">
+      return `<article class="lc-project"><div class="la-repo-row"><button class="plain grow" data-act="choose" data-arg="${E(key)}">
         <span class="marker">${I(r.kind)}</span><span class="grow"><b>${E(leaf(r.path))} ${chosen?'✓':''}</b>
-        <small>${E(keys[r.kind]+(r.branch?' · '+r.branch:'')+' · '+(off?'Offline':i.detail||'Check status'))}</small></span></button>
+        <small>${E([keys[r.kind],r.branch,off?'Offline':linksByKey.get(key)?.saved?.login?'@'+linksByKey.get(key).saved.login:''].filter(Boolean).join(' · '))}</small></span></button>
         ${recentOnly?'':btn('copyProfile','Account','link',key)+
           '<button class="icon star" aria-label="'+(pin?'Unpin':'Pin')+'" data-act="pin" data-arg="'+E(key)+'">'+(pin?'★':'☆')+'</button>'}</div>
-        ${recentOnly?'':'<details><summary>Details &amp; actions</summary>'+small(i.sub)+
+        ${recentOnly?'':'<p class="la-mini">'+E(labelFor(overview.get(key))||'Check status')+'</p><details><summary>Details &amp; actions</summary>'+small(leaf(r.path))+small(i.sub)+small(i.detail)+small(overview.get(key)?.checkText||'')+
+        (!only(key)&&!off?btn('checkCopy','Check GitHub now','link',key):'')+
         actions(...['files','git','sync'].map(k=>btn('jump-'+k,nav[k][0],'',key)),chosen?btn('workbench','Compare','','compare')+btn('workbench','Backups','','recovery'):'',
         r.kind==='phone'?btn('duplicate','Duplicate','link',r.path):toolLink('serverRepos','Manage on server'),btn('only',only(key)?'Enable Sync reminders':'Set local only','',key),btn('reminders','Reminders','',key))+'</details>'}</article>`;
     }).join('');
@@ -564,11 +735,11 @@ function repos(){
   if(active())buttons.push(btn('svc-new','New on server'),btn('svc-clone','Clone on server'),toolLink('serverRepos','Add existing'));
   const filters=['All','Pinned','Recent','Review','Sync','Issues',...(native?['Phone']:[]),'Server'];
   return '<div class="lc-head"><h1>Repositories</h1>'+btn('projectActions','＋ Add')+btn('checkProjects','Check all','primary')+'</div>'+
-    (native&&!dir.label?setupPhone():'')+linkedGroups()+
+    fold('Check by location',scanOptions())+(native&&!dir.label?setupPhone():'')+linkedGroups()+
     LC.toolbar('repos','<input id="findRepo" type="search" aria-label="Find a project" placeholder="Find a project" value="'+E(query)+'"><select aria-label="Filter repositories" id="repoFilter">'+opts(filters.map(k=>[k,k]))+'</select>')+
-    '<small id="checkNote" role="status"></small><div id="repoList" class="lc-list">'+(repoRows()||small('No matching repositories.'))+'</div>'+
+    '<small id="checkNote" role="status">'+E(lastScan)+'</small><div id="repoList" class="lc-list">'+(repoRows()||small('No matching repositories.'))+'</div>'+
     card('Manage repositories',actions(...buttons,btn('checkLocal','Local changes'))+
-      small('Git checks compare commits. File links compare working files. No changes are applied.')+
+      small('GitHub checks read branch tips. Use file exchange to compare individual files.')+
       check('followWork','Open the recommended task when selecting a project',load('followWork',false)))+
     grid(serverInfo(),copyTools());
 }
@@ -797,7 +968,7 @@ function phoneSync(){
       small('Safe rebase replays local commits, then restores eligible pending edits. Stash & pull keeps them in a stash.')+
       fold('All sync options',advanced));
   return head('Sync',locationText(),source(selected))+phoneStatus()+grid(
-    card('GitHub',target+(overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
+    card('GitHub',target+quickCheck()+(overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
       (l.tracked&&!s.upstream&&l.localBranch!==s.branch?hint('Choose an upstream for this branch.',true):'')+
       (s.embedded?hint('This checkout has a separate .git directory. Use the server or clone alongside.',true)+action('sibling','Clone alongside'):controls)),
     card('Account & author',phoneIdentity()+fold('Backup & transfer',actions(btn('bundle','Export Git bundle','','','git',!s.head),btn('import','Import files','','existing','folder'),btn('export','Export ZIP'))+
@@ -873,7 +1044,34 @@ async function gitApply(){
   const confirmRemote=a.protected||a.action==='replace'?value('confirmRemote'):'';
   required(!a.protected&&a.action!=='replace'||confirmRemote===a.remote,'Confirm the exact destination.');
   if(a.protected&&!confirm('Publish the listed protected paths in history to '+a.remote+'?'))return;
-  const r=await rpc('gitApply',{ticket:a.ticket,workspace:a.workspace,confirmRemote});
+  const request=()=>rpc('gitApply',{ticket:a.ticket,workspace:a.workspace,confirmRemote});
+  if(a.action==='push')return backgroundSync(request,true);
+  if(a.action==='clone'){
+    const target=keyOf({kind:'phone',site:a.workspace,path:a.project}),was=ident(),view=current;
+    required(!inFlight.has(target),'This clone is already running.');
+    const job=activity.start('Cloning repository',{type:'Git transfer',scope:target,location:'Phone · '+a.project,route:'repos',recover:true});
+    inFlight.add(target);job.step('Receiving the reviewed repository');
+    const work=request();gitApproval=null;close();
+    void (async()=>{
+      try{
+        await work;
+        job.step('Checking the phone folder');
+        if(dir.workspace===a.workspace)await directory();
+        if(dir.workspace!==a.workspace||!dir.folders.includes(a.project)){
+          job.finish('Needs attention','Check the destination folder before cloning again.');return;
+        }
+        job.finish('Completed','Clone confirmed');
+        if(ident()===was&&current===view&&!busy&&!editor&&!document.querySelector('dialog[open]')){
+          run(()=>choosePhone(a.project,a.source?'git':'sync'));
+        }else notify('Clone ready · '+a.project,'Phone');
+      }catch(e){
+        job.finish('Unknown','Check the phone folder before trying again.');
+        if(ident()===was&&current===view&&!busy&&!document.querySelector('dialog[open]'))showError(e);
+      }finally{inFlight.delete(target)}
+    })();
+    return;
+  }
+  const r=await request();
   const key=keyOf({kind:'phone',site:a.workspace,path:a.project});
   overview.delete(key);close();
   await choosePhone(a.project,a.source?'git':'sync');
@@ -1361,7 +1559,7 @@ function settings(){
     grid(colours.cardHTML()+card('Display','<label class="field">Text size · <span id="scaleValue">'+scale+'%</span>'+
       '<input id="scale" type="range" min="85" max="130" step="5" value="'+scale+'"></label>'+check('compact','Compact layout',load('compact',false)))+
       (native&&active()?card('Share a theme','<p>Apply a theme saved on the connected server or send a new copy there.</p>'+actions(btn('transferTheme','Server themes'))):''),
-      card('Developer',check('workspaceDev','Workspace diagnostics',load('workspaceDev',false))+
+      card('Activity',small('Manage task visibility, history and completion alerts.')+actions(btn('activityPrefs','Muted activities & preferences'),btn('refresh','Refresh workspace')))+card('Developer',check('workspaceDev','Workspace diagnostics',load('workspaceDev',false))+
        (load('workspaceDev',false)?hint(['App '+(app.version||'web'),'Service '+(server.version||'offline'),innerWidth+' × '+innerHeight,
         'Theme '+document.documentElement.dataset.palette,dir.folders.length+' phone projects',cached.length+' server copies',navigator.onLine?'Online':'Offline'].join(' · '))+
         actions(toolLink('dev','Service diagnostics')):small('Show build, display, connection and workspace details.')))+
@@ -1385,7 +1583,23 @@ function updates(){
 async function refreshUpdates(op='updates',args={}){
   clearTimeout(updateTimer);
   const before=app.available;
-  app=await rpc(op,args);
+  try{app=await rpc(op,args)}
+  catch(err){
+    updateJob?.finish('Unknown','Open Updates to check the result.');updateJob=null;throw err;
+  }
+  if(app.busy){
+    if(!updateJob){
+      updateStart=Date.now();
+      updateJob=activity.start(app.total?'Downloading Android update':op==='install'?'Android installer':'Checking Android updates',
+         {type:'Android updates',route:'updates',recover:!!app.total,location:'Phone'});
+    }
+    const n=Number(app.received)||0,total=Number(app.total)||0,ms=Date.now()-updateStart;
+    const eta=n&&n<total&&ms>2500?' · about '+Math.ceil((total-n)*ms/n/1000)+'s left':'';
+    updateJob.step(total?(n>=total?'Verifying installer':Math.floor(n*100/total)+'% downloaded'+eta):'Waiting for Android','Processing',n,total);
+  }else if(updateJob){
+    updateJob.finish(app.failed?'Failed':'Completed',app.failed?'See Updates for details.':app.downloaded?'APK verified':'Check finished');
+    updateJob=null;
+  }
   refreshMarkers();
   if(before!==app.available&&app.available)notify('Release '+app.available+' is available.');
   if(current==='updates'&&!modal.open&&!document.querySelector('dialog[open]'))page.innerHTML='<section>'+updates()+'</section>';
@@ -1433,7 +1647,11 @@ function diffView(before,after){
   return '<div class="diff">'+lines(l.slice(Math.max(0,start-3),start),'  ','')+lines(l.slice(start,l.length-last),'− ','del')+
     lines(r.slice(start,r.length-last),'+ ','add')+lines(r.slice(r.length-last,r.length-last+3),'  ','')+'</div>';
 }
+const keyOfView=()=>JSON.stringify([current,ident()]);
+function clearDraft(){const el=$('message')||$('svc-message');if(el)el.value='';drafts.delete(draftKey())}
 async function reload(read=true){
+  const view=keyOfView(),expanded=rendered===view?[...page.querySelectorAll('details[open]>summary')].map(x=>x.textContent.split(' · ')[0]):[];
+  const scroll=rendered===view?window.scrollY:0;
   chrome();
   let html;
   try{
@@ -1472,7 +1690,9 @@ async function reload(read=true){
         default:html=home();
       }
     }
-  }catch(e){html=head(nav[current][0],locationText())+hint(e.message,true)+actions(btn('refresh','Try again'),go('repos','Repositories'),go('settings','Settings'));}
+  }catch(e){foreground?.finish('Failed','Refresh the page to retry.');html=head(nav[current][0],locationText())+hint(e.message,true)+actions(btn('refresh','Try again'),go('repos','Repositories'),go('settings','Settings'));}
+  if(view!==keyOfView())return;
+  rendered=view;
   if(ready()&&isPhone()&&summary&&['home','files','git','sync'].includes(current)){
     const item=overview.get(ident())||{};
     overview.set(ident(),{...item,changes:summary.changes.length});
@@ -1481,8 +1701,10 @@ async function reload(read=true){
   if(current==='repos'&&$('repoFilter')){$('repoFilter').value=filter;LC.layout(page.firstElementChild,'repos');}
   if(current==='git'&&isPhone())updatePicks();
   if(current==='settings')colours.wire();
+  for(const node of page.querySelectorAll('details>summary'))if(expanded.includes(node.textContent.split(' · ')[0]))node.parentElement.open=true;
+  if(scroll)window.scrollTo(0,scroll);
   if(current==='repos'&&read&&catalogue().some(r=>!overview.has(keyOf(r))))setTimeout(()=>{
-    if(current==='repos'&&!busy&&!modal.open&&!$('findRepo')?.matches(':focus'))run(()=>checkProjects(false));
+    if(current==='repos'&&!scanTask&&!modal.open&&!$('findRepo')?.matches(':focus'))enqueueScan(false);
   },350);
   chrome();
 }
@@ -1501,6 +1723,11 @@ async function navigate(key){
   menu(false);close();editor=null;
   if(current!==key){folder='';query='';}
   current=key;
+  if(rendered!==keyOfView()){
+    chrome();
+    page.innerHTML='<section>'+head(nav[key][0],selected?locationText():'Layaider')+'<div class="la-loading" role="status">Loading '+E(nav[key][0])+'…<i></i><i></i><i></i></div></section>';
+    window.scrollTo(0,0);
+  }
   await reload();window.scrollTo(0,0);
 }
 let themeContext;
@@ -1597,13 +1824,13 @@ async function act(name,arg){
     case 'wireApply':return gitApply();
     case 'reminders':return LayaFlags.manage(arg,catalogue().find(r=>keyOf(r)===arg)?.path||title(),['Git','Sync'],refreshMarkers);
     case 'updateReminders':return LayaFlags.manage(updateKey(),'App and service',['Updates'],refreshMarkers,updateTag());
-    case 'serviceRelease':await serverVersion();return reload(false);
+    case 'serviceRelease':await serverVersion(true);return reload(false);
     case 'only':{
       const r=catalogue().find(r=>keyOf(r)===arg);required(r,'Choose the repository again.');
       const enabled=!only(arg);
       if(r.kind==='phone')save('only.'+arg,enabled);
       else {required(active(),'Connect this server first.');await apiAt(server,'attention',{mode:'localOnly',path:r.path,enabled})}
-      overview.delete(arg);await checkProjects(false);
+      overview.delete(arg);enqueueScan(false,arg);
       return toast(enabled?'Local only. Sync reminders and automatic remote checks paused.':'Sync enabled. Check all to refresh.');
     }
     case 'pickProject':return pickProject();
@@ -1622,8 +1849,11 @@ async function act(name,arg){
       await rpc('duplicate',{...phoneRef(arg,null),name});
       close();return choosePhone(name,'repos');
     }
-    case 'checkProjects':return checkProjects(true);
-    case 'checkLocal':return checkProjects(false);
+    case 'checkProjects':return enqueueScan(true);
+    case 'scanScope':return enqueueScan(true,arg);
+    case 'checkCopy':return enqueueScan(true,arg||ident());
+    case 'activityPrefs':return activity.open(true);
+    case 'checkLocal':return enqueueScan(false);
     case 'jump-files':case 'jump-git':case 'jump-sync':case 'choose':case 'pin':{
       const dest=name.startsWith('jump-')?name.slice(5):name==='choose'&&!load('followWork',false)?current:'';
       if(name!=='pin'&&editor&&value('editor')!==editor.original&&!window.confirm('Discard unsaved edits before switching?'))return;
@@ -1689,7 +1919,7 @@ async function act(name,arg){
       fields.integrityConfirm=await phoneReview(changeRows().filter(r=>marked.has(r.path)),null,'Commit').open();
       if(fields.integrityConfirm===false)return;
       return confirmIgnored(changeRows(),fields,'Commit on '+summary.branch,async reviewed=>{
-        const sha=await rpc('commit',reviewed);
+        const sha=await rpc('commit',reviewed);clearDraft();
         save('stop.'+decisionKey(),[...stopped()].filter(x=>!marked.has(x)));
         const local=only(ident())||!summary.remote;
         overview.set(ident(),{changes:0,sync:local?'':'Review phone changes for GitHub'});
@@ -1792,8 +2022,13 @@ async function act(name,arg){
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-go],[data-act]');
   if(!el||el.disabled||e.defaultPrevented||el.closest('#hcEditor'))return;
-  if(busy&&el.dataset.go&&!modal.open&&!editor){pendingNavigation=el.dataset.go;return;}
-  run(()=>el.dataset.go?navigate(el.dataset.go):act(el.dataset.act,el.dataset.arg||''));
+  if(busy&&el.dataset.go&&!modal.open&&!editor){pendingNavigation=el.dataset.go;toast('Opening '+(nav[pendingNavigation]?.[0]||'page')+' after the current action.');return;}
+  const action=el.dataset.act||'';
+  if(inFlight.size&&(/^(saveAssignments|useAccount|forgetAccount|editAccount|clearPhone|setPort|off|legacy|advancedAccounts)$/.test(action)||
+    inFlight.has(ident())&&!el.dataset.go&&!/^(close|menu|dismiss|refresh|choose|pickProject|jump-|profiles|checkCopy|assign|assignCopy|assignSingle|copyProfile|diff|fileHistory|fileCompare|phoneReview|folder|openFile|all|none|toggleFile|colours|reminders|projectActions|scanScope|checkProjects|checkLocal|activityPrefs)$/.test(action)&&!action.startsWith('jump-'))){
+   return toast('This copy is syncing. See Activity for progress.');
+  }
+  run(()=>el.dataset.go?navigate(el.dataset.go):act(el.dataset.act,el.dataset.arg||''),action,el.dataset.go||'');
 });
 function updatePicks(){
   const commit=page.querySelector('[data-act=commit]');if(!commit||!isPhone())return;
@@ -1805,6 +2040,7 @@ function updatePicks(){
   rememberSelection();
 }
 document.addEventListener('input',e=>{
+  if(['message','svc-message'].includes(e.target.id))saveDraft();
   if(e.target.matches('#page .pick')&&current==='git')updatePicks();
   if(e.target.id==='findRepo'){query=e.target.value;$('repoList').innerHTML=repoRows()||small('No matching repositories.');}
   if(e.target.id==='scale'){save('scale',Number(e.target.value));$('scaleValue').textContent=e.target.value+'%';display();}
@@ -1818,6 +2054,7 @@ document.addEventListener('change',e=>{
 });
 modal.addEventListener('cancel',e=>{e.preventDefault();if(!busy)close();});
 window.deskBack=()=>{
+  const jobs=document.querySelector('.la-activity[open]');if(jobs){jobs.close();return true;}
   const top=[...document.querySelectorAll('dialog.lc-dialog[open]')].pop();if(top){top.close();return true;}
   const approval=document.querySelector('.sg-approval[open]');if(approval){approval.close();return true;}
   if($('setupGuide')?.open){$('setupGuide').close();return true;}
@@ -1854,6 +2091,7 @@ async function start(){
   if(initial&&Object.prototype.hasOwnProperty.call(nav,initial)&&!navigation.isTool(initial))current=initial;
   if(!native&&location.hash)window.history.replaceState(null,'',location.pathname);
   await reload();booted=true;
+  if(activity.interrupted)enqueueScan(false);
   if(active())serverVersion();
   setInterval(()=>{if(active()&&!document.hidden)serverVersion()},86400000);
   setInterval(()=>{if(!document.hidden&&!busy){
@@ -1885,7 +2123,7 @@ if(native){
     port.onmessage=event=>{
       const msg=JSON.parse(event.data),r=requests.get(msg.id);
       if(!r)return;
-      requests.delete(msg.id);
+      clearTimeout(r.timer);requests.delete(msg.id);
       if(msg.error)r.reject(Error(msg.error));else r.resolve(msg.result);
     };
     port.start();

@@ -8,7 +8,7 @@ Local Git, local connections and offline work do not need a Layaider account. St
 2. Back in the original app, enrol an authenticator using the QR or manual setup secret. Enter its time-based code. Keep the authenticator safe. There is no support reset.
 3. Save an optional vault backup key somewhere separate. A separate single-use destruction code allows anyone holding it and the email address to request deletion. It gives no read access. Keep both codes offline and apart.
 4. Test with a disposable GitHub connection first. Choose which connections to add. Confirm the account identity before restoring a connection. Secure every device that you approve.
-5. Share linked repository status on each device. Reports show the most recent snapshot, including branch, account label and local or remote counts. Optional periodic updates require an open, visible dashboard. Refresh the target before a pull. GitHub holds published work. Unpublished changes stay on their source device. Direct device transfers and external provider sign-in are planned.
+5. Share linked repository status on each device. Reports show the most recent snapshot, including branch, account label and local or remote counts. Optional periodic reports use local tracking data while the dashboard is visible. Use **Check GitHub & share this device’s status** for a remote check. Refresh the target before a pull. GitHub holds published work. Unpublished changes stay on their source device. Direct device transfers and external provider sign-in are planned.
 
 ## Another device
 

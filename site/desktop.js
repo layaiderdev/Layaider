@@ -203,11 +203,34 @@ $('install').onclick=async()=>{
   }catch{$('install-note').textContent='Try the install option in the Chrome menu.';}
 };
 if(matchMedia('(display-mode: standalone)').matches)installedLabel();
-async function downloads(){
+let downloading=false,releaseRetry=0,releaseCache;
+async function downloads(manual=false){
+  if(downloading)return;
+  downloading=true;
+  const key='la.stable.3';
+  const job=window.LayaActivity.start('Checking Windows release',{page:manual,quiet:!manual});
   try{
+    try{releaseCache=JSON.parse(localStorage.getItem(key))||releaseCache}catch{}
+    if(releaseCache?.until>Date.now()){
+      if(manual)$('release-note').textContent='GitHub paused checks until '+new Date(releaseCache.until).toLocaleTimeString();
+      job.finish('Paused','GitHub cooldown');return;
+    }
+    let release=releaseCache?.release;
+    if(!release||Date.now()-releaseCache.time>=(manual?60000:86400000)){
     const r=await fetch('https://api.github.com/repos/'+repo+'/releases/latest',{signal:AbortSignal.timeout(5000)});
-    if(!r.ok)return;
-    const release=await r.json(),tag=release.tag_name;
+    if(!r.ok){
+      const wait=r.headers.get('Retry-After');
+      const after=Number(wait)||Math.max(0,((Date.parse(wait)||0)-Date.now())/1000);
+      const reset=r.headers.get('X-RateLimit-Remaining')==='0'?Number(r.headers.get('X-RateLimit-Reset'))*1000:0;
+      const until=Math.max(reset||0,Date.now()+Math.max(60*2**Math.min(5,releaseRetry++),after)*1000);
+      releaseCache={until};try{localStorage.setItem(key,JSON.stringify(releaseCache))}catch{}
+      throw Error();
+    }
+    release=await r.json();releaseRetry=0;
+    releaseCache={time:Date.now(),release:{tag_name:release.tag_name,draft:release.draft,prerelease:release.prerelease,assets:release.assets.map(x=>({name:x.name}))}};
+    try{localStorage.setItem(key,JSON.stringify(releaseCache))}catch{}
+    }
+    const tag=release.tag_name;
     if(release.draft||release.prerelease||!/^v\d{4}\.\d{2}\.\d{2}\.\d+$/.test(tag))return;
     window.dispatchEvent(new CustomEvent('chrome-release',{detail:tag}));
     const name='Layaider-Windows-x64-'+tag+'.exe';
@@ -216,7 +239,8 @@ async function downloads(){
       $('download').textContent='Download Windows installer';
       $('release-note').textContent='Unsigned Windows x64 installer · '+tag;
     }else $('release-note').textContent='This stable release has no Windows installer yet.';
-  }catch{}
+  }catch{job.finish('Failed','Release unavailable.');if(manual)$('release-note').textContent='Release check unavailable. Try again later.'}
+  finally{job.finish();downloading=false}
 }
 // Local projects never send handles, paths or file contents to a server.
 (()=>{
@@ -229,7 +253,7 @@ async function downloads(){
  async function run(fn){
   if(busy)return;
   busy=true;$('localDesk').inert=true;
-  try{await fn()}catch(e){if(e.name!=='AbortError'){report(e.message);if(document.querySelector('dialog[open]'))alert(e.message)}}
+  try{await LayaActivity.track('Local project',fn,{page:true})}catch(e){if(e.name!=='AbortError'){report(e.message);if(document.querySelector('dialog[open]'))alert(e.message)}}
   finally{busy=false;$('localDesk').inert=false}
  }
  function db(fn,write=false){
@@ -439,7 +463,7 @@ async function downloads(){
   display();const timer=setInterval(display,700);d.addEventListener('close',()=>clearInterval(timer));
   body.onclick=async e=>{
    const a=e.target.dataset.lc;
-   if(a==='check'){await Promise.all([check(),downloads()]);display()}
+   if(a==='check'){await Promise.all([check(),downloads(true)]);display()}
    if(a==='manage')LayaFlags.manage('chrome','Chrome dashboard',['Updates'],state,latest||'next');
    if(a==='apply'&&reg?.waiting&&leave()){applying=true;reg.waiting.postMessage('apply-update')}
   };

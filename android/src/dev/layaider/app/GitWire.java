@@ -9,6 +9,65 @@ import java.util.zip.*;
 
 /** Bounded Git smart HTTP v0, single branch, full packs only. No hooks, config or redirects. */
 final class GitWire {
+    // REST quotas and Git transport throttles have separate lifetimes.
+    // Keys are ephemeral fingerprints. No access tokens are stored here.
+    static final class Pacing {
+        private static final Map<String,Pacing> states=new LinkedHashMap<>();
+        private long until,reset,left=-1;
+        private int failures;
+        static synchronized Pacing of(String token,boolean git)throws IOException{
+            try{
+                String id=(git?"git":"api")+Base64.getEncoder().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(bytes(token)));
+                Pacing p=states.get(id);
+                if(p==null){
+                    if(states.size()>=256)states.remove(states.keySet().iterator().next());
+                    states.put(id,p=new Pacing());
+                }
+                return p;
+            }catch(java.security.NoSuchAlgorithmException e){throw new IOException("Cannot identify GitHub connection.");}
+        }
+        synchronized long remaining(){return reset>System.currentTimeMillis()/1000?left:-1;}
+        synchronized long resume(){return until;}
+        synchronized void allow(boolean background)throws IOException{
+            long now=System.currentTimeMillis()/1000;
+            long next=background&&left>=0&&left<=10?Math.max(until,reset):until;
+            if(now<next)throw new IOException("GitHub paused requests. Retry in "+(next-now)+" seconds.");
+        }
+        synchronized void record(int status,long value,long end,long wait,long now){
+            if(value>=0){left=value;reset=end;}
+            if(value==0||wait>0||status==429){
+                long retry=Math.max(value==0&&end>0?end+1:0,now+wait);
+                if(retry<=now)retry=now+(60L<<Math.min(failures++,5));
+                until=Math.max(until,retry);
+            }else if(status<400){failures=0;until=0;}
+        }
+        void observe(HttpURLConnection c,int status){
+            long now=System.currentTimeMillis()/1000;
+            long retry=c.getHeaderFieldLong("Retry-After",0);
+            if(retry<=0&&c.getHeaderField("Retry-After")!=null)
+                retry=Math.max(1,c.getHeaderFieldDate("Retry-After",(now+60)*1000)/1000-now);
+            // GitHub can signal secondary throttling in a 403 without a retry header.
+            // Inspect only a small error prefix. A permission denial is not a cooldown.
+            if(status==403&&retry<=0){
+                try(InputStream in=c.getErrorStream()){
+                    if(in!=null){
+                        byte[] buf=new byte[2048];
+                        int n=0;
+                        while(n<buf.length){
+                            int read=in.read(buf,n,buf.length-n);
+                            if(read<=0)break;
+                            n+=read;
+                        }
+                        if(new String(buf,0,n,StandardCharsets.UTF_8).toLowerCase(Locale.ROOT).contains("rate limit"))
+                            status=429;
+                    }
+                }catch(IOException ignored){}
+            }
+            record(status,c.getHeaderFieldLong("X-RateLimit-Remaining",-1),
+                c.getHeaderFieldLong("X-RateLimit-Reset",0),retry,now);
+        }
+    }
     interface Exchange { byte[] request(String service, byte[] request) throws Exception; }
     private final Exchange exchange;
     GitWire(Exchange x){exchange=x;}
@@ -20,6 +79,7 @@ final class GitWire {
     static GitWire github(String repo,String token)throws IOException{
         require(repo.matches("[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")&&!repo.endsWith("/..")&&!repo.endsWith("/."),"Invalid GitHub repository.");
         return new GitWire((service,body)->{
+            Pacing pace=Pacing.of(token,true);pace.allow(false);
             URL url=new URL("https://github.com/"+repo+".git/"+(body==null?"info/refs?service=":"")+service);
             HttpURLConnection c=(HttpURLConnection)url.openConnection();
             try{
@@ -35,7 +95,8 @@ final class GitWire {
                     c.setFixedLengthStreamingMode(body.length);
                     try(OutputStream out=c.getOutputStream()){out.write(body);}
                 }
-                int status=c.getResponseCode();
+                int status=c.getResponseCode();pace.observe(c,status);
+                if(status!=200)pace.allow(false);
                 require(status==200,"GitHub Git HTTP "+status+". Check the repository, login, branch and token permissions.");
                 require(c.getContentType()!=null&&c.getContentType().startsWith("application/x-"+service+"-"),"Unexpected response from GitHub.");
                 try(InputStream in=c.getInputStream()){

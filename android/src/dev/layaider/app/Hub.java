@@ -148,7 +148,14 @@ final class Hub {
 
     // Only the fixed API origin gets credentials. Follow the archive redirect manually.
     // Never include signed archive URLs, request headers or raw server bodies in errors.
+    GitWire.Pacing budget(boolean git)throws IOException{return GitWire.Pacing.of(token,git);}
     private byte[] request(String method, String path, JSONObject body, String accept, int limit) throws Exception {
+        synchronized(GitWire.Pacing.class){
+            budget(false).allow(false);
+            return send(method,path,body,accept,limit);
+        }
+    }
+    private byte[] send(String method, String path, JSONObject body, String accept, int limit) throws Exception {
         boolean zip = path.startsWith(endpoint + "/zipball/");
         try {
             URL url = new URL(API + path);
@@ -180,6 +187,10 @@ final class Hub {
                         try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
                     }
                     int status = connection.getResponseCode();
+                    if(i==0){
+                        budget(false).observe(connection,status);
+                        if(status>=400)try{budget(false).allow(false);}catch(IOException paused){throw new Problem(status,paused.getMessage());}
+                    }
                     if (i == 0 && zip && status == 302 && connection.getHeaderField("Location") != null) {
                         url = new URL(connection.getHeaderField("Location"));
                         continue;

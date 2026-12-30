@@ -72,6 +72,11 @@ final class ReleaseClient {
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(20000);
                 int status = c.getResponseCode();
+                if(metadata){
+                    GitWire.Pacing rate=GitWire.Pacing.of("",false);
+                    rate.observe(c,status);
+                    if(status>=400)rate.allow(false);
+                }
                 if (status == 404 && metadata)
                     throw new IOException("No public stable release found. Check the repository and release visibility.");
                 if (status == 403 || status == 429)
@@ -92,6 +97,12 @@ final class ReleaseClient {
     }
 
     UpdatePolicy.Asset check() throws Exception {
+        synchronized(GitWire.Pacing.class){
+            GitWire.Pacing.of("",false).allow(true);
+            return latest();
+        }
+    }
+    private UpdatePolicy.Asset latest() throws Exception {
         HttpsURLConnection connection = open("https://api.github.com/repos/" + repo + "/releases/latest",
                 true, UpdatePolicy.MAX_METADATA);
         JSONObject data;
@@ -120,13 +131,15 @@ final class ReleaseClient {
         return hex.toString();
     }
 
-    private static void copyChecked(InputStream in, OutputStream out, UpdatePolicy.Asset asset) throws Exception {
+    volatile long received;
+    private void copyChecked(InputStream in, OutputStream out, UpdatePolicy.Asset asset) throws Exception {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[32768];
         long total = 0;
         int count;
         while ((count = in.read(buffer)) != -1) {
             total += count;
+            if(out instanceof FileOutputStream)received=total;
             if (total > asset.size || Thread.currentThread().isInterrupted())
                 throw new IOException("Interrupted or oversized update.");
             hash.update(buffer, 0, count);
@@ -151,6 +164,7 @@ final class ReleaseClient {
     }
 
     void download(UpdatePolicy.Asset asset) throws Exception {
+        received=0;
         if (cached(asset)) return;
         HttpsURLConnection c = open(asset.url, false, asset.size);
         boolean ok = false;

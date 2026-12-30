@@ -1160,8 +1160,12 @@ def _github_api(path, token, payload=None):
                  "X-GitHub-Api-Version": "2022-11-28"},
     )
     try:
-        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=20) as response:
+        import github_ops
+        with github_ops.serial(token) as key, urllib.request.build_opener(_NoRedirect()).open(request, timeout=20) as response:
+            github_ops._observe(key,response,200)
             return json.load(response), ""
+    except github_ops.Problem as e:
+        return None,str(e)
     except urllib.error.HTTPError as e:
         try:
             error = json.load(e)

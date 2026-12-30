@@ -1044,8 +1044,11 @@
     if (method !== 'GET') { init.headers = { 'Content-Type': 'application/json' }; init.body = JSON.stringify(body || {}); }
     var url = path.charAt(0) === '/' ? path : '/api/' + path;
     var src = opts.source || '';
+    const kind=path.split('/')[0],label=({sync:'Git sync',git:'Git operation',files:'File operation',scan:'Scanning files',repo:'Repository change',system:'System operation'})[kind];
+    const task=label&&!opts.quiet&&window.LayaActivity?.start(label,{page:true,type:label,recover:method==='POST'&&/^(git|sync)\/(apply|commit|push|pull|merge|stage|unstage|github-clone)$/.test(path)});
     return fetch(url, init).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (j) {
+        if(task)task.finish(res.ok&&j.ok!==false?'Completed':'Failed');
         if (res.status === 423) { notify({ msg: 'locked — aider is running', level: 'warn', source: src }); return null; }
         if (!res.ok || j.ok === false) {
           if (!opts.quiet) notify({ msg: 'failed: ' + (j.error || j.reason || j.output || res.status), level: 'error', source: src });
@@ -1053,7 +1056,7 @@
         }
         return j;
       });
-    }).catch(function () { if (!opts.quiet) notify({ msg: 'server error', level: 'error', source: src }); return null; });
+    }).catch(function () { if(task)task.finish(task.recover?'Unknown':'Failed');if (!opts.quiet) notify({ msg: 'server error', level: 'error', source: src }); return null; });
   }
 
   // ---- overlay focus-trap (a11y) --------------------------------------------

@@ -17,7 +17,9 @@ _lock = threading.Lock()
 _cache = {}
 _quota = {}
 _pending = set()
-_workers = concurrent.futures.ThreadPoolExecutor(3, thread_name_prefix="github-head")
+_paths = {}
+_cooldowns = {}
+_workers = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="github-head")
 
 
 def invalidate(path):
@@ -25,14 +27,14 @@ def invalidate(path):
         return
     resolved = str(Path(path).resolve())
     with _lock:
-        for key in list(_cache):
-            if key[0] == resolved:
-                del _cache[key]
+        for key in _paths.pop(resolved,set()):
+            _cache.pop(key,None)
 
 
 def _probe(key, slug, branch, cid, revision):
     # Only query GitHub's API, and only unlock the connection bound to this target.
     tip, error, repo_id = "", "", ""
+    profile = {}
     started = time.time()
     try:
         profile = git._connection(cid) if cid is not None else {}
@@ -40,13 +42,13 @@ def _probe(key, slug, branch, cid, revision):
                                 or profile.get("host", "").lower() != "github.com"
                                 or profile.get("method") not in ("manual", "https")):
             raise ValueError()
-        headers={}
+        headers={"overview":True}
         info = github_ops.request("/repos/"+slug+"/branches/"+quote(branch, safe=""), profile.get("token"), headers=headers)
         tip = info["commit"]["sha"]
         try:
             with _lock:
                 prior=_cache.get(key)
-            if prior and prior[3] and started-prior[0]<1800 and prior[1]==tip:
+            if prior and prior[3] and started-prior[0]<3600:
                 repo_id=prior[3]
             else:
                 repo_id = str(github_ops.request("/repos/"+slug, profile.get("token"),headers=headers)["id"])
@@ -58,11 +60,16 @@ def _probe(key, slug, branch, cid, revision):
         if not re.fullmatch("[a-f0-9]{40}", tip):
             raise ValueError()
     except github_ops.Problem as exc:
-        error = "GitHub unavailable" if not exc.code else "GitHub HTTP "+str(exc.code)
+        error = str(exc) if exc.code==429 else "GitHub unavailable" if not exc.code else "GitHub HTTP "+str(exc.code)
     except Exception:
         error = "Check saved connection"
     finally:
         with _lock:
+            if profile is not None:
+                rate=github_ops.budget(profile.get("token"))
+                if rate:
+                    _quota[(cid,revision)]=(rate.get("remaining"),rate.get("reset",0))
+                    _cooldowns[(cid,revision)]=rate.get("until",0)
             _cache[key] = (started, "" if error else tip, error, repo_id)
             _pending.discard(key)
             if len(_cache) > 1024:
@@ -84,22 +91,29 @@ def _remote(path, remote, branch, target, url, mode, row):
         row["issue"] = "Review remote URL in Sync"
         return ""
     revision = (git._profile(cid) or {}).get("revision") if cid is not None else None
-    key = (path,remote,slug,branch,cid,revision)
+    key = (slug.lower(),branch,cid,revision)
     with _lock:
+        _paths.setdefault(str(Path(path).resolve()),set()).add(key)
         when, tip, issue, repo_id = _cache.get(key, (0, "", "", ""))
         age = time.time()-when
         # Anonymous GitHub requests have a small hourly allowance.
-        timeout = 300 if cid is not None else 1800
+        timeout = 1800 if cid is not None else 3600
         left,reset=_quota.get((cid,revision),(None,0))
+        until=_cooldowns.get((cid,revision),0)
+        if until>time.time():
+            mode="local"
+            issue="GitHub cooldown"
+            row["retryAt"]=until
         if reset>time.time() and left is not None:
             row.update(remaining=left,reset=reset)
-            if left<=5:
+            if left<=(100 if cid is not None else 10):
+                row["retryAt"]=max(until,reset)
                 mode="local"
                 issue="GitHub request budget low. Checks paused."
-        if mode != "local" and (age >= timeout or (mode == "refresh" and age >= 10)) and key not in _pending:
+        if mode != "local" and (age >= timeout or (mode == "refresh" and age >= 60)) and key not in _pending:
             _pending.add(key)
             _workers.submit(_probe,key,slug,branch,cid,revision)
-        row.update(checking=key in _pending, checked=int(when), issue=issue, slug=slug, repoId=repo_id, account=cid, stale=age>=timeout)
+        row.update(reused=mode=="refresh" and age<60, checking=key in _pending, checked=int(when), issue=issue, slug=slug, repoId=repo_id, account=cid, stale=age>=timeout)
     return tip if age <= timeout and not issue else ""
 
 
@@ -209,9 +223,13 @@ def _inspect(item, targets, mode, local_only=False):
         return row
 
 
-def overview(mode):
+def overview(mode, path=None):
     targets = git.read_targets_all()
     known = scan._known_repos()
+    if path is not None:
+        if not isinstance(path,str) or path not in known:
+            return {"ok":False,"error":"Choose a managed repository."}
+        known={path:known[path]}
     saved=set(git.read_json(_local_file(),[]))
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         rows = list(pool.map(lambda item: _inspect(item, targets, mode, item[0] in saved), known.items()))

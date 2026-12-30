@@ -1,4 +1,4 @@
-# Platform review · 2026.12.30.2
+# Platform review · 2026.12.30.3
 
 ## Start with the copy you want to change
 

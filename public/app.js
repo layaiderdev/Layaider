@@ -1471,7 +1471,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
     const approval=FileReview.needs(report)?await reviewSnapshot(report,epoch,'Commit'):'';
     if(approval===false){gitLoadChanges();return;}
     var r = await gitPost('commit', {message:msg,commitReview:current.commitReview,integrityConfirm:approval}, epoch);
-    if (r) { document.getElementById('commitMsg').value = ''; const local=window.LayaAttention?.info(REPO_CACHE.active)?.localOnly; notify({msg:local?'Committed locally.':'Committed locally. Review Sync before pushing.',level:'ok',source:'git'});window.LayaAttention?.refresh('refresh');if(local)gitEnter();else location.hash='sync'; }
+    if (r) { document.getElementById('commitMsg').value = ''; const local=window.LayaAttention?.info(REPO_CACHE.active)?.localOnly; notify({msg:local?'Committed locally.':'Committed locally. Review Sync before pushing.',level:'ok',source:'git'});window.LayaAttention?.refresh('local');if(local)gitEnter();else location.hash='sync'; }
     else { gitLoadChanges(); }
   }
   var undoTrack = document.getElementById('undoTrack');
@@ -1537,10 +1537,12 @@ function repoUrl(url) {
 
 function repoFetch(url) {
   var epoch = repoEpoch;
-  return fetch(repoUrl(url), { cache: 'no-store' }).then(function (response) {
+  const task=window.LayaActivity?.start('Loading '+(TITLES[location.hash.slice(1)]||'repository'),{page:true,type:'Page loading',quiet:true});
+  return fetch(repoUrl(url), { cache: 'no-store',signal:AbortSignal.timeout(90000) }).then(function (response) {
+    task?.finish(response.ok?'Completed':'Failed');
     if (response.status === 409 && epoch === repoEpoch) loadRepos();
     return response;
-  });
+  },error=>{task?.finish('Failed');throw error});
 }
 
 function desktopProjects(){
@@ -2907,7 +2909,7 @@ async function syncPost(action, body, quiet) {
     if (!res.ok && quiet) return {ok: false, output: j.output || j.reason || j.error || ('HTTP ' + res.status)};
     if (res.status === 423) { syncToast('locked — aider is running', false); return null; }
     if (!res.ok) { syncToast('failed: ' + (j.error || j.output || res.status), false); return null; }
-    if(j.ok&&['apply','fetch','push','pull','switch','github-setup'].includes(action))window.LayaAttention?.refresh('refresh');
+    if(j.ok&&['apply','fetch','push','pull','switch','github-setup'].includes(action))window.LayaAttention?.refresh('local');
     return j; // may carry ok:false (e.g. ff refused) with real output — caller decides
   } catch (e) { if (quiet) return {ok: false, output: 'The server did not respond.'}; syncToast('server error', false); return null; }
 }

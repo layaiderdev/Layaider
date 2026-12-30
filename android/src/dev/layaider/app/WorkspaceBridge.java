@@ -552,6 +552,9 @@ final class WorkspaceBridge {
             }
         }
         g.track(info.repoId,info.branch,tip);
+        String rev=account.isEmpty()?"public":accounts.profile(account).getString("revision");
+        String cache="head-check."+hash(info.repo.toLowerCase(Locale.ROOT)+"|"+info.branch+"|"+account+"|"+rev);
+        settings.edit().putLong(cache,System.currentTimeMillis()).putString(cache+".tip",tip).apply();
         String k=key()+project+"|";
         String localName=g.branch();
         if(checkpoint)return new JSONObject().put("remote",info.repo).put("ref",info.branch).put("last",tip);
@@ -693,24 +696,34 @@ final class WorkspaceBridge {
                 result.put("remoteHead",tip).put("branch",g.branch()).put("remoteBranch",args.getString("ref"));
                 int[] counts=g.counts(tip);
                 result.put("ahead",counts[0]).put("behind",counts[1]).put("different",counts[0]).put("remoteOnly",counts[1]);
-                if(a.optBoolean("online"))try{
-                    String current=accounts.connect(args).wire().advertised(args.getString("ref"),false);
-                    if(!tip.equals(current))result.put("moved",true).put("remoteHead",current).put("issue","Fetch to refresh counts");
-                }catch(Exception failure){result.put("issue","Last known state · check connection");}
-                return result;
             }
             if(!a.optBoolean("online"))return result;
+            // A status check needs the branch tip only. File trees are fetched on explicit review.
+            boolean tracked=result.optBoolean("tracked");
+            String branch=args.getString("ref"),account=args.getString("account");
+            String rev=account.isEmpty()?"public":accounts.profile(account).getString("revision");
+            String cache="head-check."+hash(target.toLowerCase(Locale.ROOT)+"|"+branch+"|"+account+"|"+rev);
+            long now=System.currentTimeMillis(),when=settings.getLong(cache,0);
+            boolean recent=when>0&&now>=when&&now-when<60000;
+            String current=settings.getString(cache+".tip",null);
+            GitWire.Pacing pace=null;
             try{
-                Hub.Snapshot r=accounts.connect(args).inspect();
-                int outgoing=0,missing=0;
-                for(String p:files.keySet()){
-                    if(WorkspaceFiles.privatePath(p)||!rules.reason(p,r.blobs.keySet()).isEmpty())continue;
-                    if(!Hub.blob(files.get(p)).equals(r.blobs.get(p)))outgoing++;
-                }
-                for(String p:r.blobs.keySet())if(!files.containsKey(p)&&!WorkspaceFiles.privatePath(p))missing++;
-                result.put("repoId",r.repoId).put("remoteHead",r.head).put("different",outgoing).put("remoteOnly",missing)
-                    .put("moved",!r.head.equals(settings.getString(k+"head","")));
-            }catch(Exception unavailable){result.put("issue","Check connection or branch");}
+                Hub client=accounts.connect(args);
+                if(branch.isEmpty())throw new IOException("Select a branch first.");
+                pace=client.budget(true);
+                if(!recent||current==null){
+                    current=client.wire().advertised(branch,false);
+                    settings.edit().putLong(cache,now).putString(cache+".tip",current).apply();
+                    when=now;
+                }else result.put("reused",true);
+                result.put("checked",when/1000);
+                String prior=tracked?result.getString("remoteHead"):settings.getString(k+"head","");
+                if(!prior.equals(current))result.put("moved",true).put("issue","Fetch to refresh counts");
+                result.put("remoteHead",current);
+            }catch(Exception failure){
+                if(pace!=null&&pace.resume()>now/1000)result.put("retryAt",pace.resume()).put("issue","GitHub cooldown");
+                else result.put("issue","Last known state · check connection or branch");
+            }
             return result;
         }
         if("duplicate".equals(op)){

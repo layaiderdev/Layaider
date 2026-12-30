@@ -1,6 +1,6 @@
 /* Shared workspace views for the selected Layaider server. */
 'use strict';
-window.ServiceDesk = ({fold,copyStatus,load,save,small,afterCommit,api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
+window.ServiceDesk = ({quickCheck,backgroundSync,clearDraft,fold,copyStatus,load,save,small,afterCommit,api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
                        notify,reload,head,select,advanced,ctx,navigate}) => {
   const source = () => JSON.stringify([ctx.port, ctx.boot, ctx.active]);
   const more = (key='serverRepos',label='Server repositories') => btn('svc-advanced',label,'link',key);
@@ -228,7 +228,7 @@ window.ServiceDesk = ({fold,copyStatus,load,save,small,afterCommit,api,E,btn,car
         const approval=FileReview.needs(report)?await review(report,'Commit'):'';
         if(approval===false)return false;
         await post('git/commit',{message,commitReview:before.commitReview,integrityConfirm:approval});
-        await finish('Committed on ' + before.branch);
+        clearDraft();await finish('Committed on ' + before.branch);
         if(next){await navigate('sync');return preview(next);}
         await afterCommit();
       });
@@ -275,7 +275,7 @@ window.ServiceDesk = ({fold,copyStatus,load,save,small,afterCommit,api,E,btn,car
       card(s.remote||'Choose a destination',row(s.url||'Connect an existing or empty GitHub repository',s.tracking||s.targetBranch||'No upstream',badge(s.state,'server'))+
         (s.operation?hint('Resolve and stage conflicts in Git. Recovery stashes stay available.',true)+actions(btn('svc-operation','Continue','','continue'),btn('svc-operation','Abort','','abort')):
         blocked?hint('Review conflicts or unrelated history before continuing.',true):'')+
-        controls+small('Push sends commits only. Pending changes stay in this checkout.')+
+        controls+quickCheck()+small('Push sends commits only. Pending changes stay in this checkout.')+
         fold('More sync options',syncOptions+setup+fold('All sync options',
           actions(s.remote&&s.hasCommits&&!blocked?btn('svc-preview','Merge','','merge')+btn('svc-preview','Push to branch','','publish')+btn('svc-preview','Replace local with remote','','replace'):'',
             btn('svc-branches','Branches'),more('serverSync','Advanced Sync'))+
@@ -306,7 +306,9 @@ window.ServiceDesk = ({fold,copyStatus,load,save,small,afterCommit,api,E,btn,car
         {gate:'Push',repo:path(),valid:()=>p.repo===path()}):'';
       if(approval===false)return false;
       try{
-        const result=await post('sync/apply',{...request,preview:p,integrityConfirm:approval,confirmBranch});
+        const submit=()=>post('sync/apply',{...request,preview:p,integrityConfirm:approval,confirmBranch});
+        if(pushing)return backgroundSync(submit,false);
+        const result=await submit();
         await finish(title+' completed.'+(result.backup?' Backup · '+result.backup:''));
       }catch(e){close();await reload();throw e;}
     });

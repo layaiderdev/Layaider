@@ -16,7 +16,7 @@
   const inform = type => {
     if (embedded) parent.postMessage({type}, 'https://layaiderdev.github.io');
   };
-  let busy = false, currentBoot;
+  let busy = false, currentBoot,releaseJob;
   function controls(enabled) {
     buttons.forEach(button => { button.disabled = !enabled; });
     wake.hidden = enabled || busy;
@@ -39,6 +39,11 @@
       }
       currentBoot = data.boot;
       const u=data.updater;
+      if(u?.total&&install.disabled&&releaseJob){
+        const elapsed=Date.now()-releaseJob.start;
+        const eta=u.done>0&&u.done<u.total&&elapsed>2000?' · about '+Math.ceil(elapsed*(u.total-u.done)/u.done/1000)+'s left':'';
+        releaseJob.step('Downloading installer · '+Math.min(100,Math.floor(u.done*100/u.total))+'%'+eta,'Processing',u.done,u.total);
+      }
       if(u?.total&&install.disabled)note.textContent=u.phase+' · '+Math.min(100,Math.floor(u.done*100/u.total))+'% · '+(u.total/1048576).toFixed(1)+' MB';
       showPanel.hidden = !data.panel;
       const minutes = Math.floor(data.uptime / 60);
@@ -172,6 +177,7 @@
     if(check.disabled)return;
     if(!apply)localPath=local;
     if(apply&&(!latest||!confirm('Update Layaider from '+latest.current+' to '+latest.tag+'?\n\n'+(localPath?'Copy '+localPath+' · ':'Download ')+(latest.size/1048576).toFixed(1)+' MB and verify SHA-256 against GitHub. Windows will ask you to run the unsigned installer. Finish your work first. Setup stops the server and can reopen it with your saved settings.\n\n'+latest.checksum)))return;
+    releaseJob=window.LayaActivity?.start(apply?'Windows update':'Checking Windows release',{page:true,recover:apply});
     note.textContent=apply?'Downloading and verifying…':'Checking GitHub…';
     check.disabled=install.disabled=path.disabled=true;buttons2.forEach(b=>b.disabled=true);
     try{
@@ -188,8 +194,8 @@
       downloads.href='https://github.com/layaiderdev/Layaider/releases/tag/'+encodeURIComponent(out.tag);
       downloads.textContent='Release notes';
       install.hidden=!out.newer;
-    }catch(e){install.hidden=true;shortcut.textContent='Windows updates';note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';}
-    finally{check.disabled=install.disabled=path.disabled=false;buttons2.forEach(b=>b.disabled=false);buttons2[2].hidden=install.hidden;mark()}
+    }catch(e){releaseJob?.finish('Failed');install.hidden=true;shortcut.textContent='Windows updates';note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';}
+    finally{releaseJob?.finish('Completed',apply?'Installer opened. Finish setup in Windows.':'Release checked');releaseJob=null;check.disabled=install.disabled=path.disabled=false;buttons2.forEach(b=>b.disabled=false);buttons2[2].hidden=install.hidden;mark()}
   }
   check.onclick=()=>stable(false);install.onclick=()=>stable(true);
   function daily(){

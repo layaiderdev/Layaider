@@ -190,10 +190,8 @@ def options(repo):
 
 
 def versions():
-    req=urllib.request.Request("https://api.github.com/repos/layaiderdev/Layaider/releases/latest",
-                               headers={"User-Agent":"Layaider"})
-    with urllib.request.urlopen(req,timeout=12) as stream:
-        data=json.loads(stream.read(2*1024*1024))
+    import github_ops
+    data=github_ops.release_info(manual=True)
     tag=data.get("tag_name","")
     if data.get("draft") or data.get("prerelease") or not re.fullmatch(r"v20\d\d\.\d\d\.\d\d\.[1-9]\d{0,2}",tag):
         raise ValueError("No recognised stable release.")

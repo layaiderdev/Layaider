@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
     private LinearLayout container;
     private ReleaseClient client;
     private UpdatePolicy.Asset available;
-    private boolean downloaded, busy;
+    private boolean downloaded, busy, downloading, updateFailed;
     private int port;
     private String namespace;
     private WorkspaceBridge bridge;
@@ -188,7 +188,9 @@ public final class MainActivity extends Activity {
                 .put("repo",client == null ? "" : client.repo)
                 .put("status",client == null ? "Update information is missing." : updateMessage.getText().toString())
                 .put("available",available == null ? "" : available.version)
-                .put("downloaded",downloaded).put("busy",busy)
+                .put("downloaded",downloaded).put("busy",busy).put("failed",updateFailed)
+                .put("received",downloading&&client!=null?client.received:0).put("total",downloading&&available!=null?available.size:0)
+                .put("checkedAt",preferences.getLong(namespace+"checked",0))
                 .put("automatic",preferences.getBoolean("automatic",true)).put("port",port)
                 .put("serviceStatus",serviceMessage == null ? "" : serviceMessage.getText().toString());
     }
@@ -406,13 +408,13 @@ public final class MainActivity extends Activity {
         long now = System.currentTimeMillis(), last = preferences.getLong(namespace+"checked",0);
         long elapsed = now - last;
         long backoff = preferences.getBoolean(namespace+"failed",false) ? 15 * 60 * 1000L : DAY;
-        if (elapsed >= 0 && elapsed < (manual ? 30000L : backoff)) {
-            if (manual) toast("Recently checked. Try again in a few seconds.");
+        if (elapsed >= 0 && elapsed < (manual ? 60000L : backoff)) {
+            if (manual) toast("Recently checked. Allow one minute between release checks.");
             return;
         }
         preferences.edit().putLong(namespace+"checked",now).putBoolean(namespace+"failed",true).apply();
         updateMessage.setText("Checking GitHub…");
-        busy = true; controls();
+        updateFailed=false; busy = true; controls();
         updates.execute(() -> {
             try {
                 UpdatePolicy.Asset result = client.check();
@@ -430,7 +432,7 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 String status = failure(error);
                 preferences.edit().putString(namespace+"status",status).apply();
-                runOnUiThread(() -> complete(status));
+                runOnUiThread(() -> {updateFailed=true;complete(status);});
             }
         });
     }
@@ -438,7 +440,8 @@ public final class MainActivity extends Activity {
     private void download() {
         final UpdatePolicy.Asset asset = available;
         if (busy || asset == null) return;
-        busy = true; controls();
+        updateFailed=false; busy = true; controls();
+        client.received=0;downloading=true;
         updateMessage.setText("Downloading and checking v" + asset.version + "…");
         updates.execute(() -> {
             try {
@@ -447,7 +450,7 @@ public final class MainActivity extends Activity {
                     downloaded = true;
                     complete("Verified v" + asset.version + " against GitHub and this app’s signing certificate.");
                 });
-            } catch (Exception error) { runOnUiThread(() -> complete(failure(error))); }
+            } catch (Exception error) { runOnUiThread(() -> {updateFailed=true;complete(failure(error));}); }
         });
     }
 
@@ -460,7 +463,7 @@ public final class MainActivity extends Activity {
             return;
         }
         final UpdatePolicy.Asset asset = available;
-        busy = true; controls();
+        updateFailed=false; busy = true; controls();
         updateMessage.setText("Sending the verified APK to Android…");
         updates.execute(() -> {
             try {
@@ -490,7 +493,7 @@ public final class MainActivity extends Activity {
     }
     private void complete(String text) {
         if (isDestroyed()) return;
-        busy = false;
+        busy = false;downloading=false;
         updateMessage.setText(text);
         controls();
     }
