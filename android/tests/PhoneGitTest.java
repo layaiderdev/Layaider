@@ -46,6 +46,35 @@ public final class PhoneGitTest {
     }
 
     private static void run(Path work) throws Exception {
+        {
+        PhoneGit test=new PhoneGit(work.resolve("recover.git").toFile());
+        Map<String,byte[]> root=new TreeMap<>();
+        root.put("one",utf8("base"));
+        String parent=test.commit(root,"Start",AUTHOR,EMAIL,"");
+        test.createBranch("remote",parent);
+        root.put("local",utf8("edit"));
+        String mine=test.commit(root,"Local edit",AUTHOR,EMAIL,parent);
+        Map<String,byte[]> edits=new TreeMap<>(root);
+        edits.put("draft",utf8("WIP"));
+        test.stash("safety",edits,AUTHOR,EMAIL,mine);
+        test.switchBranch("remote",mine);
+        Map<String,byte[]> other=test.tree("HEAD");
+        other.put("laptop",utf8("upstream"));
+        String upstream=test.commit(other,"Upstream",AUTHOR,EMAIL,parent);
+        test.switchBranch("main",upstream);
+        String replay=test.rebasePreview(upstream,mine,"Another committer","c@example.org");
+        check(test.head().equals(mine));
+        test.moveReviewed(mine,replay,"main");
+        Map<String,byte[]> restored=test.restoreEdits("safety");
+        check(restored.keySet().containsAll(Arrays.asList("local","laptop","draft","one")));
+        check(PhoneGit.replay(root,edits,test.tree("HEAD")).keySet().equals(restored.keySet()));
+        check(test.history(1).get(0)[2].contains(AUTHOR));
+        check(test.counts(upstream)[0]==1&&test.counts(upstream)[1]==0);
+        reject(()->test.moveReviewed(mine,replay,"main"));
+        other.put("draft",utf8("collision"));
+        reject(()->PhoneGit.replay(root,edits,other));
+        git(work.resolve("recover.git"),"fsck","--full");
+        }
         Path bare=work.resolve("phone.git");
         PhoneGit g=new PhoneGit(bare.toFile());
         check("main".equals(g.branch()) && g.head().isEmpty());

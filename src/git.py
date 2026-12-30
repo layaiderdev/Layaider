@@ -211,6 +211,11 @@ def review_changes():
     if changes.get("repo"):
         try:
             changes["plan"] = _stage_plan(changes)
+            changes["stashes"] = _recovery_stashes()
+            try:
+                changes["workState"] = _pending_state(_repo_key())[0]
+            except ValueError as exc:
+                changes["workError"] = str(exc)
             review = integrity.Review()
             changes["reports"] = [review.scan("working"), review.scan("staged")]
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -788,6 +793,7 @@ def _git_sync_status():
         "ahead": ahead, "behind": behind,
         "lastFetch": last_fetch, "state": state, "unrelated": unrelated,
         "hasCommits": has_commits, "conflict": conflict,
+        "operation": _operation_in_progress(_repo_key()), "stashes":_recovery_stashes(),
         "name": name or "", "email": email or "", "tools": tools, "ghuser": ghuser,
         "target": default_t, "targets": tgt_entry.get("targets", []),
         "connected": bool(default_t),
@@ -1461,6 +1467,148 @@ def _outbound_paths(cwd, head, tip, url):
     return sorted(blocked)
 
 
+def _recovery_stashes():
+    raw=sh(["git","stash","list","--format=%H%x09%gs"])
+    return [dict(id=line.split("\t",1)[0],title=line.split("\t",1)[1][:180])
+            for line in (raw or "").splitlines() if "\t" in line and re.fullmatch("[0-9a-f]{40,64}",line.split("\t",1)[0])]
+
+
+def _pending_state(cwd):
+    """Bind a destructive review to both index and the actual contents, including untracked files."""
+    token=_commit_review()
+    if not token:
+        raise ValueError("Cannot inspect staging.")
+    digest=hashlib.sha256(token.encode())
+    names=set()
+    for args in (["diff","--no-renames","--name-only","-z"],["diff","--cached","--no-renames","--name-only","-z"],
+                 ["ls-files","-o","--exclude-standard","-z"]):
+        ok, raw=sh_raw(["git",*args],cwd=cwd)
+        if not ok:
+            raise ValueError("Cannot read pending changes.")
+        names.update(filter(None,raw.split("\0")))
+    for name in sorted(names):
+        path=Path(cwd)/name
+        if not valid_file(name) or not safe_fs(name) or path.is_symlink() or path.resolve()!=path.absolute():
+            raise ValueError("Review non-standard paths in desktop Git.")
+        digest.update(name.encode()+b"\0")
+        if not path.exists():
+            digest.update(b"deleted")
+        elif path.is_file():
+            digest.update(str(path.stat().st_mode).encode())
+            with path.open("rb") as f:
+                data=hashlib.sha256()
+                for chunk in iter(lambda:f.read(65536),b""):
+                    data.update(chunk)
+                digest.update(data.digest())
+        else:
+            raise ValueError("Check nested repositories in desktop Git.")
+    return digest.hexdigest(), names
+
+
+def _save_pending(cwd, label, files=None):
+    old=sh(["git","rev-parse","--verify","refs/stash"],cwd=cwd)
+    args=["git","--literal-pathspecs","stash","push","--include-untracked","-m",label]
+    if not files:args.remove("--literal-pathspecs")
+    if files:
+        args.extend(["--",*files])
+    ok,out=_run_net(args,cwd=cwd)
+    latest=sh(["git","rev-parse","--verify","refs/stash"],cwd=cwd)
+    if not ok or not latest or latest==old:
+        raise ValueError("Verify stashes and pending changes before continuing. "+(out or "")[:250])
+    return latest
+
+
+def _decide_files(body):
+    cwd=_repo_key()
+    if not cwd or cwd!=body.get("expectedRepo") or session.aider_status()["active"] or _operation_in_progress(cwd):
+        return _remote_result(False,"Finish the active operation and check this repository.")
+    op=body.get("decision")
+    paths=body.get("paths") or []
+    if not isinstance(paths,list) or len(paths)>2000 or not all(valid_file(p) for p in paths):
+        return _remote_result(False,"Choose valid files.")
+    paths=sorted(set(paths))
+    token,changed=_pending_state(cwd)
+    if token!=body.get("state"):
+        return _remote_result(False,"The working files or index changed. Review again.")
+    if op=="restoreStash":
+        sid=body.get("stash")
+        if changed or not any(r["id"]==sid for r in _recovery_stashes()):
+            return _remote_result(False,"Use a clean checkout and select an existing stash.")
+        ok,out=_run_net(["git","stash","apply","--index",sid],cwd=cwd)
+        return _remote_result(ok,"Restored edits and staging. Backup retained." if ok else "Resolve conflicts in Git. Stash retained. "+out)
+    if not paths or not set(paths)<=changed:
+        return _remote_result(False,"Refresh the file list and choose changes.")
+    if op in ("stash","discard"):
+        if _protected_in(paths) or not sh(["git","rev-parse","--verify","HEAD"]):
+            return _remote_result(False,"Review protected files and create a first commit before stashing.")
+        label="Layaider "+op+" "+uuid.uuid4().hex[:10]
+        sid=_save_pending(cwd,label,paths)
+        return _remote_result(True,"Saved "+str(len(paths))+" paths in "+label,stash=sid)
+    if op in ("stage","unstage"):
+        if op=="stage" and _protected_in(paths):
+            return _remote_result(False,"Protected files cannot be staged.")
+        ok,out=_run_net(["git","--literal-pathspecs","add" if op=="stage" else "reset","--",*paths],cwd=cwd)
+        return _remote_result(ok,out or "Index updated.")
+    if op not in ("ignore","extension","folder","untrack"):
+        return _remote_result(False,"Unknown file action.")
+    gi=Path(cwd)/".gitignore"
+    if gi.is_symlink() or not safe_fs(".gitignore") or ".gitignore" in paths:
+        return _remote_result(False,"Review .gitignore manually.")
+    old=gi.read_bytes() if gi.exists() else b""
+    lines=[]
+    for path in paths:
+        tracked=sh(["git","--literal-pathspecs","ls-files","--error-unmatch","--",path]) is not None
+        if tracked!=(op=="untrack") or not (Path(cwd)/path).is_file() or any(ord(c)<32 for c in path) or path.endswith(" "):
+            return _remote_result(False,"Ignore new files only. Use Stop tracking for tracked files.")
+        literal=re.sub(r'([\\*?\[\]])',r'\\\1',path)
+        rule="/"+literal
+        if op=="extension":
+            if not Path(path).suffix: return _remote_result(False,"No extension on "+path)
+            rule="*"+Path(literal).suffix
+        if op=="folder":
+            if "/" not in path:return _remote_result(False,"Select a file inside a folder.")
+            rule="/"+literal.rsplit("/",1)[0]+"/"
+        if rule not in lines:lines.append(rule)
+    if op=="untrack":
+        ok,out=_run_net(["git","--literal-pathspecs","rm","--cached","--",*paths],cwd=cwd)
+        if not ok:return _remote_result(False,out)
+    try:
+        with gi.open("ab") as f:
+            f.write((b"\n" if old and not old.endswith(b"\n") else b"")+("\n".join(lines)+"\n").encode())
+    except OSError:
+        return _remote_result(False,"Could not write ignore rules. Inspect the index and .gitignore before retrying.")
+    return _remote_result(True,"Review the pending .gitignore and staged changes.")
+
+
+def _merge_profiles(body):
+    left,right,source=(body.get(k) for k in ("primary","secondary","credential"))
+    if any(type(i) is not int for i in (left,right,source)) or left==right or source not in (left,right):
+        return _remote_result(False,"Choose two connections and one credential.")
+    a,b=_profile(left),_profile(right)
+    if not a or not b or not a.get("githubId") or a.get("githubId")!=b.get("githubId") or any(
+            r.get("host","").lower()!="github.com" or r.get("method")!="https"
+            for r in (a,b)):
+        return _remote_result(False,"Verify two GitHub HTTPS profiles for the same numeric GitHub ID.")
+    if a.get("revision")!=body.get("firstRevision") or b.get("revision")!=body.get("secondRevision"):
+        return _remote_result(False,"Account changed. Review again.")
+    label=str(body.get("label","")).strip()
+    name=str(body.get("author","")).strip()
+    email=str(body.get("email","")).strip()
+    if not label or len(label)>60 or any(c.get("label","").casefold()==label.casefold() for c in read_auths()):
+        return _remote_result(False,"Use a unique connection name.")
+    if not re.fullmatch(r"[^<>\x00-\x1f]{1,120}",name) or not re.fullmatch(r"[^<>\s@]+@[^<>\s@]+",email):
+        return _remote_result(False,"Check the author and email.")
+    chosen=_connection(source)
+    if not chosen.get("token"):
+        return _remote_result(False,"Choose an available token.")
+    who,problem=_github_api("/user",chosen["token"])
+    if problem or not who or str(who.get("id"))!=a["githubId"]:
+        return _remote_result(False,"Cannot verify this token against the reviewed GitHub ID.")
+    code,result=_do_sync("connection-save",dict(label=label,method="https",host="github.com",name=name,email=email,
+                    username=who["login"],token=chosen["token"],verifyGithub=True,expectedGithubId=a["githubId"]))
+    return (code,{"ok":True,"id":result["id"]}) if result.get("ok") else (code,result)
+
+
 def _sync_remote(action, body):
     cwd = _repo_key()
     if body.get("expectedRepo") and body["expectedRepo"] != cwd:
@@ -1477,6 +1625,13 @@ def _sync_remote(action, body):
             return _remote_result(False,problem)
         if profile.get("login","").casefold()!=conn["username"].casefold():
             return _remote_result(False,"The saved token belongs to another GitHub account. Edit this connection before syncing.")
+    alternate=body.get("publishAs","")
+    if alternate:
+        if (action not in ("preview","apply") or body.get("operation")!="push" or
+                not isinstance(alternate,str) or not valid_branch(alternate) or
+                sh(["git","check-ref-format","refs/heads/"+alternate],cwd=cwd) is None):
+            return _remote_result(False,"Choose a valid destination branch for push.")
+        branch=alternate
     tracking = f"refs/remotes/{remote}/{branch}"
     ref = f"refs/heads/{branch}"
     # Always refresh the exact destination before deciding whether an update is safe.
@@ -1518,7 +1673,10 @@ def _sync_remote(action, body):
         return _remote_result(False, "Finish or abort the current Git operation first.")
     if head and tip and not shared:
         return _remote_result(False, "The histories are unrelated. Clone GitHub, then copy and review your ZIP changes in the clone.")
-    mode = "rebase" if body.get("mode") == "rebase" else "ff"
+    mode=body.get("mode","ff") if operation=="pull" else "ff"
+    if mode not in ("ff","rebase","safe","park","merge","replace"):
+        return _remote_result(False,"Unknown integration method.")
+    pending_review=None
     tag = (body.get("tag") or "").strip() if operation == "push" else ""
     if operation == "push":
         if conn == {}:
@@ -1549,15 +1707,24 @@ def _sync_remote(action, body):
     else:
         if not tip:
             return _remote_result(False, f"{remote}/{branch} has no commits to pull.")
-        if dirty:
-            return _remote_result(False, "Commit, stash, or move local changes and untracked files before pulling.")
+        if dirty and mode not in ("safe","park","replace"):
+            return _remote_result(False,"Commit, stash, or move local changes and untracked files before pulling. Safe rebase can preserve pending work.")
+        if mode in ("safe","park","replace"):
+            try:
+                pending_review,paths=_pending_state(cwd)
+            except (OSError,ValueError):
+                return _remote_result(False,"Check changed paths before continuing.")
+            if _protected_in(paths):
+                return _remote_result(False,"Move protected pending files before automatic stashing.")
+            if paths and not dirty:
+                return _remote_result(False,"Review the working tree before continuing.")
         if operation == "populate" and head:
             return _remote_result(False, "This repo already has commits. Use Pull to update it.")
         if operation == "pull" and not head:
             return _remote_result(False, "Use Pull into empty repo to check out the remote.")
-        if operation == "pull" and ahead and behind and mode != "rebase":
+        if operation == "pull" and ahead and behind and mode not in ("rebase","safe","merge","replace"):
             return _remote_result(False, f"Branches diverged ({ahead} ahead, {behind} behind). Preview Pull with rebase to replay local commits.")
-        if mode == "rebase" and ahead and behind:
+        if mode in ("rebase","safe","replace","merge","park"):
             ignored = sh(["git", "ls-files", "-o", "-i", "--exclude-standard", "-z"], cwd=cwd)
             paths = sh(["git", "ls-tree", "-rz", "--name-only", tip], cwd=cwd)
             if ignored is None or paths is None:
@@ -1575,6 +1742,8 @@ def _sync_remote(action, body):
                "connectionRevision": conn.get("revision") if conn else None, "head": head, "tip": tip,
                "ahead": ahead, "behind": behind, "dirty": dirty,
                "operation": operation, "mode": mode, "tag": tag}
+    if alternate:preview["publishAs"]=alternate
+    if pending_review:preview["pendingReview"]=pending_review
     report = None
     if operation == "push" and ahead:
         try:
@@ -1594,6 +1763,27 @@ def _sync_remote(action, body):
             or sh(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd) != head):
         return _remote_result(False, "The local branch changed. Review a fresh preview.")
 
+    stash=None
+    backup=None
+    if operation=="pull" and mode in ("safe","park","replace","rebase","merge"):
+        if mode=="replace" and body.get("confirmBranch")!=local:
+            return _remote_result(False,"Type the exact local branch to confirm replacement.")
+        if not behind and mode!="replace":
+            return _remote_result(False,"No incoming commits.")
+        if pending_review and _pending_state(cwd)[0]!=pending_review:
+            return _remote_result(False,"Pending files changed. Review again.")
+        backup="backup/layaider-"+uuid.uuid4().hex[:12]
+        ok,out=sh_full(["git","branch",backup,head],cwd=cwd)
+        if not ok:return _remote_result(False,"Cannot create a recovery branch.")
+        if dirty:
+            try:
+                stash=_save_pending(cwd,backup+" · "+mode)
+            except ValueError as error:
+                return _remote_result(False,str(error))
+        if (sh(["git","status","--porcelain","--untracked-files=all"],cwd=cwd)!="" or
+             sh(["git","rev-parse","HEAD"],cwd=cwd)!=head or
+             sh(["git","symbolic-ref","--short","HEAD"],cwd=cwd)!=local):
+            return _remote_result(False,"Working state changed. Inspect backups for "+backup)
     if operation == "push":
         ok, output = _run_net(push + [url] + refs, cwd=cwd, conn=conn, url=url)
         if ok:
@@ -1614,15 +1804,24 @@ def _sync_remote(action, body):
                 data = read_targets_all()
                 data[cwd] = entry
                 write_targets_all(data)
-    elif mode == "rebase" and ahead and behind:
+    elif mode=="replace":
+        ok,output=_run_net(["git","reset","--keep",tip],cwd=cwd)
+    elif mode=="merge" and ahead and behind:
+        ok,output=_run_net(["git","merge","--no-edit","--no-overwrite-ignore",tip],cwd=cwd)
+    elif mode in ("rebase","safe") and ahead and behind:
         ok, output = _run_net(["git", "rebase", "--no-autostash", "--rebase-merges", tip], cwd=cwd)
     else:
         ok, output = _run_net(["git", "merge", "--ff-only", "--no-overwrite-ignore", tip], cwd=cwd)
-    if ok:
+    if ok and stash and mode=="safe":
+        ok,restored=_run_net(["git","stash","apply","--index",stash],cwd=cwd)
+        output+=("\nStaging restored. Recovery stash retained." if ok else "\nUpdated branch. Resolve pending work from the retained stash. "+restored)
+    if backup:
+        output+="\nRecovery branch "+backup+(" · stash "+stash[:10] if stash else "")
+    if ok and not alternate:
         linked, link_output = sh_full(["git", "branch", "--set-upstream-to=" + remote + "/" + branch, local], cwd=cwd)
         if not linked:
             output += "\nUpdate succeeded. Could not set upstream: " + link_output
-    return _remote_result(ok, output or ("Update completed." if ok else "Git update failed."), branch=local)
+    return _remote_result(ok, output or ("Update completed." if ok else "Git update failed."), branch=local,backup=backup,stash=stash)
 
 
 _sync_lock = threading.RLock()
@@ -1673,6 +1872,8 @@ def _do_sync(action, body):
                 return 400, {"ok":False,"error":"This token belongs to a different GitHub login."}
             fields["username"]=profile["login"]
             fields["githubId"]=str(profile.get("id") or "")
+            if "expectedGithubId" in body and fields["githubId"]!=body["expectedGithubId"]:
+                return _remote_result(False,"GitHub identity changed.")
         cid = body.get("id")
         existing = next((c for c in conns if c.get("id") == cid), None) if cid is not None else None
         if cid is not None and not existing:
@@ -1704,6 +1905,8 @@ def _do_sync(action, body):
         write_auths([c for c in read_auths() if c.get("id") != cid])
         return 200, {"ok": True, "connections": _profiles(read_auths())}
 
+    if action == "merge-profiles":
+        return _merge_profiles(body)
     if action == "verify-profile":
         cid = body.get("connectionId")
         conn = _connection(cid) if type(cid) is int else None
@@ -1715,6 +1918,8 @@ def _do_sync(action, body):
             return 409, {"ok":False,"error":"Check this account’s GitHub login and token."}
         rows = read_auths()
         match = next(row for row in rows if row["id"] == cid)
+        if match.get("githubId") and match["githubId"]!=str(who["id"]):
+            return _remote_result(False,"GitHub identity changed. Keep these credentials separate.")
         match["githubId"] = str(who["id"])
         write_auths(rows)
         return 200, {"ok": True, "login": who["login"], "githubId": str(who["id"])}
@@ -2031,6 +2236,11 @@ def _do_sync(action, body):
 
 @_repo_write
 def do_write(action, body):
+    if action == "file-decision":
+        try:
+            return _decide_files(body)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return _remote_result(False,session.redact_secrets(str(exc))[:400])
     if action == "workbench":
         import workbench
         try:

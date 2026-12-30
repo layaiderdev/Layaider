@@ -1,6 +1,6 @@
 /* Shared workspace views for the selected Layaider server. */
 'use strict';
-window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
+window.ServiceDesk = ({fold,copyStatus,load,save,small,afterCommit,api,E,btn,card,row,actions,hint,badge,field,dialog,close,value,
                        notify,reload,head,select,advanced,ctx,navigate}) => {
   const source = () => JSON.stringify([ctx.port, ctx.boot, ctx.active]);
   const more = (key='serverRepos',label='Server repositories') => btn('svc-advanced',label,'link',key);
@@ -116,40 +116,89 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
       }, more('accounts','GitHub accounts'));
   }
 
-  function change(item, staged = false, untracked = false) {
-    const file = untracked ? item : item.file;
-    const summary = untracked ? 'New file' : item.add == null ? 'Binary' : '+' + item.add + '  −' + item.del;
-    const diff = untracked ? '' : btn(staged ? 'svc-staged-diff' : 'svc-diff','Diff','link',file);
-    return row(file,summary,actions(diff,
-      btn(staged ? 'svc-unstage' : 'svc-stage',staged ? 'Unstage' : 'Stage','',file)));
+  let reviewState;
+  const leaveKey=()=>JSON.stringify(['left',ctx.port,path(),reviewState.branch]);
+  const left=()=>new Set(load(leaveKey(),[]));
+  const selectedFiles=()=>[...document.querySelectorAll('#page [data-work-file]:checked')].map(x=>x.dataset.workFile);
+  const eligible=()=>reviewState.plan.files.filter(f=>!left().has(f));
+  function serverSummary(c,s){
+    return copyStatus({branch:s.branch||c.branch,account:s.connectionLabel||s.preferredLabel,author:author(s),
+      pending:new Set([...c.staged,...c.modified].map(x=>x.file).concat(c.untracked)).size,staged:c.staged.length,
+      stashes:s.stashes?.length||0,ahead:s.ahead,behind:s.behind,remote:s.url,issue:s.operation});
   }
-  function review(report,gate=''){
-    const id=source();
-    return FileReview.open(report,body=>post('git/integrity',body),
-      {repo:path(),gate,valid:()=>source()===id,changed:()=>{if(id===source())reload();}});
+  function change(item,staged=false,untracked=false){
+    const f=untracked?item:item.file;
+    const summary=untracked?'New file':item.add==null?'Binary':'+'+item.add+' · −'+item.del;
+    const later=!staged&&left().has(f),detail=(label,op)=>btn('svc-decision',label,'link',op+'|'+f);
+    return '<div class="la-change"><label class="check"><input type="checkbox" data-work-file="'+E(f)+'"><span><b>'+E(f)+'</b>'+
+      small(summary+(later?' · Left for later':staged?' · Staged':''))+'</span></label>'+
+      actions(untracked?'':btn(staged?'svc-staged-diff':'svc-diff','Compare','link',f),
+        btn(staged?'svc-unstage':'svc-stage',staged?'Unstage':'Stage','',f),
+        !staged?detail(later?'Include again':'Leave','leave'):'',
+        untracked?detail('Ignore','ignore'):'')+
+      fold('All file options',actions(detail('Stash','stash'),detail('Discard with backup','discard'),
+        untracked?detail('Ignore extension','extension')+detail('Ignore folder','folder'):detail('Stop tracking','untrack'),
+        btn('svc-fileHistory','History','link',f),btn('serverCompare','Compare & restore','link',f)))+ '</div>';
   }
-  async function git() {
-    if (!path()) return empty('Git');
-    const changes = await api('git/changes?review=1');
-    if (!changes.repo) return empty('Git');
-    const log = await api('git/log?n=8');
-    const staged = join(changes.staged, item => change(item,true));
-    const working = join(changes.modified,item => change(item)) +
-      join(changes.untracked,file => change(file,false,true));
-    return head('Git',path(),server()) +
-      card(changes.branch, hint(count(changes)) + actions(btn('svc-branches','Branches'),
-        btn('profiles','GitHub account'),btn('svc-identity','Commit identity'),more('serverGit','Git tools'))) +
-      '<div class="grid"><div class="stack">' +
-      (changes.reports?card('File integrity review',changes.reports.map((r,i)=>
-        row(i?'Staged for commit':'Working files',FileReview.summary(r),btn('svc-integrity','Review','link',i))).join('')):
-        changes.reviewError?hint(changes.reviewError,true):'')+
-      card('Changes', (changes.plan?.files.length&&!staged&&!changes.plan.paused?
-        hint('New files follow the current .gitignore. Tracked changes and deletions are included.')+actions(button('batch','Stage '+changes.plan.files.length+' files',changes.plan.token)):'')+
-        (changes.plan?.excluded.length?hint(changes.plan.excluded.length+' excluded from quick staging.',true):'')+
-        (working?'<details><summary>Review individual files</summary>'+working+'</details>':hint('No unstaged changes.')),badge(changes.modified.length + changes.untracked.length)) +
-      card('Staged',staged ? '<details><summary>Review staged files</summary>'+staged+'</details>' + actions(button('commit','Review commit')) : hint('Stage a file to include it in the next commit.'),
-        badge(changes.staged.length)) + '</div>' +
-      card('Recent commits',history(log.commits) || hint('No commits yet.')) + '</div>';
+  function stashList(s){
+    return fold('Stashes · '+(s.stashes?.length||0),(s.stashes||[]).map(x=>row(x.title,x.id.slice(0,10),btn('svc-decision','Restore with staging','link','restoreStash|'+x.id))).join('')||
+      small('Stash a selection or use Safe rebase to protect pending work.'));
+  }
+  async function git(){
+    if(!path())return empty('Git');
+    const c=reviewState=await api('git/changes?review=1');
+    if(!c.repo)return empty('Git');
+    const s=await api('sync/status'),log=await api('git/log?n=8');
+    const staged=join(c.staged,item=>change(item,true));
+    const working=join(c.modified,item=>change(item))+join(c.untracked,f=>change(f,false,true));
+    const next=c.plan&&!c.plan.paused?eligible():[];
+    const basic=actions(staged?button('commit','Review staged commit'):next.length?button('batch','Review commit · '+next.length,c.plan.token):'',
+      staged||next.length?btn('svc-next','Commit & push','','push'):'',
+      c.workState&&s.hasCommits&&(working||staged)?btn('svc-decision','Stash all','','all'):'',
+      s.hasCommits&&s.remote?btn('svc-preview','Push existing commits','link','push'):'');
+    const bulk=actions(btn('svc-mark','Select all','link','all'),btn('svc-mark','Clear','link','none'),
+      ...['stage','unstage','leave','ignore','stash'].map(op=>btn('svc-decision',op[0].toUpperCase()+op.slice(1),'',op)));
+    return head('Git',path(),server())+serverSummary(c,s)+
+      card('Changes',small(staged?'Only staged changes will be committed. Unstage a file to leave it for later.':'Eligible working files are selected for review unless marked Leave.')+basic+
+        (c.workError?hint(c.workError,true):'')+
+        (c.plan?.excluded.length?hint(c.plan.excluded.length+' files require individual review.',true):'')+
+        (working||staged?fold('Review files · '+c.staged.length+' staged · '+(c.modified.length+c.untracked.length)+' pending',bulk+
+          fold('All bulk actions',actions(...[['Include again','include'],['Ignore extensions','extension'],['Ignore folders','folder'],['Stop tracking','untrack'],['Discard with backup','discard']].map(([title,op])=>btn('svc-decision',title,'',op))))+
+          (staged?'<h3>Staged</h3>'+staged:'')+(working?'<h3>Working files</h3>'+working:'')):hint('Clean working copy.'))+
+        (c.reports?fold('File integrity review',c.reports.map((r,i)=>row(i?'Staged':'Working files',FileReview.summary(r),btn('svc-integrity','Review','link',i))).join('')):c.reviewError?hint(c.reviewError,true):'')+
+        stashList(s)+fold('Branches & identity',actions(btn('svc-branches','Branches'),btn('profiles','GitHub account'),btn('svc-identity','Commit identity'))+
+          fold('All Git options',actions(more('serverGit','Advanced Git'),btn('workbench','Recovery','','recovery')))))+
+      fold('Recent commits',history(log.commits)||small('No commits yet.'));
+  }
+  async function decide(arg){
+    const pos=arg.indexOf('|'),op=pos===-1?arg:arg.slice(0,pos),single=pos<0?'':arg.slice(pos+1),c=reviewState;
+    const restore=op==='restoreStash',all=op==='all';
+    const files=restore?[]:[...new Set(single?[single]:all?[...c.staged,...c.modified].map(x=>x.file).concat(c.untracked):selectedFiles())];
+    if(!restore&&!files.length)throw Error('Select at least one file.');
+    if(['leave','include'].includes(op)){
+      const skip=left();
+      if(op==='leave'&&c.staged.some(x=>files.includes(x.file)))throw Error('Unstage selected paths before marking them Leave.');
+      for(const f of files)if(op==='include'||single&&skip.has(f))skip.delete(f);else skip.add(f);
+      save(leaveKey(),[...skip]);return reload();
+    }
+    if(!c.workState)throw Error(c.workError||'Update the server or refresh Git to review these files.');
+    const title=({folder:'Ignore entire parent folders',extension:'Ignore extensions everywhere',ignore:'Add to .gitignore',discard:'Discard with backup',stash:'Stash changes',all:'Stash all changes',restoreStash:'Restore edits and index from stash',untrack:'Stage removal, keep files and ignore',stage:'Stage',unstage:'Unstage'})[op];
+    prompt(title+'?',small(path())+(restore?row(single,'The recovery stash stays available.'):files.map(f=>row(f)).join('')),
+      title,async()=>{
+        const data=await post('git/file-decision',{decision:all?'stash':op,state:c.workState,paths:files,stash:restore?single:''});
+        await finish(data.output||'Updated files.');
+      });
+  }
+  async function startCommit(next=''){
+    const c=reviewState;
+    if(!c.staged.length){
+      if(!c.plan||!eligible().length||c.plan.paused)throw Error('Select files in Git first.');
+      const files=eligible();
+      if(files.length===c.plan.files.length)await post('git/stage-reviewed',{token:c.plan.token});
+      else await post('git/file-decision',{decision:'stage',state:c.workState,paths:files});
+      await reload();
+    }
+    await commit(next);
   }
   async function diff(file, staged) {
     const result = await api('git/diff?file=' + encodeURIComponent(file) + '&staged=' + (staged ? '1' : '0'));
@@ -160,7 +209,7 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
     dialog(staged ? 'Staged changes' : 'Working changes', row(file,path()) +
       (result.diff ? '<div class="diff">' + lines + '</div>' : hint('No diff available.')));
   }
-  async function commit() {
+  async function commit(next='') {
     const before = await api('git/changes?review=1');
     if (!before.commitReview) throw new Error('Unable to verify the Git index. Refresh Git.');
     const s = await api('sync/status');
@@ -168,7 +217,7 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
     if (!before.staged.length) throw new Error('Stage files before committing.');
     prompt('Commit on ' + before.branch, row(path(),author(s),server()) + row('GitHub',s.connectionLabel||s.preferredLabel||'No saved connection') +
       '<details><summary>'+before.staged.length+' staged files</summary>'+join(before.staged,item => row(item.file,item.add == null ? 'Binary' : '+' + item.add + '  −' + item.del))+'</details>' +
-      field('svc-message','Commit message'), 'Commit staged files', async () => {
+      field('svc-message','Commit message'), next==='safe'?'Commit & review rebase':next?'Commit & review '+next:'Commit staged files', async () => {
         const message = required('svc-message','a commit message');
         if (message.length > 500) throw new Error('Keep the message to 500 characters.');
         const now = await api('git/changes?review=1');
@@ -180,6 +229,7 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
         if(approval===false)return false;
         await post('git/commit',{message,commitReview:before.commitReview,integrityConfirm:approval});
         await finish('Committed on ' + before.branch);
+        if(next){await navigate('sync');return preview(next);}
         await afterCommit();
       });
   }
@@ -209,56 +259,56 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
       });
   }
 
-  async function sync() {
-    if (!path()) return empty('Sync');
-    const s = await api('sync/status');
-    if (!s.repo) return empty('Sync');
-    const setup = actions(btn('svc-account','Choose GitHub account'),btn('svc-setup',s.remote ? 'Set up GitHub' : 'Connect GitHub',s.remote ? '' : 'primary'),
-      btn('svc-clone','Clone GitHub'),more('serverSync','Sync tools'));
-    const destination = s.remote ? row(s.remote, s.url || '', badge(s.state,'server')) +
-      row(s.branch, s.tracking || s.targetBranch || 'No upstream') +
-      row('Server connection', s.connectionLabel || (s.target?.anonymous ? 'Public access · read only' : 'Git credentials')) :
-      row('Account for setup',s.preferredLabel || (s.preferredId!=null?'Connection removed':'Choose a saved account first')) +
-      hint('Connect an existing GitHub repository, including an empty one.');
-    const identityCard = card('Commit identity',row(author(s),'Server repository',btn('svc-identity','Edit')) +
-      (s.identityMismatch ? hint('This identity differs from the selected connection.',true) : ''));
-    let exchange = '';
-    if (s.remote) {
-      const blocked = s.conflict || s.unrelated;
-      const status = s.conflict ? 'Resolve the current Git operation before syncing.' :
-        s.unrelated ? 'Histories are unrelated. Clone into a new folder and review your changes there.' :
-        !s.hasCommits ? 'Pull the first commit from GitHub, or commit server files first if GitHub is empty.' :
-        !s.tracking ? 'No tracked commits yet. Fetch to check the remote or review a first push.' : count(s);
-      exchange = card('Updates', hint(status, blocked) + actions(btn('svc-fetch','Fetch'),
-        blocked ? '' : button('preview', s.hasCommits ? 'Review pull' : 'Pull into empty repo',s.hasCommits ? 'pull' : 'populate'),
-        !blocked && s.hasCommits ? btn('svc-preview','Review push','','push') : '') +
-        (s.tracking && (s.ahead || s.behind) ? actions(
-          s.behind ? btn('svc-incoming','Incoming commits','link') : '',
-          s.ahead ? btn('svc-outgoing','Outgoing commits','link') : '') : ''));
-    }
-    return head('Sync',path(),server()) + '<div class="grid">' +
-      card('Destination', destination + setup) + '<div class="stack">' + exchange + identityCard + '</div></div>';
+  async function sync(){
+    if(!path())return empty('Sync');
+    const s=await api('sync/status');
+    if(!s.repo)return empty('Sync');
+    const c=reviewState=await api('git/changes?review=1');
+    const blocked=s.conflict||s.unrelated||s.operation;
+    const setup=actions(btn('profiles','Choose account'),btn('svc-setup',s.remote?'Review GitHub setup':'Connect GitHub'),btn('svc-clone','Clone'));
+    const controls=s.remote?actions(btn('svc-fetch','Fetch'),blocked?'':button('preview',s.hasCommits?'Pull':'Pull into empty repo',s.hasCommits?'pull':'populate'),
+      !blocked&&s.hasCommits?btn('svc-preview','Push commits','','push'):''):'';
+    const syncOptions=s.remote&&s.hasCommits&&!blocked?actions(btn('svc-preview','Safe rebase','','safe'),btn('svc-preview','Stash & pull','','park'),
+      btn('svc-next','Commit & pull with rebase','','safe'),btn('svc-next','Commit & push','','push'),
+      btn('svc-incoming','Incoming','link'),btn('svc-outgoing','Outgoing','link')):'';
+    return head('Sync',path(),server())+serverSummary(c,s)+
+      card(s.remote||'Choose a destination',row(s.url||'Connect an existing or empty GitHub repository',s.tracking||s.targetBranch||'No upstream',badge(s.state,'server'))+
+        (s.operation?hint('Resolve and stage conflicts in Git. Recovery stashes stay available.',true)+actions(btn('svc-operation','Continue','','continue'),btn('svc-operation','Abort','','abort')):
+        blocked?hint('Review conflicts or unrelated history before continuing.',true):'')+
+        controls+small('Push sends commits only. Pending changes stay in this checkout.')+
+        fold('More sync options',syncOptions+setup+fold('All sync options',
+          actions(s.remote&&s.hasCommits&&!blocked?btn('svc-preview','Merge','','merge')+btn('svc-preview','Push to branch','','publish')+btn('svc-preview','Replace local with remote','','replace'):'',
+            btn('svc-branches','Branches'),more('serverSync','Advanced Sync'))+
+          small('Safe rebase saves pending work and restores staging. Stash & pull leaves edits in the stash. Replace creates a backup and points this branch at the remote commit.')),!s.remote)+stashList(s))+
+      fold('Commit identity',row(author(s),s.connectionLabel||s.preferredLabel||'No assigned account',btn('svc-identity','Edit'))+
+        (s.identityMismatch?hint('The commit identity differs from the selected connection.',true):''));
   }
-  async function preview(operation) {
-    if (!['pull','populate','push'].includes(operation)) throw new Error('Choose pull or push.');
-    const request = {operation,mode:'ff'};
-    const {preview:p,report} = await post('sync/preview',request);
-    if (!p || p.operation !== operation || p.repo !== path()) throw new Error('Refresh the server and review again.');
-    const pushing = operation === 'push';
-    const n = pushing ? p.ahead : p.behind;
-    const title = pushing ? 'Push' : 'Pull';
-    const review = row(p.repo,p.local,server()) +
-      row(p.remote + '/' + p.branch,p.url) + row('Connection',p.connection || 'Git credentials') +
-      row('Commits',count(p)) +
-      (p.dirty ? hint('Uncommitted files stay on the server. Only commits will be pushed.',true) : '');
-    if (!n) return dialog(title + ' review',review + hint('No commits to transfer.'));
-    const label = title + ' ' + n + (n === 1 ? ' commit' : ' commits');
-    prompt(label + '?',review,label,async () => {
+  async function preview(method,publishAs=''){
+    if(method==='publish'&&!publishAs){
+      return prompt('Push commits to another branch',field('publishAs','Destination branch')+small('Keeps the current upstream. Only fast-forward updates are allowed.'),'Review',()=>preview('publish',required('publishAs','a branch')));
+    }
+    const pushing=['push','publish'].includes(method);
+    const operation=pushing?'push':method==='populate'?'populate':'pull';
+    const request={operation,mode:['safe','park','merge','replace'].includes(method)?method:'ff',publishAs};
+    const {preview:p,report}=await post('sync/preview',request);
+    if(!p||p.operation!==operation||p.repo!==path()||request.mode!==p.mode||(publishAs&&p.branch!==publishAs))throw Error('Check the server version and review again.');
+    const n=pushing?p.ahead:p.behind;
+    const title=({safe:'Safe rebase',park:'Stash & pull',replace:'Replace local',merge:'Merge'})[method]||(pushing?'Push':'Pull');
+    const review=row(p.repo,p.local,server())+row(p.remote+'/'+p.branch,p.url)+row('Connection',p.connection||'Git credentials')+row('Commits',count(p))+
+      (method==='safe'?hint('Replay only unpublished commits. IDs may change. Pending edits are saved and reapplied with staging. Overlapping edits can need manual resolution.',true):'')+
+      (method==='replace'?hint('Back up local history, stash pending work and replace this branch. Check all outgoing work first.',true)+field('confirmBranch','Type '+p.local+' to confirm'):'')+
+      (p.dirty?hint(pushing?'Only committed history is sent. Staged and pending edits stay here.':method==='safe'?'A recovery stash will be retained.':'Edits stay in a recovery stash.'):'');
+    if(!n&&method!=='replace')return dialog(title,review+hint('No commits to transfer.'));
+    prompt(title+'?',review,title,async()=>{
+      const confirmBranch=method==='replace'?value('confirmBranch'):'';
+      if(method==='replace'&&confirmBranch!==p.local)throw Error('Confirm the exact local branch.');
       const approval=pushing&&FileReview.needs(report)?await FileReview.open(report,body=>post('git/integrity',body),
         {gate:'Push',repo:path(),valid:()=>p.repo===path()}):'';
       if(approval===false)return false;
-      await post('sync/apply',{...request,preview:p,integrityConfirm:approval});
-      await finish(title + ' completed.');
+      try{
+        const result=await post('sync/apply',{...request,preview:p,integrityConfirm:approval,confirmBranch});
+        await finish(title+' completed.'+(result.backup?' Backup · '+result.backup:''));
+      }catch(e){close();await reload();throw e;}
     });
   }
   async function action(act,arg) {
@@ -279,10 +329,17 @@ window.ServiceDesk = ({afterCommit,api,E,btn,card,row,actions,hint,badge,field,d
     }
     pending = null;
     switch (act) {
-      case 'svc-batch':
-        await post('git/stage-reviewed',{token:arg});
-        await reload();
-        return commit();
+      case 'svc-batch':return startCommit();
+      case 'svc-next':return startCommit(arg);
+      case 'svc-decision':return decide(arg);
+      case 'svc-mark':document.querySelectorAll('#page [data-work-file]').forEach(x=>x.checked=arg==='all');return;
+      case 'svc-operation':
+        if(!['abort','continue'].includes(arg)||!confirm(arg+' the current operation on '+path()+'?'))return;
+        await post('sync/'+arg);return finish('Check the resulting branch and any pending recovery stashes.');
+      case 'svc-fileHistory':{
+        const r=await api('git/log?n=50&path='+encodeURIComponent(arg));
+        return dialog(arg,history(r.commits)||hint('No previous commits.'));
+      }
       case 'svc-new': return init();
       case 'svc-clone': return github(true,false,arg?Number(arg):null);
       case 'svc-account': return github(false,true);

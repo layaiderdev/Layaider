@@ -1,6 +1,15 @@
 # Layaider
 
-## Layaider 2026.12.30.1
+## Layaider 2026.12.30.2
+
+### Review, sync and combine connections
+
+Git starts with the selected changes and commit message. Expand **Review files** to leave edits for later or ignore new files. Open the file options for history, stash and recovery. Leaving a file keeps it on disk. An existing staged change stays staged until you unstage it on the server. Review the staged set before committing.
+
+**Push commits** publishes committed history only. Save pending edits with a commit before relying on GitHub as a backup. **Safe rebase** saves pending work locally before replaying commits. A phone rebase requires linear, supported history and stops on conflicting file changes. On a server, resolve or abort any paused rebase before restoring the retained stash. Check the result before removing backups.
+
+Under **Connections**, expand **Repositories & profile** and **All connection options** to review a merge. Verify older connections once if their numeric GitHub ID is missing. Two matching phone connections can then be combined offline. Server HTTPS profiles require token verification. Choose the token, author name and email independently. Review the new profile and then select the repositories to reassign. Both original profiles remain available. Remove or revoke unused credentials separately when satisfied.
+
 
 **Account & devices** in Connections or Repositories opens the optional encrypted vault. See [account security and deployment](docs/ACCOUNTS.md) first. Use disposable tokens until the new service has been independently reviewed. Local workflows do not require a cloud account.
 
@@ -61,7 +70,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.30.1
+## Harbour · 2026.12.30.2
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -89,7 +98,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.30.1` service
+`127.0.0.1` (default port `7070`). Use the matching `2026.12.30.2` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

@@ -2280,6 +2280,110 @@ class GitSyncStatusTests(unittest.TestCase):
         _, refused = gitmod.do_sync("preview", {"operation": "populate"})
         self.assertFalse(refused["ok"])
 
+    def test_safe_rebase_restores_index_and_push_leaves_edits(self):
+        self._commit(self.repo,"f","base")
+        self._track()
+        self.assertTrue(gitmod.do_sync("apply",self._review("push"))[1]["ok"])
+        other=self.tmp/"laptop"
+        _git(["clone","-b","main",str(self.remote),str(other)],self.tmp)
+        _git(["config","user.email","test@example.com"],other)
+        _git(["config","user.name","Test"],other)
+        self._commit(other,"incoming","from laptop")
+        _git(["push","origin","main"],other)
+        self._commit(self.repo,"mine","from phone")
+        (self.repo/"f").write_text("staged\n")
+        _git(["add","f"],self.repo)
+        (self.repo/"f").write_text("edited again\n")
+        (self.repo/"scratch").write_text("not tracked")
+        old=self._review("pull",mode="safe")
+        (self.repo/"scratch").write_text("new draft")
+        self.assertFalse(gitmod.do_sync("apply",old)[1]["ok"])
+        result=gitmod.do_sync("apply",self._review("pull",mode="safe"))[1]
+        self.assertTrue(result["ok"],result)
+        self.assertIn(result["stash"],[s["id"] for s in gitmod._recovery_stashes()])
+        self.assertEqual((self.repo/"incoming").read_text(),"from laptop\n")
+        self.assertEqual(core.sh(["git","show",":f"]),"staged")
+        self.assertEqual((self.repo/"f").read_text(),"edited again\n")
+        self.assertEqual((self.repo/"scratch").read_text(),"new draft")
+        before=gitmod._pending_state(str(self.repo))
+        pushed=gitmod.do_sync("apply",self._review("push"))[1]
+        self.assertTrue(pushed["ok"],pushed)
+        self.assertEqual(before,gitmod._pending_state(str(self.repo)))
+        self.assertEqual(core.sh(["git","show","main:f"],cwd=self.remote),"base")
+        self.assertIsNone(core.sh(["git","show","main:scratch"],cwd=self.remote))
+
+    def test_replace_requires_confirmation_and_keeps_recoverable_work(self):
+        self._commit(self.repo,"f","base")
+        self._track()
+        self.assertTrue(gitmod.do_sync("apply",self._review("push"))[1]["ok"])
+        self._commit(self.repo,"f","outgoing")
+        head=core.sh(["git","rev-parse","HEAD"])
+        (self.repo/"draft").write_text("draft")
+        plan=self._review("pull",mode="replace")
+        self.assertFalse(gitmod.do_sync("apply",dict(plan,confirmBranch="wrong"))[1]["ok"])
+        self.assertEqual((self.repo/"draft").read_text(),"draft")
+        result=gitmod.do_sync("apply",dict(plan,confirmBranch=plan["preview"]["local"]))[1]
+        self.assertTrue(result["ok"],result)
+        self.assertEqual(core.sh(["git","rev-parse",result["backup"]]),head)
+        self.assertEqual(core.sh(["git","show","HEAD:f"]),"base")
+        self.assertFalse((self.repo/"draft").exists())
+        restore=dict(expectedRepo=str(self.repo),state=gitmod._pending_state(str(self.repo))[0],
+                     paths=[],decision="restoreStash",stash=result["stash"])
+        self.assertTrue(gitmod.do_write("file-decision",restore)[1]["ok"])
+        self.assertEqual((self.repo/"draft").read_text(),"draft")
+        self.assertFalse(gitmod.do_write("file-decision",restore)[1]["ok"])
+
+    def test_publish_to_another_branch_preserves_default(self):
+        self._commit(self.repo,"f","base")
+        self._track()
+        self.assertTrue(gitmod.do_sync("apply",self._review("push"))[1]["ok"])
+        self._commit(self.repo,"f","next")
+        (self.repo/"f").write_text("draft")
+        p=self._review("push",publishAs="checkpoints/work")
+        self.assertFalse(gitmod.do_sync("apply",dict(p,publishAs="unexpected"))[1]["ok"])
+        result=gitmod.do_sync("apply",p)[1]
+        self.assertTrue(result["ok"],result)
+        self.assertEqual(core.sh(["git","show","main:f"],cwd=self.remote),"base")
+        self.assertEqual(core.sh(["git","show","checkpoints/work:f"],cwd=self.remote),"next")
+        self.assertEqual(core.sh(["git","rev-parse","--abbrev-ref","@{upstream}"]),"origin/main")
+        self.assertEqual((self.repo/"f").read_text(),"draft")
+
+    def test_selected_decisions_leave_siblings_untouched(self):
+        self._commit(self.repo)
+        for f in ("scratch","draft","file[1].log"):
+            (self.repo/f).write_text(f)
+        def apply(op,files):
+            body=dict(state=gitmod._pending_state(str(self.repo))[0],decision=op,paths=files,expectedRepo=str(self.repo))
+            result=gitmod.do_write("file-decision",body)[1]
+            self.assertTrue(result["ok"],result)
+        apply("ignore",["file[1].log"])
+        self.assertNotIn("file[1].log",gitmod.git_changes()["untracked"])
+        apply("stage",["draft"])
+        apply("stash",["scratch"])
+        self.assertFalse((self.repo/"scratch").exists())
+        self.assertEqual(core.sh(["git","show",":draft"]),"draft")
+        self.assertTrue((self.repo/"file[1].log").is_file())
+
+    def test_profile_merge_uses_selected_secret_and_leaves_originals(self):
+        who=dict(id=123,login="tester")
+        with mock.patch.object(gitmod,"_github_api",return_value=(who,None)):
+            profiles=[]
+            for title in ("one","two"):
+                saved=gitmod.do_sync("connection-save",dict(label=title,verifyGithub=True,token="fixture"+title))[1]
+                profiles.append(gitmod._profile(saved["id"]))
+            a,b=profiles
+            body=dict(primary=a["id"],secondary=b["id"],credential=b["id"],author="A",email="a@example.org",
+                      firstRevision=a["revision"],secondRevision=b["revision"],label="combined")
+            self.assertFalse(gitmod.do_sync("merge-profiles",dict(body,firstRevision="stale"))[1]["ok"])
+            saved=gitmod.do_sync("merge-profiles",body)[1]
+            self.assertTrue(saved["ok"],saved)
+            self.assertNotIn("fixture",json.dumps(saved))
+            self.assertEqual(gitmod._connection(saved["id"])["token"],"fixturetwo")
+            self.assertEqual(gitmod._connection(a["id"])["token"],"fixtureone")
+            self.assertEqual(gitmod._profile(saved["id"])["name"],"A")
+            who["id"]=124
+            self.assertFalse(gitmod.do_sync("merge-profiles",dict(body,label="bad"))[1]["ok"])
+
     def test_stale_pull_preview_and_dirty_worktree(self):
         self._commit(self.repo, "f", "first")
         self._track()

@@ -324,7 +324,7 @@ function toolsPage(){
       actions(btn('guide','Open setup','primary'),btn('guide','Health & backups','','health')));
 }
 function service(ctx){
-  return window.ServiceDesk({afterCommit:async()=>{
+  return window.ServiceDesk({fold,copyStatus,load,save,small,afterCommit:async()=>{
     const key=keyOf({kind:'server',site:number,path:ctx.active});
     const data=await apiAt(ctx,'attention',{mode:'local'}).catch(()=>null);
     if(!same(ctx,server))return;
@@ -599,12 +599,12 @@ function history(list){
   return list.map(([sha,msg,author,seconds])=>'<div class="history"><code>'+E(short(sha))+'</code><h3>'+E(msg)+'</h3>'+small(author+' · '+new Date(+seconds*1000).toLocaleString())+btn('compareCommit','Compare / restore','link',sha)+'</div>').join('');
 }
 function choices(rows,all=false,commit=false){
-  const ordinary=[],ignored=[];
+  const ordinary=[],ignored=[],omitted=commit?leftOut():new Set();
   rows.forEach((r,i)=>{
     const target=r.ignored?ignored:ordinary;
     target.push('<div class="row"><label class="check grow"><input class="pick" type="checkbox" value="'+i+'" '+
-      (r.ignored?'data-ignored="true"':all?'checked':'')+'><span>'+E(r.path)+small(r.kind+' · '+size(r.size)+(r.ignored?' · '+r.ignored:''))+'</span></label>'+
-      (commit?btn('diff','View','link',i):badge(r.kind,r.kind==='Add'?'':'warn'))+'</div>');
+      (r.ignored?'data-ignored="true"':all&&!omitted.has(r.path)?'checked':'')+'><span>'+E(r.path)+small(r.kind+' · '+size(r.size)+(r.ignored?' · '+r.ignored:''))+'</span></label>'+
+      (commit?'<b id="choice-'+i+'">'+(r.ignored?'Ignored':omitted.has(r.path)?'Leave':'Commit')+'</b>':badge(r.kind,r.kind==='Add'?'':'warn'))+'</div>'+(commit?fileOptions(r,i):''));
   });
   return '<div class="rows">'+ordinary.join('')+'</div>'+(ignored.length?
     '<details class="ignore-list"><summary>Ignored files · '+ignored.length+'</summary>'+
@@ -698,58 +698,132 @@ function phoneReview(rows,remote=null,gate=''){
 }
 
 
+function fold(title,body,open=false){
+  return '<details class="la-fold"'+(open?' open':'')+'><summary>'+E(title)+'</summary><div>'+body+'</div></details>';
+}
+const decisionKey=()=>JSON.stringify([ident(),summary.branch]);
+const leftOut=()=>new Set(load('leave.'+decisionKey(),[]));
+const stopped=()=>new Set(load('stop.'+decisionKey(),[]));
+function rememberSelection(){
+  const omitted=new Set();
+  const rows=changeRows();
+  page.querySelectorAll('.pick:not([data-ignored])').forEach(c=>{
+    if(!c.checked)omitted.add(rows[c.value].path);
+    const label=$('choice-'+c.value);
+    if(label)label.textContent=c.checked?'Commit':'Leave';
+  });
+  save('leave.'+decisionKey(),[...omitted]);
+  const overrides=page.querySelectorAll('.pick[data-ignored]:checked').length;
+  if($('counts'))$('counts').textContent=(summary.changes.length-omitted.size+overrides)+' to commit · '+omitted.size+' left for later · '+(summary.ignored.length-overrides)+' ignored'+(overrides?' · '+overrides+' overrides':'');
+}
+function fileOptions(r,i){
+  const individual=(name,label)=>btn('decision',label,'link',name+'|'+i);
+  return '<div class="la-tools">'+actions(btn('diff','Compare','link',i),
+    r.ignored?'':btn('toggleFile','Commit / Leave','link',i),
+    r.kind==='Add'&&!r.ignored&&r.path!=='.gitignore'?individual('ignore','Ignore'):'')+
+    fold('All file options',actions(btn('fileHistory','History','link',i),btn('fileCompare','Restore from history','link',i),
+      r.ignored?'':individual('stash','Stash')+individual('discard','Discard with backup'),
+      r.kind==='Add'&&!r.ignored&&r.path!=='.gitignore'?individual('folder','Ignore folder')+individual('extension','Ignore extension'):'',
+      r.stop?individual('undoStop','Cancel removal'):r.kind==='Replace'&&r.path!=='.gitignore'?individual('untrack','Stop tracking'):''))+'</div>';
+}
+async function decidePhone(arg){
+  const [op,i]=arg.split('|'),rows=changeRows();
+  const paths=i!=null?[rows[+i].path]:picks(page,rows);
+  required(paths.length,'Select files first.');
+  const stop=stopped();
+  if(op==='undoStop'){
+    paths.forEach(x=>stop.delete(x));save('stop.'+decisionKey(),[...stop]);
+    await reload();return toast('Removal cancelled. Review the pending .gitignore rule.');
+  }
+  const label={ignore:'Ignore files in .gitignore',folder:'Ignore entire parent folders',extension:'Ignore these extensions in all folders',stash:'Stash selected edits',discard:'Discard changes after making a recovery stash',untrack:'Keep files on disk and queue removal from Git with ignore rules'}[op];
+  required(label,'Choose a file action.');
+  if(!confirm(label+'?\n'+paths.slice(0,15).join('\n')+(paths.length>15?'\n… '+paths.length+' paths':'')))return;
+  const result=await rpc('fileDecision',{...phoneRef(),decision:op,paths});
+  if(op==='untrack'){
+    paths.forEach(x=>stop.add(x));save('stop.'+decisionKey(),[...stop]);
+  }
+  await reload();notify(result.stash?'Recovery stash saved · '+result.stash:'Review the pending changes to .gitignore.');
+}
+function copyStatus({branch,account,author,pending,staged,stashes,ahead,behind,remote,issue}){
+  const counts=ahead==null||behind==null?'Fetch to compare':ahead+' ahead · '+behind+' behind';
+  const next=issue?'Review required':only(ident())?(pending?'Review changes':'Local only'):!remote?'Connect GitHub':ahead&&behind?'Reconcile branches':behind&&pending?'Safe rebase':behind?'Pull':ahead?'Push commits':pending?'Review changes':'Check remote';
+  return '<section class="la-summary">'+actions(btn('pickProject',title()+' · '+branch,'link'),btn('profiles',account||'Choose account','link'),
+    go('git',pending+' pending'),go('sync',counts))+
+    fold('Repository status · '+next,row('Location',locationText(),btn('pickProject','Switch','link'))+
+      row('Commit author',author||'Choose author',isPhone()?btn('authorEdit','Edit','link'):btn('svc-identity','Edit','link'))+
+      row('Working files',staged+' '+(isPhone()?'selected':'staged')+' · '+stashes+' stashes',go('git','Review'))+
+      row('GitHub',remote||'Unlinked',go('sync','Sync'))+(issue?hint(issue,true):'')+
+      fold('All workspace tools',toolStrip()+actions(btn('profiles','Accounts'),go('repos','Repositories'),go('services','Connections'),go('updates','Updates'))))+'</section>';
+}
+function phoneStatus(){
+  const c=phoneProfiles.find(x=>x.id===summary.account),p=authorFor(c),omitted=leftOut();
+  return copyStatus({branch:summary.branch,account:c&&'@'+c.login,author:[p.author,p.email].filter(Boolean).join(' · '),
+    pending:summary.changes.length,staged:summary.changes.filter(r=>!omitted.has(r.path)).length,stashes:summary.stashes.length,
+    ahead:summary.ahead,behind:summary.behind,remote:summary.remote,issue:summary.recovery});
+}
 function phoneGit(){
-  const s=summary;
-  const review=phoneReview(s.changes);
-  const changes=card('File integrity review',hint(FileReview.summary(review.report))+
-    actions(btn('phoneReview','Review working files')))+card('Changes · '+s.changes.length,changeRows().length?
-    '<details><summary>Review files · '+s.changes.length+' selected · '+s.ignored.length+' ignored</summary>'+pickTools()+choices(changeRows(),true,true)+'</details>'+actions(btn('commit','Review commit','primary','','commit')):
-    small('Working copy is clean.'),go('files','Files','link'));
-  const branches=card('Branches',s.branches.map(r=>row(r,r===s.branch?'Current':'',r===s.branch?I('check'):actions(btn('switch','Switch','link',r),btn('merge','Merge','link',r)),'git')).join('')+
-    (!s.head?small('Make a first commit on '+s.branch+' to create more branches.'):actions(btn('branch','New branch','','','plus'))));
-  const stashes=card('Stashes',s.stashes.map(r=>row(r,'',btn('restore','Reapply','link',r),'archive')).join('')+
-    (s.changes.length&&s.head?actions(btn('stash','Stash changes')):small('Stash pending changes after a first commit.')));
-  return head('Git',locationText(),badge(s.branch))+
-    grid(changes+card('Commit history',history(s.history)||small('No phone commits yet.'),btn('bundle','Export bundle','link','',null,!s.head)),
-    card('GitHub',phoneIdentity())+branches+stashes+hint('Git history lives in app storage. Use Sync to publish commits or export a Git bundle before moving the folder.'));
+  const s=summary,review=phoneReview(s.changes),omitted=leftOut();
+  const count=s.changes.filter(r=>!omitted.has(r.path)).length;
+  const buttons=actions(btn('commit','Review commit','primary','','commit',!count),
+    !only(ident())?btn('commitThenPush','Commit & push','','','',!count):'',
+    s.changes.length?btn('stash','Stash all'):'',go('sync','Sync','link'));
+  const reviewList=fold('Review files · '+count+' selected · '+s.ignored.length+' ignored',
+    pickTools()+small('Checked files go into this commit. Uncheck to leave edits for later.')+
+    actions(btn('decision','Stash selected','','stash'),btn('decision','Ignore selected new files','','ignore'))+
+    fold('All bulk actions',actions(btn('decision','Ignore folders','','folder'),btn('decision','Ignore extensions','','extension'),
+      btn('decision','Stop tracking','','untrack'),btn('decision','Discard with backup','','discard')))+choices(changeRows(),true,true));
+  const changes=card('Changes','<small id="counts">'+count+' to commit · '+(s.changes.length-count)+' left for later · '+s.ignored.length+' ignored</small>'+
+    (changeRows().length?buttons+reviewList:small('Working copy is clean.'))+
+    fold('File integrity · '+FileReview.summary(review.report),actions(btn('phoneReview','Review working files'))),go('files','Files','link'));
+  const branches=s.branches.map(r=>row(r,r===s.branch?'Current':'',r===s.branch?I('check'):actions(btn('switch','Switch','link',r),btn('merge','Merge','link',r)),'git')).join('')+
+    (!s.head?small('Commit first to create branches.'):actions(btn('branch','New branch')));
+  const stashes=s.stashes.map(r=>row(r,'',btn('restore','Review restore','link',r),'archive')).join('')||small('No saved changes.');
+  return head('Git',locationText(),badge(s.branch))+phoneStatus()+
+    grid(changes,card('GitHub',phoneIdentity()+actions(s.head?btn('wire','Push existing commits','','push'):'',go('sync','Pull & reconcile'))+
+      fold('Branches & stashes · '+s.stashes.length,branches+stashes+fold('Recovery tools',actions(btn('workbench','Backups','','recovery'),btn('bundle','Export bundle','','','git',!s.head))))))+
+    fold('Commit history · '+s.history.length,history(s.history)||small('No phone commits yet.'));
 }
 function phoneSync(){
   const s=summary,l=s.link||{};
   const action=(id,label,style='')=>btn('wire',label,style,id);
-  const target=s.remote?row(s.remote,(l.tracked?'Git · ':'File link · ')+s.ref+' · '+(short(s.last)||'No commits yet'),btn('unlink','Disconnect','link')):small('Choose a remote when you fetch or push.');
-  const mismatch=l.tracked&&!s.upstream&&l.localBranch!==s.branch;
-  return head('Sync',locationText(),source(selected))+grid(
-    card('GitHub',phoneIdentity()+target+row('Phone · '+s.branch,short(s.head)||'No commits yet',go('git','Review Git'))+
-      (s.upstream?small(s.ahead+' ahead · '+s.behind+' behind at last fetch'):'')+
-      (mismatch?hint('Upstream was selected for '+l.localBranch+'. Choose the branch for '+s.branch+'.',true):'')+
-      (overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
-      (s.embedded?hint('An existing .git belongs to another checkout. Keep it intact and clone alongside.',true):
-      actions(action('fetch',s.remote?'Fetch / change target':'Connect & fetch'),action('pull','Pull'),action('push','Push commits','primary'),action('merge','Merge')))+
-      small('Fetch updates the comparison. Pull fast-forwards clean files. Push sends committed history only.')+
-      actions(btn('hub','Create private repository','link','create'),btn('wire','Clone alongside','link','sibling')))+
-      (!l.tracked&&s.remote?card('Move from file exchange',small('Fetch first to compare histories. If they have no common commit, clone alongside, then review your local files on top. The source folder and its history stay intact.')):'')+copyTools(),
-    card('Backup & transfer',actions(btn('bundle','Export Git bundle','','','git',!s.head),btn('import','Import files','','existing','folder'),btn('export','Export ZIP'))+
-      '<details><summary>File exchange · legacy</summary>'+hint('This copies individual files. Publishing creates a separate GitHub commit. Fetch again before using Git sync.',true)+
-      actions(btn('hub','Receive files','','pull'),btn('hub','Publish files','','push'))+'</details>'));
+  const target=s.remote?row(s.remote,(l.tracked?'Git · ':'File link · ')+s.ref+' · '+(short(s.last)||'Empty')):small('Choose a remote when you fetch or push.');
+  const advanced=actions(action('merge','Merge'),action('checkpoint','Push to branch'),action('replace','Replace local with remote'),
+    btn('hub','Create private repository','link','create'),action('sibling','Clone alongside'),s.remote?btn('unlink','Disconnect','link'):'')+
+    hint('Replace keeps a recovery branch and a stash of eligible pending work. Review removals before confirming.')+
+    fold('File exchange · legacy',small('Copies individual files and can create a separate GitHub commit.')+actions(btn('hub','Receive files','','pull'),btn('hub','Publish files','','push')));
+  const controls=actions(action('fetch',s.remote?'Fetch':'Connect & fetch'),action('pull','Pull'),action('push','Push commits','primary'))+
+    small('Push publishes commits only. Pending files stay here.')+
+    fold('More sync options',actions(action('rebase','Safe rebase'),action('park','Stash & pull'),btn('syncCommit','Commit & pull with rebase'),btn('syncPush','Commit & push'))+
+      small('Safe rebase replays local commits, then restores eligible pending edits. Stash & pull keeps them in a stash.')+
+      fold('All sync options',advanced));
+  return head('Sync',locationText(),source(selected))+phoneStatus()+grid(
+    card('GitHub',target+(overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
+      (l.tracked&&!s.upstream&&l.localBranch!==s.branch?hint('Choose an upstream for this branch.',true):'')+
+      (s.embedded?hint('This checkout has a separate .git directory. Use the server or clone alongside.',true)+action('sibling','Clone alongside'):controls)),
+    card('Account & author',phoneIdentity()+fold('Backup & transfer',actions(btn('bundle','Export Git bundle','','','git',!s.head),btn('import','Import files','','existing','folder'),btn('export','Export ZIP'))+
+      fold('Compare locations',copyTools()))));
 }
 let gitInput,gitApproval;
 async function gitDialog(action,chosen='',remote=''){
+  const checkpoint=action==='checkpoint';
   const sibling=action==='sibling',clone=sibling||action==='clone';
   const s=action==='clone'?{}:summary;
   const accounts=phoneProfiles=await rpc('accounts');
   const id=chosen||s.account||(action==='clone'?load('defaultPhone',''):'');
   const target=remote||s.remote||'';
-  gitInput={workspace:dir.workspace,project:clone?'':selected.path,action:clone?'clone':action,source:sibling?selected.path:''};
-  dialog(({sibling:'Clone alongside',clone:'Clone to phone',fetch:'Fetch & link',push:'Push commits',pull:'Pull commits',merge:'Merge histories'})[action],
+  gitInput={workspace:dir.workspace,project:clone?'':selected.path,action:clone?'clone':checkpoint?'push':action,checkpoint,source:sibling?selected.path:''};
+  dialog(({checkpoint:'Push to another branch',rebase:'Safe rebase',park:'Stash & pull',replace:'Replace local with GitHub',sibling:'Clone alongside',clone:'Clone to phone',fetch:'Fetch & link',push:'Push commits',pull:'Pull commits',merge:'Merge histories'})[action],
     (clone?small('Creates a new working copy with Git history. Empty repositories are supported.'):row(locationText(),s.branch+' · '+(short(s.head)||'No commits')))+
     '<label class="field">GitHub account<select id="phoneAccount">'+opts([['','Public read'],...accounts.map(c=>[c.id,c.label+' · @'+c.login]),['new','Add a connection…']])+'</select></label>'+
     '<div id="addPhoneToken">'+newToken()+'</div>'+
     field('remote','GitHub repository',target,'text','owner/repository or GitHub HTTPS URL')+
-    field('ref','Remote branch',remote?'':s.link?.tracked&&s.link.localBranch!==s.branch?s.branch:s.ref||'','text','GitHub default')+
+    field('ref','Remote branch',remote||checkpoint?'':s.link?.tracked&&s.link.localBranch!==s.branch?s.branch:s.ref||'','text','GitHub default')+
     (clone?field('cloneName','New folder',sibling?selected.path+'-git':'','text','Defaults to repository name'):'')+
     (sibling?check('overlay','Overlay eligible files from '+selected.path+' as uncommitted changes',false)+small('No local deletions are applied. Review missing files separately.'):'')+
-    (action==='merge'?profile():'')+
-    small('Confirmation saves this account and upstream for the copy. Review the remote branch before continuing.'),
+    (action==='replace'?hint('This replaces the selected local branch and files after a recovery checkpoint. Review outgoing commits first.',true):'')+
+    (action==='rebase'?hint('Replay local commits on GitHub’s branch, then restore pending edits. Commit IDs change. Only rebase unpublished work.'): '')+
+    (['merge','rebase'].includes(action)?profile():'')+
+    small(checkpoint?'Choose a separate branch. This keeps the current account and upstream unchanged.':'Confirmation saves this account and upstream for the copy. Review the remote branch before continuing.'),
     btn('wireReview','Check & review','primary'));
   const picker=$('phoneAccount');
   picker.value=accounts.some(c=>c.id===id)?id:'';
@@ -761,9 +835,10 @@ async function gitReview(){
   const remote=value('remote').trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/i,'');
   required(/^[\w.-]+\/[\w.-]+$/.test(remote),'Enter owner/repository or a GitHub HTTPS URL.');
   const a={...gitInput,remote,ref:value('ref').trim()};
+  if(a.checkpoint)required(a.ref,'Enter a separate backup branch.');
   if(a.action==='clone')a.project=value('cloneName').trim()||remote.split('/')[1];
   if(a.source&&!$('overlay').checked)a.source='';
-  if(a.action==='merge')Object.assign(a,readProfile());
+  if(['merge','rebase'].includes(a.action))Object.assign(a,readProfile());
   if(account==='new'){
     const c=await storeAccount('');account=c.id;
     $('phoneAccount').add(new Option(c.label+' · @'+c.login,c.id));$('phoneAccount').value=c.id;$('phoneAccount').onchange();
@@ -774,14 +849,18 @@ async function gitReview(){
   const files=(title,list)=>'<details><summary>'+E(title)+' · '+list.length+'</summary>'+list.map(x=>row(x.path,x.kind+' · '+size(x.size))).join('')+'</details>';
   const commits=(title,list,total)=>!list?.length?'':'<details><summary>'+E(title)+' · '+list.length+' of '+total+'</summary>'+
     list.map(([sha,subject,author])=>row(subject,short(sha)+' · '+author)).join('')+'</details>';
-  const labels={clone:'Create clone',pull:'Fast-forward',merge:'Create merge commit',fetch:'Save upstream & fetch',push:'Publish commits'};
+  const labels={rebase:'Rebase & restore',park:'Stash & pull',replace:'Back up & replace',clone:'Create clone',pull:'Fast-forward',merge:'Create merge commit',fetch:'Save upstream & fetch',push:'Publish commits'};
   const unrelated=r.head&&r.tip&&!r.common;
   dialog('Review '+a.action,row('Phone · '+a.project,r.localBranch+' · '+(short(r.head)||'Empty'))+
     row(r.remote+' · '+r.branch,(short(r.tip)||'New branch')+' · '+(r.login?'@'+r.login:'Public read'))+
     hint(r.ahead+' ahead · '+r.behind+' behind'+(unrelated?' · Unrelated histories. Clone alongside before combining files.':''),!!unrelated)+
     (a.action==='push'?hint('Publishes all '+r.ahead+' outgoing commits, including earlier changes and deletions. Uncommitted files stay here.'+(!r.tip?' This creates a remote branch.':''),!r.tip):'')+
+    (a.checkpoint?small('Your usual sync branch and account will stay selected.'):'')+
     (a.action==='fetch'?small('Only the tracking ref and connection will change. The list compares the two committed trees.'): '')+
-    (a.action==='merge'?row('Merge author',a.author+' · '+a.email):'')+
+    (a.action==='replace'?hint('Your current branch will point to the remote commit. Local changes will be saved separately.',true)+field('confirmRemote','Type '+r.remote+' to replace this copy'):'')+
+    (r.dirty?hint(a.action==='rebase'?'Replay pending edits and keep a safety stash.':'Pending edits will be kept in a separate stash.'): '')+
+    (a.action==='rebase'&&r.ahead?hint('Rewriting '+r.ahead+' local commits. Original authors are retained. Only proceed with unpublished commits.',true):'')+
+    (a.author?row('Committer',a.author+' · '+a.email):'')+
     commits('Outgoing commits',r.outgoing,r.ahead)+commits('Incoming commits',r.incoming,r.behind)+
     files(a.action==='push'?'Net changes on GitHub':'File changes',r.files)+
     (a.source?files('Uncommitted overlay',r.overlay):'')+
@@ -791,8 +870,8 @@ async function gitReview(){
 }
 async function gitApply(){
   const a=gitApproval;
-  const confirmRemote=a.protected?value('confirmRemote'):'';
-  required(!a.protected||confirmRemote===a.remote,'Confirm the exact destination.');
+  const confirmRemote=a.protected||a.action==='replace'?value('confirmRemote'):'';
+  required(!a.protected&&a.action!=='replace'||confirmRemote===a.remote,'Confirm the exact destination.');
   if(a.protected&&!confirm('Publish the listed protected paths in history to '+a.remote+'?'))return;
   const r=await rpc('gitApply',{ticket:a.ticket,workspace:a.workspace,confirmRemote});
   const key=keyOf({kind:'phone',site:a.workspace,path:a.project});
@@ -912,37 +991,57 @@ async function readDirectory(){
 function copyLabel(r){
   return [r.slug,r.ref,r.saved?'@'+(r.saved.login||r.saved.label):r.account?'Missing connection':''].filter(Boolean).join(' · ');
 }
+const connectionKey=c=>c.kind+'|'+(c.kind==='server'?number:'')+'|'+c.id;
+function matchesLogin(x,c){
+  return !!x.githubId&&x.githubId===c.githubId;
+}
+function mergeMatches(d,c){
+  return d.accounts.filter(x=>x!==c&&x.kind===c.kind&&matchesLogin(x,c)&&
+    (c.kind==='phone'||x.method==='https'&&c.method==='https'));
+}
+function vaultButton(text='Restore from vault'){
+  return '<button data-vault class="link">'+E(text)+'</button>';
+}
+function repairButtons(kind){
+  return actions(kind==='phone'?btn('editAccount','Add phone connection'):active()?btn('advancedAccounts','Manage server profiles'):go('services','Reconnect server'),
+    native&&kind==='server'?small('Restore server credentials in the server dashboard.'):vaultButton());
+}
 async function accountsView(focus=ident()){
   await directory();
   const d=directoryState=await readDirectory();
   d.focus=focus;
   const groups=new Map();
   d.accounts.forEach((c,i)=>{
-    const key=c.githubId?'github:'+c.githubId:c.kind+':'+c.id;
+    const key=c.githubId?'github:'+c.githubId:connectionKey(c);
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(i);
   });
   const accountCard=indices=>{
     const first=d.accounts[indices[0]],id=first.githubId;
-    return card('@'+(first.login||first.label),small(id?'Verified GitHub ID '+id:'Verify to match across locations')+indices.map(i=>{
-      const c=d.accounts[i],phone=c.kind==='phone',matched=d.copies.filter(r=>r.saved===c);
-      return row(c.label,keys[c.kind]+' · '+(c.method||'https')+' · '+matched.length+' copies'+(phone&&load('defaultPhone','')===c.id?' · Clone default':''))+
-        actions(btn('assign','Assign copies','primary',i),btn('verifyLogin','Verify','',i),
-        phone?(dir.label?btn('clonePhone','Clone here','',c.id):'')+btn('defaultLogin','Clone default','link',i)+
-          btn('editAccount','Replace token','link',c.id)+btn('forgetAccount','Forget','link',c.id):
-          btn('svc-clone','Clone on server','',c.id))+
-        (matched.length?small(matched.map(r=>leaf(r.path)).join(' · ')):'');
+    return card('@'+(first.login||first.label),small(id?'Verified GitHub ID '+id:'Verify to match credentials across locations')+indices.map(i=>{
+      const c=d.accounts[i],phone=c.kind==='phone',matched=d.copies.filter(r=>r.saved===c),canMerge=mergeMatches(d,c).length;
+      const archived=load('foldProfile.'+connectionKey(c),false);
+      const entry=row(c.label,keys[c.kind]+' · '+(c.method||'https')+' · '+matched.length+' assigned'+(phone&&load('defaultPhone','')===c.id?' · Clone default':''))+
+        actions(btn('assign','Assign repositories','primary',i),btn('verifyLogin','Verify','',i))+
+        fold('Repositories & profile',matched.map(x=>row(leaf(x.path),x.path,btn('assignCopy','Change','link',x.key))).join('')+
+          small(identityOf(c).email||'No default commit email')+
+          actions(phone?(dir.label?btn('clonePhone','Clone on phone','',c.id):'')+btn('defaultLogin','Set clone default','link',i):
+            btn('svc-clone','Clone on server','',c.id))+
+          fold('All connection options',actions(canMerge?btn('mergeStart','Review merge','',i):'',
+            phone?btn('editAccount','Replace token','link',c.id)+btn('forgetAccount','Forget','link',c.id):btn('advancedAccounts','Edit on server'),
+            btn('foldProfile',archived?'Show in main list':'Collapse profile','link',i))+
+            small(canMerge?'Combine chosen fields into one connection. Originals remain available.':'Merge requires two verified profiles for the same GitHub ID in this location. Server merges require HTTPS tokens.')));
+      return archived?fold(c.label+' · saved original',entry):entry;
     }).join(''));
   };
   const rows=d.copies.slice().sort((a,b)=>Number(b.key===focus)-Number(a.key===focus)||(a.slug||'').localeCompare(b.slug||''));
-  dialog('GitHub accounts',hint('Choose a profile to assign one or more copies. Viewing accounts keeps your active copy and branch.')+
+  dialog('GitHub accounts',small('Choose an account for one repository, or assign one profile to several repositories.')+
     d.issues.map(x=>hint(x,true)).join('')+
-    (!active()&&native?small('Server offline. Cached copies remain listed. Reconnect to verify their accounts.'):'')+
-    (rows.length?'<details open><summary>Working copies · '+rows.length+'</summary>'+rows.map(r=>
-      row(leaf(r.path)+(r.key===ident()?' ✓':''),keys[r.kind]+' · '+(copyLabel(r)||r.path),r.available?btn('assignCopy','Choose','link',r.key):badge('Unavailable'))).join('')+'</details>':'')+
-    ([...groups.values()].map(accountCard).join('')||small('No available GitHub profiles.'))+
-    small('Credentials stay encrypted where saved. To use one on another device, back it up and restore it in Account & devices. Matching IDs never copy secrets automatically.')+
-    actions(go('services','Connections'),go('sync','Sync'),active()?btn('advancedAccounts','Server profiles'):''),
+    (!active()&&native?small('Server offline. Cached repositories stay visible. Reconnect for server access.'):'')+
+    (rows.length?fold('Choose by repository · '+rows.length,rows.map(r=>
+      row(leaf(r.path)+(r.key===ident()?' ✓':''),keys[r.kind]+' · '+(copyLabel(r)||r.path),btn('assignCopy',r.available?'Choose account':'View access','link',r.key))).join(''),!!focus&&focus!==ident()):'')+
+    ([...groups.values()].map(accountCard).join('')||hint('No GitHub profile available here. Add or restore a connection below.'))+
+    actions(go('services','Connections'),vaultButton('Account & devices'),active()?btn('advancedAccounts','Server profiles'):''),
     (native?btn('editAccount','Add connection','primary'):'')+btn('close','Done'));
 }
 function assignDialog(index,key){
@@ -950,29 +1049,139 @@ function assignDialog(index,key){
   const c=d.accounts[index];
   if(!c){
     const r=d.copies.find(x=>x.key===key);
-    return dialog('Account for '+leaf(r.path),row(keys[r.kind],r.path)+d.accounts.map((x,i)=>x.kind===r.kind?
-      row(x.label+' · @'+(x.login||'?'),x.method||'HTTPS',btn('assignSingle',x===r.saved?'Selected':'Use','',i)): '').join('')+
-      (r.kind==='phone'?actions(btn('editAccount','Add connection'),r.account?btn('clearPhone','Clear selection','link'):''):actions(btn('advancedAccounts','Manage server profiles'))),
+    required(r,'Refresh repositories first.');
+    const here=d.accounts.some(x=>x.kind===r.kind);
+    const list=d.accounts.map((x,i)=>{
+      const same=x.kind===r.kind;
+      const matches=d.accounts.filter(y=>y.kind===r.kind&&matchesLogin(x,y));
+      const local=same?x:matches.length===1?matches[0]:null;
+      const note=!r.available?'Reconnect or update this location':same?x.method||'HTTPS':local?'Use saved '+local.label:
+          matches.length?'Choose the matching credential above':'Restore or add this profile on '+keys[r.kind];
+      return row(x.label+' · @'+(x.login||'?'),keys[x.kind]+' · '+note,
+        r.available&&local?btn('assignSingle',local===r.saved?'Selected':'Use','',d.accounts.indexOf(local)):badge('Unavailable'));
+    }).join('');
+    return dialog('Account for '+leaf(r.path),row(keys[r.kind],r.path)+
+      (!here?hint('No saved GitHub credential on '+keys[r.kind]+'. Add or restore one to enable assignment.'): '')+list+repairButtons(r.kind)+
+      (r.kind==='phone'&&r.account?btn('clearPhone','Clear selection','link'):''),
       btn('profiles','All accounts'));
   }
   d.index=index;
-  // Reuse a verified identity across both stores only if the other store
-  // has exactly one matching credential. Every binding is shown before saving.
-  const other=d.accounts.filter(x=>x.kind!==c.kind&&c.githubId&&x.githubId===c.githubId);
+  const other=d.accounts.filter(x=>x.kind!==c.kind&&matchesLogin(x,c));
   d.chosen={[c.kind]:c};
   if(other.length===1)d.chosen[other[0].kind]=other[0];
-  const candidates=d.copies.filter(r=>d.chosen[r.kind]&&r.available&&(!key||key===r.key));
   const p=identityOf(c);
-  dialog('Use '+c.label+' · '+keys[c.kind],row('@'+(c.login||'unverified'),p.email||'Keep existing author')+
-    (candidates.map(r=>check('copy-'+d.copies.indexOf(r),keys[r.kind]+' · '+r.path+' → '+d.chosen[r.kind].label+' · '+(copyLabel(r)||'No target'),!!key||r.key===d.focus)).join('')||
-     hint('No eligible copies in this location. Restore the credential there or reconnect to the server.'))+
-    (p.author&&p.email?check('applyAuthor','Also set commit author to '+p.author+' <'+p.email+'> for selected copies',false):'')+
-    small('Only checked copies change. Other copies, branches and remotes keep their settings. Each assignment is checked separately.'),
-    btn('profiles','Back')+(candidates.length?btn('saveAssignments','Apply to checked copies','primary'):''));
+  d.rows=d.copies.map((r,i)=>{
+    const dest=d.chosen[r.kind],replace=r.account!=null&&r.account!==''&&dest?.id!==r.account;
+    const reason=!r.available?'Reconnect, check folder access or update the service':
+      !dest?(other.length>1?'Choose one of the matching '+keys[r.kind]+' profiles directly':'Restore the credential on '+keys[r.kind]):
+      r.t&&r.t.method&&r.t.method!==dest.method?'Change transport in Sync first':'';
+    const owner=r.slug?.split('/')[0]?.toLowerCase()===c.login?.toLowerCase();
+    return {r,i,replace,dest,reason,owner};
+  }).filter(x=>!key||key===x.r.key);
+  const entries=d.rows.map(({r,i,replace,dest,reason})=>
+    '<div class="la-copy" data-binding="'+i+'"><label class="check"><input type="checkbox" id="copy-'+i+'" '+(reason?'disabled':(key||r.key===d.focus)&&!replace?'checked':'')+'>'+
+    '<span><b>'+E(leaf(r.path))+'</b> '+badge(keys[r.kind])+'<small>'+E(r.path)+' · '+E(r.slug||'No remote')+'</small><small>'+E(reason||
+    (r.saved?.label||(r.account?'Missing credential':'Unassigned'))+' → '+dest.label)+'</small></span></label></div>').join('');
+  dialog('Assign repositories',row(c.label,'@'+(c.login||'?')+' · '+keys[c.kind])+
+    (key?'':field('filterCopies','Find repositories','','search','Name, path, owner or account')+
+      '<label class="field">Show<select id="groupCopies">'+opts(['All','Assigned','Unassigned','Assigned elsewhere','Phone','Server','Offline','Requires credentials'].map(x=>[x,x]))+'</select></label>'+
+      actions(...['All visible','Unassigned','Matching owner','Invert','Clear'].map(x=>btn('assignBulk',x,'link',x))))+
+    (entries||hint('No repositories yet. Add or clone a repository first.'))+
+    '<div id="assignCount" role="status"></div>'+
+    (key||d.rows.some(x=>x.replace)?check('replaceBindings','Allow replacing existing associations',false):'')+
+    fold('Author & defaults',check('applyLogin','Use this authentication for selected copies',true)+
+      (p.author&&p.email?check('applyAuthor','Also set commit author to '+p.author+' <'+p.email+'>',false):small('Verify for a suggested author.'))+
+      (d.chosen.phone?check('assignDefault','Default for phone clones',false):'')+
+      (d.chosen.server?check('serverDefault','Default for server clones on this client',false):'')+
+      fold('Other copies & access',check('relatedCopies','Include available copies with the same GitHub destination',false)+
+        small('Each location uses its own credential. No file changes, remote changes or secret transfers.')+repairButtons(c.kind)))+
+    (d.rows.some(x=>x.reason)?hint('Unavailable repositories remain listed. Open Other copies & access for setup options.'):''),
+    btn('profiles','Back')+btn('reviewAssignments','Review assignments','primary'));
+  for(const id of ['filterCopies','groupCopies','replaceBindings','relatedCopies'])if($(id))$(id).oninput=()=>refreshAssignment();
+  d.rows.forEach(({i})=>$('copy-'+i).onchange=()=>refreshAssignment());
+  refreshAssignment();
+}
+function refreshAssignment(bulk){
+  const d=directoryState;
+  const filter=$('filterCopies')?.value.toLowerCase()||'',group=$('groupCopies')?.value||'All';
+  for(const {r,i,reason,owner,replace,dest} of d.rows){
+    const box=$('copy-'+i);
+    const visible=[r.path,copyLabel(r),r.saved?.label].join(' ').toLowerCase().includes(filter)&&
+      [keys[r.kind],'All',r.account?replace?'Assigned elsewhere':'Assigned':'Unassigned',!r.available?'Offline':'',!dest?'Requires credentials':''].includes(group);
+    box.closest('.la-copy').hidden=!visible;
+    if(!reason&&visible&&bulk)box.checked=bulk==='Invert'?!box.checked:bulk==='All visible'||bulk==='Matching owner'&&owner||bulk==='Unassigned'&&!r.account;
+  }
+  const picked=d.rows.filter(x=>$('copy-'+x.i).checked&&!x.reason);
+  const slugs=new Set(picked.map(x=>x.r.slug?.toLowerCase()).filter(Boolean));
+  d.pending=d.rows.filter(x=>!x.reason&&(picked.includes(x)||$('relatedCopies')?.checked&&slugs.has(x.r.slug?.toLowerCase())));
+  $('assignCount').textContent=d.pending.length+' selected across all filters · '+d.pending.filter(x=>x.replace).length+' replacements';
+}
+function reviewAssignments(){
+  const d=directoryState;
+  refreshAssignment();
+  required(d.pending.length,'Select at least one repository.');
+  d.options={auth:$('applyLogin').checked,author:!!$('applyAuthor')?.checked,phone:$('assignDefault')?.checked,server:$('serverDefault')?.checked};
+  required(d.options.auth||d.options.author,'Select authentication or commit identity.');
+  required(!d.options.auth||!d.pending.some(x=>x.replace)||$('replaceBindings')?.checked,'Enable replacement of existing associations to continue.');
+  const p=identityOf(d.accounts[d.index]);
+  dialog('Review '+d.pending.length+' assignments',d.pending.map(({r,dest})=>
+    row(r.path,keys[r.kind]+' · '+(d.options.auth?(r.saved?.label||'Unassigned')+' → '+dest.label:'Keep authentication'))).join('')+
+    hint(d.options.author?'Set author to '+p.author+' <'+p.email+'>':'Keep author overrides. Copies using profile defaults follow the assigned profile.')+
+    small([d.options.phone?'Set phone clone default':'',d.options.server?'Set server clone default':''].filter(Boolean).join(' · ')),
+    btn('profiles','Cancel')+btn('saveAssignments','Apply assignments','primary'));
+}
+let mergeDraft;
+function mergeStart(index){
+  const d=directoryState,c=d.accounts[index],matches=mergeMatches(d,c);
+  required(matches.length,'Verify two connections for the same GitHub ID.');
+  const candidates=matches.map(x=>[d.accounts.indexOf(x),x.label]);
+  dialog('Review account merge',row('Primary · '+c.label,'@'+c.login+' · GitHub ID '+c.githubId)+
+    '<label class="field">Combine with<select id="mergeOther">'+opts(candidates)+'</select></label><div id="mergeFields"></div>'+
+    hint('Creates a separate combined profile. Both original credentials stay encrypted. Review repository assignments after saving.'),
+    btn('profiles','Cancel')+btn('reviewMerge','Review merge','primary',index));
+  const fill=()=>{
+    const other=d.accounts[+value('mergeOther')],pair=[c,other];
+    const selector=(id,label,options)=>'<label class="field">'+E(label)+'<select id="'+id+'">'+opts(options)+'</select></label>';
+    const authors=pair.map(x=>({...identityOf(x),from:x.label}));
+    for(const r of d.copies.filter(x=>x.kind==='phone'&&c.kind==='phone'&&(!x.account||pair.includes(x.saved)))){
+      const p=load('profile.'+r.key,null);
+      if(p?.author&&p?.email)authors.push({...p,from:'Phone author · '+r.path});
+    }
+    $('mergeFields').innerHTML=field('mergeLabel','New connection name',(c.label+' combined').slice(0,60))+
+      selector('mergeCredential','Use token from',pair.map((x,i)=>[i,x.label+' · @'+x.login]))+
+      selector('mergeAuthor','Author name from',authors.map(x=>[x.author,x.from+' · '+x.author]))+
+      selector('mergeEmail','Commit email from',authors.map(x=>[x.email,x.from+' · '+x.email]))+
+      small('Token permissions follow the selected token. The login and numeric ID must match.');
+  };
+  $('mergeOther').onchange=fill;fill();
+}
+function reviewMerge(i){
+  const d=directoryState,x=d.accounts[i],y=d.accounts[+value('mergeOther')],token=[x,y][+value('mergeCredential')];
+  required(matchesLogin(x,y)&&x.kind===y.kind&&x!==y,'Verify matching connections.');
+  const spec={primary:x.id,secondary:y.id,credential:token.id,label:value('mergeLabel').trim(),author:value('mergeAuthor'),email:value('mergeEmail'),
+    firstRevision:x.revision,secondRevision:y.revision};
+  required(spec.label&&spec.author&&spec.email,'Check the label, name and email.');
+  mergeDraft={spec,x,y,ctx:d.ctx};
+  dialog('Confirm new profile',row(spec.label,'@'+x.login+' · '+keys[x.kind])+row('Token from',token.label)+
+    row('Commit as',spec.author+' <'+spec.email+'>')+small('Current assignments and both originals remain available.')+
+    check('collapseMerged','Collapse the originals in the profile list',false),
+    btn('profiles','Cancel')+btn('finishMerge','Save & select repositories','primary'));
+}
+async function finishMerge(){
+  const {spec,x,y,ctx}=mergeDraft;
+  const fresh=x.kind==='phone'?await rpc('mergeAccounts',spec):await apiAt(ctx,'sync/merge-profiles',spec);
+  if($('collapseMerged').checked)for(const c of [x,y])save('foldProfile.'+connectionKey(c),true);
+  await accountsView('');
+  const d=directoryState,i=d.accounts.findIndex(c=>c.kind===x.kind&&c.id===fresh.id);
+  required(i>=0,'Profile saved. Refresh to see it.');
+  assignDialog(i);
+  for(const {r,i,reason} of d.rows)if(!reason&&r.kind===x.kind&&[x.id,y.id].includes(r.account))$('copy-'+i).checked=true;
+  refreshAssignment();
+  notify('Combined profile saved. Review repository replacements.');
 }
 async function applyAssignments(){
-  const d=directoryState,c=d.accounts[d.index],useIdentity=$('applyAuthor')?.checked,p=identityOf(c);
-  const items=d.copies.filter((r,i)=>$('copy-'+i)?.checked);
+  const d=directoryState,c=d.accounts[d.index],useIdentity=d.options.author,p=identityOf(c);
+  const items=d.pending.map(x=>x.r);
   required(items.length,'Choose at least one working copy.');
   const results=[];
   for(const r of items){
@@ -981,22 +1190,24 @@ async function applyAssignments(){
     try{
       required(c.kind===r.kind,'Choose a matching location.');
       if(r.kind==='phone'){
-        await rpc('useAccount',{workspace:r.site,project:r.path,account:c.id,previous:r.account});
-        applied=true;
+        if(d.options.auth)await rpc('useAccount',{workspace:r.site,project:r.path,account:c.id,previous:r.account,revisionId:c.revision});
+        applied=d.options.auth;
         if(useIdentity)save('profile.'+r.key,p);
       }else{
         required(active()&&same(server,d.ctx),'Server changed. Review again.');
         const ctx={...d.ctx,active:r.path};
-        if(ctx.copyVersion)await apiAt(ctx,'sync/assign-profile',{...r.t,expectedRepo:r.path,connectionId:c.id,previous:r.account,revision:c.revision});
-        else await apiAt(ctx,'sync/prefer-connection',{expectedRepo:r.path,connectionId:c.id,previous:r.account});
-        applied=true;
+        if(d.options.auth&&ctx.copyVersion)await apiAt(ctx,'sync/assign-profile',{...r.t,expectedRepo:r.path,connectionId:c.id,previous:r.account,revision:c.revision});
+        else if(d.options.auth)await apiAt(ctx,'sync/prefer-connection',{expectedRepo:r.path,connectionId:c.id,previous:r.account});
+        applied=d.options.auth;
         if(useIdentity)await apiAt(ctx,'sync/identity',{expectedRepo:r.path,name:p.author,email:p.email,scope:'repo'});
       }
       overview.delete(r.key);
-      results.push(row(r.path,'Saved · '+c.label+(useIdentity?' · author updated':'')));
+      results.push(row(r.path,(d.options.auth?'Saved · '+c.label:'Kept login')+(useIdentity?' · author updated':'')));
     }catch(e){results.push(row(r.path,(applied?'Account saved. Check author. ':'Unchanged. ')+e.message));}
   }
   githubCheck=0;
+  if(d.options.phone)save('defaultPhone',d.chosen.phone.id);
+  if(d.options.server)save('defaultServer.'+number,d.chosen.server.id);
   await reload();dialog('Assignment results',results.join(''),btn('profiles','Accounts')+btn('close','Done','primary'));
 }
 function newToken(){
@@ -1234,6 +1445,17 @@ async function reload(read=true){
     }else{
       if(['home','git','files','sync'].includes(current)&&isPhone()&&ready()&&(read||!summary)){
         summary=await rpc('summary',phoneRef(selected.path,null));
+        const queue=stopped();
+        for(const path of queue){
+          const f=summary.files.find(x=>x.path===path&&x.tracked);
+          if(!f){queue.delete(path);continue;}
+          const old=summary.changes.find(x=>x.path===path);
+          if(!old&&summary.ignored.some(x=>x.path===path))continue;
+          const row=old||{path,integrity:{prior:f.size}};
+          Object.assign(row,{stop:true,kind:'Remove',size:0,integrity:{...row.integrity,issue:'removed',version:'remove-'+summary.head}});
+          if(!old)summary.changes.push(row);
+        }
+        save('stop.'+decisionKey(),[...queue]);
         if(summary.upstream){summary.ref=summary.upstream;summary.last=summary.tip;summary.link.localBranch=summary.branch;}
         if(['git','sync'].includes(current))phoneProfiles=await rpc('accounts');
       }
@@ -1255,7 +1477,7 @@ async function reload(read=true){
     const item=overview.get(ident())||{};
     overview.set(ident(),{...item,changes:summary.changes.length});
   }
-  page.innerHTML='<section>'+((ready()&&['git','sync','files','home'].includes(current))?toolStrip():'')+html+'</section>';
+  page.innerHTML='<section>'+((ready()&&['files','home'].includes(current))?toolStrip():'')+(ready()&&isPhone()&&summary?.recovery?hint(summary.recovery,true)+actions(btn('workbench','Review backups','','recovery'),btn('ackRecovery','Mark reviewed')):'')+html+'</section>';
   if(current==='repos'&&$('repoFilter')){$('repoFilter').value=filter;LC.layout(page.firstElementChild,'repos');}
   if(current==='git'&&isPhone())updatePicks();
   if(current==='settings')colours.wire();
@@ -1284,6 +1506,7 @@ async function navigate(key){
 let themeContext;
 async function act(name,arg){
   if(name==='svc-account')return accountsView();
+  if(name==='svc-clone'&&!arg)arg=load('defaultServer.'+number,'');
   if(name.startsWith('svc-')){
     if(['svc-clone','svc-new','svc-account'].includes(name))svc=service({...server});
     const result=await svc.action(name,arg);
@@ -1335,6 +1558,17 @@ async function act(name,arg){
     case 'phoneAccounts':return accountsView(arg?keyOf({kind:'phone',site:dir.workspace,path:arg}):ident());
     case 'copyProfile':return accountsView(arg);
     case 'advancedAccounts':close();return enterPanel('accounts');
+    case 'reviewAssignments':return reviewAssignments();
+    case 'serverCompare':return workbench('compare',arg);
+    case 'fileHistory':return workbench('history',changeRows()[+arg].path);
+    case 'fileCompare':return workbench('compare',changeRows()[+arg].path);
+    case 'mergeStart':return mergeStart(+arg);
+    case 'reviewMerge':return reviewMerge(+arg);
+    case 'finishMerge':return finishMerge();
+    case 'foldProfile':{
+      const key='foldProfile.'+connectionKey(directoryState.accounts[+arg]);save(key,!load(key,false));return accountsView();
+    }
+    case 'assignBulk':return refreshAssignment(arg);
     case 'assign':return assignDialog(+arg);
     case 'assignCopy':directoryState.single=arg;return assignDialog(-1,arg);
     case 'assignSingle':return assignDialog(+arg,directoryState.single);
@@ -1433,23 +1667,34 @@ async function act(name,arg){
     case 'all':case 'none':
       (modal.open?modal:page).querySelectorAll('.pick').forEach(c=>{if(name==='none'||!c.hasAttribute('data-ignored'))c.checked=name==='all';});if(!modal.open)updatePicks();return;
     case 'phoneReview':return phoneReview(summary.changes).open();
-    case 'commit':{
+    case 'ackRecovery':await rpc('ackRecovery',{...phoneRef(),notice:summary.recovery});return reload();
+    case 'toggleFile':{
+      const box=page.querySelector('.pick[value="'+Number(arg)+'"]');box.checked=!box.checked;return updatePicks();
+    }
+    case 'decision':return decidePhone(arg);
+    case 'syncCommit':case 'syncPush':
+      await navigate('git');return act(name==='syncPush'?'commitThenPush':'commitThenPull');
+    case 'commitThenPush':case 'commitThenPull':case 'commit':{
       const paths=picks(page,changeRows());required(paths.length,'Select files to commit.');
-      return dialog('Commit on '+summary.branch,small(locationText())+field('message','Commit message')+profile()+'<details><summary>'+paths.length+' files selected</summary>'+paths.map(p=>row(p)).join('')+'</details>',
-        (only(ident())?'':btn('commitPush','Commit & review push'))+btn('makeCommit',changeRows().some(r=>r.ignored&&paths.includes(r.path))?'Review ignore override':'Commit '+paths.length+' files','primary'));
+      const stoppedFiles=paths.filter(x=>stopped().has(x));
+      return dialog('Commit on '+summary.branch,(stoppedFiles.length?hint('Remove from tracking, keep on disk · '+stoppedFiles.join(', '),true):'')+small(locationText())+field('message','Commit message')+profile()+'<details><summary>'+paths.length+' files selected</summary>'+paths.map(p=>row(p)).join('')+'</details>',
+        (name==='commitThenPull'?btn('commitPull','Commit & review rebase','primary'):only(ident())?'':btn('commitPush','Commit & review push',name==='commitThenPush'?'primary':''))+btn('makeCommit',changeRows().some(r=>r.ignored&&paths.includes(r.path))?'Review ignore override':'Commit '+paths.length+' files','primary'));
     }
     case 'ignoreNext':return pendingOverride?.();
-    case 'commitPush':case 'makeCommit':{
+    case 'commitPull':case 'commitPush':case 'makeCommit':{
       const fields={...phoneRef(),...readProfile(),message:value('message').trim(),paths:picks(page,changeRows())};
       required(fields.message,'Enter a commit message.');
       const marked=new Set(fields.paths);
+      fields.untrack=fields.paths.filter(x=>stopped().has(x));
       fields.integrityConfirm=await phoneReview(changeRows().filter(r=>marked.has(r.path)),null,'Commit').open();
       if(fields.integrityConfirm===false)return;
       return confirmIgnored(changeRows(),fields,'Commit on '+summary.branch,async reviewed=>{
         const sha=await rpc('commit',reviewed);
+        save('stop.'+decisionKey(),[...stopped()].filter(x=>!marked.has(x)));
         const local=only(ident())||!summary.remote;
         overview.set(ident(),{changes:0,sync:local?'':'Review phone changes for GitHub'});
-        close();await navigate(name==='commitPush'?'sync':local?'git':'sync');
+        close();await navigate(name!=='makeCommit'?'sync':local?'git':'sync');
+        if(name==='commitPull'){notify('Committed '+short(sha)+' locally.');return gitDialog('rebase');}
         if(name==='commitPush'){notify('Committed '+short(sha)+' locally.');return gitDialog('push');}
         return notify('Committed '+short(sha)+' on this phone.'+(local?'':' Review Sync before publishing.'));
       });
@@ -1556,6 +1801,8 @@ function updatePicks(){
   const node=page.querySelector('.pick')?.closest('details:not(.ignore-list)')?.querySelector('summary');
   if(node)node.textContent='Review files · '+n+' selected · '+summary.ignored.length+' ignored';
   commit.disabled=!n;
+  const push=page.querySelector('[data-act=commitThenPush]');if(push)push.disabled=!n;
+  rememberSelection();
 }
 document.addEventListener('input',e=>{
   if(e.target.matches('#page .pick')&&current==='git')updatePicks();

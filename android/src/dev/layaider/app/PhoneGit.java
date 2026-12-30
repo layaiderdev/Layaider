@@ -524,6 +524,73 @@ final class PhoneGit {
         return tree(checkedId(readRef(stashRef(label))));
     }
 
+    // Three-way replay of pending edits. Never restore a whole stale checkout on a new tip.
+    static Map<String,byte[]> replay(Map<String,byte[]> base,Map<String,byte[]> edits,Map<String,byte[]> onto)throws IOException{
+        Map<String,byte[]> out=new TreeMap<>(onto);
+        Set<String> paths=new TreeSet<>(base.keySet());paths.addAll(edits.keySet());
+        List<String> conflicts=new ArrayList<>();
+        for(String path:paths){
+            byte[] before=base.get(path),ours=edits.get(path),now=onto.get(path);
+            if(Arrays.equals(before,ours)||Arrays.equals(now,ours))continue;
+            if(!Arrays.equals(before,now)){conflicts.add(path);continue;}
+            if(ours==null)out.remove(path);else out.put(path,ours);
+        }
+        if(!conflicts.isEmpty())throw new IOException("Overlapping changes at "+String.join(", ",conflicts)+". No checkout applied. Compare these files or resolve on the server.");
+        WorkspaceFiles.validateAll(out);
+        return out;
+    }
+
+    Map<String,byte[]> restoreEdits(String label)throws Exception{
+        String id=checkedId(readRef(stashRef(label)));
+        List<String> parents=revision(id).parents;
+        return replay(parents.isEmpty()?Collections.emptyMap():tree(parents.get(0)),tree(id),tree("HEAD"));
+    }
+
+    // Build loose objects for review without advancing any ref. Preserve original author and message.
+    String rebasePreview(String tip,String current,String name,String email)throws Exception{
+        if(current.isEmpty())return tip;
+        String base=mergeBase(current,tip),id=current;
+        if(base.equals(tip))return current;
+        List<String> chain=new ArrayList<>();
+        while(!id.equals(base)){
+            Revision c=revision(id);
+            if(c.parents.size()!=1||chain.size()>=250)throw new IOException("Use server rebase for merges or more than 250 outgoing commits.");
+            chain.add(id);id=c.parents.get(0);
+        }
+        Collections.reverse(chain);
+        String next=tip;
+        for(String original:chain){
+            String parent=revision(original).parents.get(0);
+            Map<String,byte[]> result=combine(parent,next,original);
+            Set<String> modes=executables(next),old=executables(parent),ours=executables(original);
+            for(String path:result.keySet())if(ours.contains(path)!=old.contains(path)){
+                if(ours.contains(path))modes.add(path);else modes.remove(path);
+            }
+            String data=text(read(original,"commit"));
+            int split=data.indexOf("\n\n");
+            String author=null;
+            for(String line:data.substring(0,split).split("\n")){
+                if(line.startsWith("author "))author=line;
+                if(line.startsWith("gpgsig")||line.startsWith("encoding "))throw new IOException("Use desktop Git to review signed or encoded commits before rebasing.");
+            }
+            if(author==null||author.contains("\r")||author.indexOf(0)>=0)throw new IOException("Invalid author.");
+            if(name==null||name.trim().isEmpty()||name.length()>200||!name.matches("[^<>\\p{Cntrl}]+")||
+                    email==null||!email.matches("[^<>\\s@\\p{Cntrl}]+@[^<>\\s@\\p{Cntrl}]+"))throw new IOException("Enter your committer name and email.");
+            String committer=name.trim()+" <"+email+"> "+System.currentTimeMillis()/1000+" +0000";
+            next=put("commit",utf8("tree "+snapshot(result,modes)+"\nparent "+next+"\n"+author+"\ncommitter "+committer+data.substring(split)));
+        }
+        return next;
+    }
+
+    void moveReviewed(String expected,String next,String local)throws Exception{
+        synchronized(LOCK){
+            checkHead(expected);
+            if(!branch().equals(local)||expected.isEmpty())throw new IOException("Branch changed. Review again.");
+            revision(checkedId(next));
+            update(HEADS+validBranch(local),next);
+        }
+    }
+
     void dropStash(String label,String expectedHead) throws IOException {
         synchronized (LOCK) {
             checkHead(expectedHead);

@@ -1,4 +1,13 @@
-# Layaider on Android · 2026.12.30.1
+# Layaider on Android · 2026.12.30.2
+
+### Review, sync and combine connections
+
+Git starts with the selected changes and commit message. Expand **Review files** to leave edits for later or ignore new files. Open the file options for history, stash and recovery. Leaving a file keeps it on disk. An existing staged change stays staged until you unstage it on the server. Review the staged set before committing.
+
+**Push commits** publishes committed history only. Save pending edits with a commit before relying on GitHub as a backup. **Safe rebase** saves pending work locally before replaying commits. A phone rebase requires linear, supported history and stops on conflicting file changes. On a server, resolve or abort any paused rebase before restoring the retained stash. Check the result before removing backups.
+
+Under **Connections**, expand **Repositories & profile** and **All connection options** to review a merge. Verify older connections once if their numeric GitHub ID is missing. Two matching phone connections can then be combined offline. Server HTTPS profiles require token verification. Choose the token, author name and email independently. Review the new profile and then select the repositories to reassign. Both original profiles remain available. Remove or revoke unused credentials separately when satisfied.
+
 
 ## Accounts and working copies
 
@@ -37,7 +46,7 @@ Back up the original checkout including its Git metadata. Export both a ZIP and 
 Phone Git starts on `main`. Select changed files, check the author name and email, enter a message and commit. Unselected changes stay pending. You can inspect recent history, create a branch from the current commit, switch branches and merge.
 
 - Commit or stash pending changes before switching, merging or restoring a stash. Review the full file list. These actions can replace or remove working files.
-- A named stash saves the eligible working files and returns them to the committed state. Restoring a stash applies its whole snapshot. Check the current branch first, especially if you have made more commits since saving it.
+- A named stash saves the eligible working files and returns them to the committed state. Restoring a stash replays the edits against the current commit. Overlapping changes stop the restore before checkout.
 - Merges support fast-forwards and simple three-way merges by file. Different edits to the same file stop the merge, even on separate lines. Resolve conflicts with desktop Git if needed.
 
 ## Save both backups
@@ -70,7 +79,7 @@ Check the files and history before retiring the old copy. Compare your working Z
 
 1. Open **Sync** and select the connection and branch. Leave the branch blank for the GitHub default. Confirm **Fetch** to save the target and comparison. **Create private repository** requires a separate confirmation. GitHub permissions and branch rules still apply.
 2. **Pull** applies a clean fast-forward. Save or stash uncommitted edits first. A pre-pull branch protects existing commits. **Merge** supports divergent related histories with non-conflicting file changes. Use desktop Git for conflicts or complex histories.
-3. Use **Git** to commit selected changes. Untracked files follow the working .gitignore. **Commit & review push** makes the commit immediately and opens a separate publication review. Cancelling publication leaves the commit on the phone.
+3. Use **Git** to commit selected changes. Untracked files follow the working .gitignore. **Commit & push** makes the commit immediately and opens a separate publication review. Cancelling publication leaves the commit on the phone.
 4. **Push commits** sends the reviewed branch history, including earlier versions and deletions. Check the account, destination and outgoing commits. Protected paths in outgoing history require extra confirmation. Never publish secrets. There is no force push. If confirmation times out, fetch before retrying.
 5. Use **File exchange · legacy** only for a selective file transfer. It can create a separate GitHub commit and requires another fetch.
 
@@ -78,7 +87,7 @@ Git objects live in app storage. The GitHub transport fetches one branch with it
 
 ## Connect the optional server
 
-Use the matching **2026.12.30.1** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
+Use the matching **2026.12.30.2** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
 
 **Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 

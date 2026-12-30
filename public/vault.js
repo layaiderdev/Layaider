@@ -256,7 +256,7 @@ async function connection(op,fields={}){
  if(op==='list')return {items:await phone().call('accounts')};
  if(op==='export')return phone().call('vaultExport',{account:id});
  if(op==='verify')return phone().call('vaultVerify',item);
- if(op==='restore')return phone().call('saveAccount',{account:'',token:item.token,label:item.label,expectedId:item.githubId});
+ if(op==='restore')return phone().call('saveAccount',{account:'',token:item.token,label:item.label,author:item.name,email:item.email,expectedId:item.githubId});
 }
 async function backupCredential(item){
  if(!item.login||!item.token||!item.githubId)fail('Missing verified GitHub identity.');

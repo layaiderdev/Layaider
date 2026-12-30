@@ -46,7 +46,7 @@ final class ConnectionVault {
         return new JSONObject(prefs.getString(id,""));
     }
     private JSONObject metadata(String id,JSONObject r) throws Exception {
-        return new JSONObject().put("id",id).put("login",r.getString("login")).put("label",r.getString("label")).put("githubId",r.optString("githubId","")).put("name",r.optString("name",""));
+        return new JSONObject().put("id",id).put("login",r.getString("login")).put("label",r.getString("label")).put("githubId",r.optString("githubId","")).put("name",r.optString("author",r.optString("name",""))).put("email",r.optString("email","")).put("revision",r.optString("revision","legacy:"+id)).put("hasToken",true);
     }
     JSONObject profile(String id) throws Exception {
         return metadata(id,record(id));
@@ -71,7 +71,21 @@ final class ConnectionVault {
             if(!other.equals(id)&&record(other).getString("label").equalsIgnoreCase(label))
                 throw new IOException("Name this connection separately or select the saved connection to replace its token.");
         if(id.isEmpty()) id=UUID.randomUUID().toString();
-        JSONObject r=new JSONObject().put("login",login).put("label",label).put("githubId",u.getString("githubId")).put("name",u.optString("name",""));
+        JSONObject old=recordOrEmpty(id);
+        if(old.has("githubId")&&!old.getString("githubId").equals(u.getString("githubId")))throw new IOException("The GitHub account ID changed.");
+        JSONObject r=new JSONObject().put("revision",UUID.randomUUID().toString()).put("login",login).put("label",label).put("githubId",u.getString("githubId")).put("name",u.optString("name",""));
+        for(String k:new String[]{"author","email"})if(old.has(k))r.put(k,old.get(k));
+        if(a.has("expectedId")&&!prefs.contains(id)){
+            String author=a.optString("author","").trim(),email=a.optString("email","").trim();
+            if(author.matches("[^<>\\p{Cntrl}]{1,120}"))r.put("author",author);
+            if(email.matches("[^<>\\s@\\p{Cntrl}]+@[^<>\\s@\\p{Cntrl}]+"))r.put("email",email);
+        }
+        return encrypt(id,login,token,r);
+    }
+    private JSONObject recordOrEmpty(String id)throws Exception{
+        return prefs.contains(id)?record(id):new JSONObject();
+    }
+    private JSONObject encrypt(String id,String login,String token,JSONObject r)throws Exception{
         try {
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE,key(true));
@@ -84,13 +98,32 @@ final class ConnectionVault {
         }
         return metadata(id,r);
     }
+    // Derive a new local profile, keeping both originals available for rollback.
+    JSONObject merge(JSONObject a)throws Exception{
+        String left=a.getString("primary"),right=a.getString("secondary"),source=a.getString("credential");
+        JSONObject x=profile(left),y=profile(right);
+        if(left.equals(right)||!(left.equals(source)||right.equals(source))||
+            !x.getString("revision").equals(a.getString("firstRevision"))||!y.getString("revision").equals(a.getString("secondRevision")))
+            throw new IOException("Accounts changed. Review again.");
+        String uid=x.getString("githubId");
+        if(uid.isEmpty()||!uid.equals(y.getString("githubId")))throw new IOException("Verify both connections for the same GitHub login first.");
+        String label=a.getString("label").trim(),author=a.getString("author").trim(),email=a.getString("email").trim();
+        if(label.isEmpty()||label.length()>60||author.isEmpty()||author.length()>120||author.matches(".*[<>\\p{Cntrl}].*")||
+            !email.matches("[^<>\\s@\\p{Cntrl}]+@[^<>\\s@\\p{Cntrl}]+"))throw new IOException("Check label, name and email.");
+        for(String id:prefs.getAll().keySet())if(profile(id).getString("label").equalsIgnoreCase(label))throw new IOException("Use a new label to keep your original profiles.");
+        JSONObject c=record(source);
+        String login=c.getString("login"),token=unlock(source,c);
+        JSONObject merged=new JSONObject().put("githubId",uid).put("login",login).put("label",label).put("author",author)
+            .put("email",email).put("revision",UUID.randomUUID().toString());
+        return encrypt(UUID.randomUUID().toString(),login,token,merged);
+    }
     JSONObject verify(String id) throws Exception {
         JSONObject r=record(id);
         JSONObject u=new Hub("layaiderdev/Layaider","",unlock(id,r)).verifiedUser();
         if(!r.getString("login").equalsIgnoreCase(u.getString("login"))||
            !r.optString("githubId",u.getString("githubId")).equals(u.getString("githubId")))
             throw new IOException("GitHub account changed. Review this connection.");
-        r.put("githubId",u.getString("githubId")).put("name",u.optString("name",""));
+        r.put("revision",UUID.randomUUID().toString()).put("githubId",u.getString("githubId")).put("name",u.optString("name",""));
         if(!prefs.edit().putString(id,r.toString()).commit())throw new IOException("Could not save verified profile.");
         return metadata(id,r);
     }
@@ -99,7 +132,7 @@ final class ConnectionVault {
         String token=unlock(id,r);
         JSONObject u=new Hub("layaiderdev/Layaider","",token).verifiedUser();
         if(!expected.equalsIgnoreCase(u.getString("login")))throw new IOException("Check the GitHub identity.");
-        return u.put("token",token).put("label",r.getString("label"));
+        return u.put("token",token).put("label",r.getString("label")).put("name",r.optString("author",u.optString("name",""))).put("email",r.optString("email",""));
     }
     private String unlock(String id,JSONObject r) throws Exception {
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");

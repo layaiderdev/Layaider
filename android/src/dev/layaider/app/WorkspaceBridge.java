@@ -403,7 +403,7 @@ final class WorkspaceBridge {
             .put("priorCount",base.size()).put("priorBytes",bytes(base)).put("revision",stamp(files)).put("changes",normal).put("ignored",ignored);
         JSONArray items=new JSONArray(),log=new JSONArray();
         for(String path:files.keySet())items.put(new JSONObject().put("path",path).put("size",files.get(path).length)
-                .put("excluded",!rules.reason(path,base.keySet()).isEmpty()));
+                .put("tracked",base.containsKey(path)).put("excluded",!rules.reason(path,base.keySet()).isEmpty()));
         for(String[] row:g.history(50)) log.put(new JSONArray(Arrays.asList(row)));
         String prefix=key()+name+"|";
         if(settings.getBoolean(prefix+"tracked",false)){
@@ -415,7 +415,7 @@ final class WorkspaceBridge {
                 value.put("upstream",binding.substring(0,split)).put("tip",tip).put("ahead",counts[0]).put("behind",counts[1]);
             }
         }
-        return value.put("files",items).put("history",log).put("remote",settings.getString(prefix+"repo",""))
+        return value.put("recovery",settings.getString(prefix+"recovery","")).put("files",items).put("history",log).put("remote",settings.getString(prefix+"repo",""))
             .put("account",settings.getString(prefix+"account","")).put("ref",settings.getString(prefix+"branch","")).put("last",settings.getString(prefix+"head",""));
     }
     private void remember(String name,Plan reviewed,String head){
@@ -444,11 +444,14 @@ final class WorkspaceBridge {
                 throw new IOException("Git review expired. Review again.");
         }else gitTicket=null;
         String action=a.getString("action"),project=WorkspaceFiles.projectName(a.getString("project"));
-        if(!action.matches("clone|fetch|pull|merge|push"))throw new IOException("Unknown Git operation.");
+        if(!action.matches("clone|fetch|pull|merge|push|rebase|park|replace"))throw new IOException("Unknown Git operation.");
         boolean clone=action.equals("clone"),push=action.equals("push"),merge=action.equals("merge");
-        boolean checkout=merge||action.equals("pull");
+        boolean rebase=action.equals("rebase"),park=action.equals("park"),replace=action.equals("replace");
+        boolean checkout=merge||rebase||park||replace||action.equals("pull");
         String source=a.optString("source",""),account=a.optString("account","");
         if(!source.isEmpty())source=WorkspaceFiles.projectName(source);
+        boolean checkpoint=push&&a.optBoolean("checkpoint");
+        if(checkpoint&&a.optString("ref","").isEmpty())throw new IOException("Enter the backup branch.");
         if(push&&account.isEmpty())throw new IOException("Select a GitHub connection to push.");
         if(clone){
             for(String name:repo.folders())if(name.equalsIgnoreCase(project))throw new IOException("Choose a new phone folder. Existing folders are never replaced.");
@@ -467,6 +470,8 @@ final class WorkspaceBridge {
             throw new IOException("GitHub login changed. Verify the connection.");
         if(info.repo.equalsIgnoreCase(link.getString("remote"))&&!link.getString("repoId").isEmpty()&&!info.repoId.equals(link.getString("repoId")))
             throw new IOException("This GitHub name now points to a different repository. Review and unlink the old target first.");
+        if(checkpoint&&info.repoId.equals(link.optString("repoId"))&&info.branch.equals(link.optString("ref")))
+            throw new IOException("Choose a separate backup branch or use Push commits.");
         GitWire wire=hub.wire();
         if(!clone&&settings.getBoolean(key()+project+"|tracked",false)&&
                 !settings.getString(key()+project+"|repoId","").equals(info.repoId)&&!action.equals("fetch"))
@@ -479,19 +484,30 @@ final class WorkspaceBridge {
         int[] count=g.counts(tip);
         if(push&&(local.isEmpty()||count[1]>0||local.equals(tip)))
             throw new IOException(local.isEmpty()?"Make a commit first.":local.equals(tip)?"Already up to date.":"Push blocked. Fetch and reconcile GitHub history first. Use a sibling clone for unrelated histories.");
-        if(checkout&&(tip.isEmpty()||count[1]==0))throw new IOException("No new remote commits to pull.");
-        if(checkout&&count[0]>0&&!merge)throw new IOException("Histories diverged. Review a merge or clone alongside.");
+        if(checkout&&(tip.isEmpty()||!replace&&count[1]==0))throw new IOException("No new remote commits to pull.");
+        if(checkout&&count[0]>0&&!merge&&!rebase&&!replace)throw new IOException("Histories diverged. Review Safe rebase or Merge.");
         if(merge&&(count[2]==0||count[0]==0))throw new IOException("Merge needs divergent, related histories. Use Pull or clone alongside.");
         Map<String,byte[]> base=g.tree("HEAD"),remote=tip.isEmpty()?new TreeMap<>():g.tree(tip);
-        Map<String,byte[]> next=merge?g.combine(g.mergeBase(local,tip),local,tip):new TreeMap<>(remote);
+        String target=tip;
+        if(rebase){
+            if(count[0]>0&&count[2]==0)throw new IOException("Unrelated history. Clone alongside.");
+            target=apply?a.getString("rebased"):g.rebasePreview(tip,local,a.optString("author",""),a.optString("email",""));
+        }
+        Map<String,byte[]> next=merge?g.combine(g.mergeBase(local,tip),local,tip):rebase?g.tree(target):new TreeMap<>(remote);
         if((checkout||clone)&&safe(next).size()!=next.size())throw new IOException("Checkout includes protected paths. Inspect this repository using server Git.");
+        Map<String,byte[]> pending=new TreeMap<>(files),excluded=new TreeMap<>();
+        boolean dirty=false;
         if(checkout){
             PhoneIgnore ignore=new PhoneIgnore(files);
-            for(String path:base.keySet())if(!Arrays.equals(base.get(path),files.get(path)))throw new IOException("Commit or stash local changes first.");
-            for(String path:files.keySet())if(!base.containsKey(path)){
-                if(next.containsKey(path)||ignore.reason(path,base.keySet()).isEmpty())throw new IOException("Move, commit or stash untracked file first: "+path);
-                next.put(path,files.get(path));
+            for(String path:files.keySet())if(!base.containsKey(path)&&!ignore.reason(path,base.keySet()).isEmpty()){
+                if(next.containsKey(path))throw new IOException("Move the ignored file first: "+path);
+                excluded.put(path,pending.remove(path));
             }
+            dirty=!WorkspaceFiles.equal(base,pending);
+            if(dirty&&safe(pending).size()!=pending.size())throw new IOException("Review protected tracked paths before stashing.");
+            if(dirty&&rebase)next=PhoneGit.replay(base,pending,next);
+            else if(dirty&&!park&&!replace)throw new IOException("Choose Safe rebase to retain pending work, or Stash & pull.");
+            next.putAll(excluded);
         }
         if(clone&&!source.isEmpty()){
             PhoneIgnore rules=new PhoneIgnore(overlay);
@@ -505,10 +521,10 @@ final class WorkspaceBridge {
             JSONArray outgoing=new JSONArray(),incoming=new JSONArray();
             if(count[0]>0)for(String[] row:g.historyBetween(local,tip,50))outgoing.put(new JSONArray(Arrays.asList(row)));
             if(count[1]>0)for(String[] row:g.historyBetween(tip,local,50))incoming.put(new JSONArray(Arrays.asList(row)));
-            gitTicket=a.put("signature",signature).put("ticket",ticket).put("expires",System.currentTimeMillis()+600000)
+            gitTicket=a.put("rebased",target).put("signature",signature).put("ticket",ticket).put("expires",System.currentTimeMillis()+600000)
                 .put("repoId",info.repoId).put("target",info.branch).put("tip",tip).put("login",info.user)
                 .put("sensitive",protectedPaths.length()>0);
-            return new JSONObject().put("ticket",ticket).put("remote",info.repo).put("repoId",info.repoId)
+            return new JSONObject().put("ticket",ticket).put("dirty",dirty).put("remote",info.repo).put("repoId",info.repoId)
                 .put("branch",info.branch).put("localBranch",local.isEmpty()?info.branch:branch).put("login",info.user)
                 .put("head",local).put("tip",tip).put("ahead",count[0]).put("behind",count[1]).put("common",count[2])
                 .put("files",diff).put("incoming",incoming).put("outgoing",outgoing).put("overlay",changes(remote,next,true)).put("protected",protectedPaths);
@@ -520,10 +536,16 @@ final class WorkspaceBridge {
             newProject(a,repo,project,next);
             g.fastForward(local,tip,info.branch);
         }else if(checkout){
-            if(!local.isEmpty())g.branchAt("backup/pre-pull-"+System.currentTimeMillis(),local,local);
+            if(replace&&!ticketMatches(request,info.repo))throw new IOException("Confirm the destination before replacing local work.");
+            String stamp=Long.toString(System.currentTimeMillis());
+            if(!local.isEmpty())g.branchAt("backup/pre-pull-"+stamp,local,local);
+            if(dirty)g.stash("Before "+action+" "+stamp,pending,"Layaider backup","backup@localhost",local);
+            if(!settings.edit().putString(key()+project+"|recovery","Check "+action+" on "+branch+" against "+target+". See backups and stashes from "+stamp+".").commit())
+                throw new IOException("Cannot save recovery details.");
             repo.checkout(project,files,next);
             try{
                 if(merge)g.merge(tip,"Merge "+info.repo+" "+info.branch,a.getString("author"),a.getString("email"),local);
+                else if((rebase||replace)&&!local.isEmpty())g.moveReviewed(local,target,branch);
                 else g.fastForward(local,tip,local.isEmpty()?info.branch:branch);
             }catch(Exception failure){
                 repo.checkout(project,next,files);throw failure;
@@ -532,13 +554,64 @@ final class WorkspaceBridge {
         g.track(info.repoId,info.branch,tip);
         String k=key()+project+"|";
         String localName=g.branch();
-        if(!settings.edit().putString(k+"upstream|"+info.repoId+"|"+localName,info.branch+"|"+tip)
+        if(checkpoint)return new JSONObject().put("remote",info.repo).put("ref",info.branch).put("last",tip);
+        SharedPreferences.Editor prefs=settings.edit();
+        if(checkout)prefs.remove(k+"recovery");
+        if(!prefs.putString(k+"upstream|"+info.repoId+"|"+localName,info.branch+"|"+tip)
             .putString(k+"account",account).putString(k+"repo",info.repo).putString(k+"branch",info.branch)
             .putString(k+"head",tip).putString(k+"repoId",info.repoId).putBoolean(k+"tracked",true)
             .putString(k+"localBranch",g.branch()).commit())throw new IOException("Git completed. Refresh and fetch to restore the link.");
         return linkState(project).put("head",g.head());
     }
     private boolean ticketMatches(JSONObject request,String repo){return repo.equals(request.optString("confirmRemote",""));}
+
+    private JSONObject fileDecision(JSONObject a,RepoFolder repo,String name,PhoneGit g,Map<String,byte[]> files,
+            Map<String,byte[]> working,Map<String,byte[]> base)throws Exception{
+        if(repo.hasGit(name))throw new IOException("Use the server for folders with their own Git index.");
+        String action=a.getString("decision");
+        JSONArray paths=a.getJSONArray("paths");
+        if(paths.length()==0||!action.matches("stash|discard|ignore|untrack|folder|extension"))throw new IOException("Choose files and a valid action.");
+        boolean park=action.matches("stash|discard");
+        Map<String,byte[]> next=new TreeMap<>(files),saved=new TreeMap<>(base);
+        String gi=park?"":WorkspaceFiles.text(files.getOrDefault(".gitignore",new byte[0]));
+        Set<String> rules=new LinkedHashSet<>();
+        for(int i=0;i<paths.length();i++){
+            String path=paths.getString(i);WorkspaceFiles.validate(path);
+            if(park){
+                if(WorkspaceFiles.privatePath(path)||Arrays.equals(base.get(path),working.get(path)))
+                    throw new IOException("Select changed, eligible files only.");
+                if(working.containsKey(path))saved.put(path,working.get(path));else saved.remove(path);
+                if(base.containsKey(path))next.put(path,base.get(path));else next.remove(path);
+            }else{
+                if(path.equals(".gitignore")||!files.containsKey(path)||base.containsKey(path)!=action.equals("untrack"))
+                    throw new IOException("Ignore new files only. Use Stop tracking for tracked files.");
+                String literal=path.replace("[","\\[").replace("]","\\]");
+                String entry="/"+literal;
+                if(action.equals("folder")){
+                    int pos=literal.lastIndexOf('/');
+                    if(pos<0)throw new IOException("Choose a file inside a subfolder.");
+                    entry="/"+literal.substring(0,pos+1);
+                }
+                if(action.equals("extension")){
+                    int dot=literal.lastIndexOf('.');
+                    if(dot<=literal.lastIndexOf('/')+1)throw new IOException("Select a file with an extension.");
+                    entry="*"+literal.substring(dot);
+                }
+                rules.add(entry);
+            }
+        }
+        String label="";
+        if(park){
+            label=action+"-"+System.currentTimeMillis();
+            g.stash(label,saved,"Layaider backup","backup@localhost",g.head());
+        }else{
+            if(!gi.isEmpty()&&!gi.endsWith("\n"))gi+="\n";
+            for(String entry:rules)gi+=entry+"\n";
+            next.put(".gitignore",gi.getBytes(StandardCharsets.UTF_8));
+        }
+        repo.checkout(name,files,next);
+        return new JSONObject().put("stash",label);
+    }
 
     private Object handle(String op,JSONObject a) throws Exception {
         String project=a.optString("project","");
@@ -550,6 +623,7 @@ final class WorkspaceBridge {
             String label=a.optString("label","").trim();
             return who.put("token",token).put("label",label.isEmpty()?who.getString("login"):label.substring(0,Math.min(60,label.length())));
         }
+        if("mergeAccounts".equals(op)){gitTicket=null;plan=null;return accounts.merge(a);}
         if("verifyAccount".equals(op))return accounts.verify(a.getString("account"));
         if("accounts".equals(op))return accounts.list();
         if("saveAccount".equals(op)){gitTicket=null;plan=null;return accounts.save(a);}
@@ -571,13 +645,20 @@ final class WorkspaceBridge {
         if("review".equals(op)){gitTicket=null;return review(a,project);}
         if("pushFile".equals(op)||"apply".equals(op)||"strip".equals(op)||"link".equals(op))return finishPlan(op,a);
         project=WorkspaceFiles.projectName(project);
+        if("ackRecovery".equals(op)){
+            String k=key()+project+"|recovery";
+            if(!settings.getString(k,"").equals(a.getString("notice")))throw new IOException("Recovery state changed.");
+            return settings.edit().remove(k).commit();
+        }
         if("accountFor".equals(op)||"useAccount".equals(op)){
             if(!repo.folders().contains(project))throw new IOException("Select the phone folder again.");
             String slot=key()+project+"|account", before=settings.getString(slot,"");
             if("accountFor".equals(op))return before;
             if(!before.equals(a.getString("previous")))throw new IOException("The connection changed. Choose again.");
             String id=a.getString("account");
-            if(!id.isEmpty())accounts.profile(id); // Check membership without unlocking a token.
+            if(!id.isEmpty()&&a.has("revisionId")&&!accounts.profile(id).getString("revision").equals(a.getString("revisionId")))
+                throw new IOException("Account changed. Review it again.");
+            if(!id.isEmpty())accounts.profile(id);
             plan=null;
             if(!settings.edit().putString(slot,id).commit())throw new IOException("Could not save the phone connection.");
             return true;
@@ -660,6 +741,7 @@ final class WorkspaceBridge {
         PhoneIgnore rules=new PhoneIgnore(files);
         for(String path:files.keySet())if(!base.containsKey(path)&&!rules.reason(path,base.keySet()).isEmpty())working.remove(path);
         String head=g.head(),ref=a.optString("ref",""),author=a.optString("author",""),email=a.optString("email","");
+        if("fileDecision".equals(op))return fileDecision(a,repo,project,g,files,working,base);
         if("reviewFile".equals(op)){
             String path=a.getString("path");WorkspaceFiles.validate(path);
             return new JSONObject().put("previous",preview(base.get(path))).put("current",preview(files.get(path)));
@@ -686,10 +768,17 @@ final class WorkspaceBridge {
         if("commit".equals(op)){
             JSONArray paths=a.getJSONArray("paths");
             Map<String,byte[]> next=new TreeMap<>(base);
+            Set<String> untrack=new HashSet<>();
+            JSONArray removals=a.optJSONArray("untrack");
+            if(removals!=null)for(int i=0;i<removals.length();i++)untrack.add(removals.getString(i));
             for(int i=0;i<paths.length();i++){
                 String path=paths.getString(i);WorkspaceFiles.validate(path);
                 requireOverride(a,path,rules.reason(path,base.keySet()));
-                if(files.containsKey(path)) next.put(path,files.get(path));
+                if(untrack.contains(path)){
+                    if(!base.containsKey(path)||!files.containsKey(path)||rules.reason(path,Collections.emptySet()).isEmpty())
+                        throw new IOException("Review Stop tracking and the ignore rule again.");
+                    next.remove(path);
+                }else if(files.containsKey(path)) next.put(path,files.get(path));
                 else next.remove(path);
             }
             verifyIntegrity(a,base,next,null,a.getString("revision"));
@@ -707,7 +796,7 @@ final class WorkspaceBridge {
             if(action.equals("switch")) p.incoming=g.tree(ref);
             else if(action.equals("merge")) p.incoming=g.mergePreview(ref);
             else if(action.equals("stash")) p.incoming=base;
-            else if(action.equals("restore")) p.incoming=g.stashTree(ref);
+            else if(action.equals("restore")) p.incoming=g.restoreEdits(ref);
             else throw new IOException("Unknown Git operation.");
             p.incoming=new TreeMap<>(p.incoming);
             p.stashFiles=working;

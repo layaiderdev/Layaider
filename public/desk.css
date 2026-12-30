@@ -156,3 +156,26 @@ h1{font-size:1.55rem}
 #page .history p,#modal pre:not(.diff){white-space:pre-wrap;overflow-wrap:anywhere}
 #projectFlyout{position:fixed;z-index:90;max-height:60vh;width:min(320px,91vw);padding:12px;background:var(--surface);box-shadow:0 10px 30px var(--shadow-color);border:1px solid var(--line);border-radius:16px;overflow:auto}
 #projectFlyout button{display:block;text-align:left;overflow-wrap:anywhere;white-space:normal;width:100%;margin:6px 0}
+
+/* Shared disclosure levels for Git, Sync and connection review. */
+.la-summary,.la-fold,.la-fold>div,.la-change,.la-copy,.la-tools{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.la-summary{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:8px var(--pad);margin-bottom:var(--gap)}
+.la-fold{border-top:1px solid var(--line);margin-top:10px}
+.la-fold>summary{cursor:pointer;padding:11px 3px;min-height:44px;font-weight:600;line-height:1.4}
+.la-fold>summary::marker{color:var(--muted)}
+.la-fold>summary:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+.la-fold>div{padding:2px 0 10px}
+.la-fold .la-fold{border:0;border-left:2px solid var(--line);padding-left:12px;margin:6px 0}
+.la-fold .la-fold>summary{font-size:.93rem}
+.la-change,.la-copy,.la-tools{border-bottom:1px solid var(--line);padding:6px 0}
+.la-change .check span,.la-copy .check span{flex:1;min-width:0}
+.la-change .check small,.la-copy .check small{display:block;text-align:left}
+.la-tools .actions,.la-change .actions,.la-summary .actions{gap:5px;flex-wrap:wrap}
+.la-tools button,.la-change button,.la-summary button{min-height:40px;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:560px){
+ .la-fold .la-fold{padding-left:8px}
+ .la-tools button,.la-change button,.la-summary button{min-height:44px}
+ .la-fold .row{flex-wrap:wrap}
+ .la-fold .row .grow{flex-basis:50%}
+ .la-fold .row .right{max-width:100%;flex-shrink:1}
+}
