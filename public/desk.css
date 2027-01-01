@@ -229,3 +229,71 @@ h1{font-size:1.55rem}
  #tools button[data-act=refresh]{display:none}
 }
 @media(max-width:365px){#switcher>svg:first-child{display:none}}
+
+/* Shared workspace, from a narrow WebView to a wide desktop window. */
+html[data-density=comfortable]{--gap:22px;--pad:24px}
+html[data-density=standard]{--gap:14px;--pad:16px}
+html[data-density=compact]{--gap:9px;--pad:12px}
+#routeTitle{line-height:1.2;white-space:nowrap;color:var(--header-text);font-size:1.03rem}
+#switcher{min-width:0;max-width:40%;height:42px}
+#switcher b{min-width:0}
+#page>section{max-width:1240px}
+#page .card,#page .la-summary{border-radius:13px;box-shadow:none}
+#page .la-summary{padding:6px 12px}
+#page .la-summary .actions{gap:6px}
+#page .la-summary>details{margin:3px 0 0}
+#page .la-summary>details>summary{padding:6px 0;font-size:.84rem}
+#page .la-summary>.actions>button{min-height:34px;padding:5px 8px;font-size:.9rem}
+#page :is(.git-tabs,.levels){display:flex;min-width:0;flex-wrap:wrap;align-items:center;gap:3px}
+#page .levels{place-self:start end;padding:3px;border:1px solid var(--line);border-radius:11px;background:var(--card)}
+#page .levels button,#page .git-tabs button{font-size:.86rem;font-weight:600;line-height:1.18;border:0;background:transparent;min-height:34px;padding:7px 12px;color:var(--muted)}
+#page .levels button[aria-pressed=true],#page .git-tabs button[aria-pressed=true]{background:var(--nav-selection);color:var(--nav-active)}
+#page .git-tabs{border-bottom:1px solid var(--line);padding-bottom:6px}
+#page :is(.levels,.git-tabs) button:hover{color:var(--link)}
+#page .git-tabs button{min-height:40px;font-size:.94rem}
+#page .desktop-actions,#page .desktop-server{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
+#page .desktop-server label{display:flex;gap:8px;align-items:center}
+#page .desktop-server :is(details,input:not([type=checkbox])){width:100%}
+#page .desktop-actions a,.open-service{color:var(--link);font-weight:600}
+#page [data-commit]{padding:9px 0;border-bottom:1px solid var(--line)}
+#page [data-commit] .history{border:0;margin:0}
+#page .la-change .check span{overflow-wrap:anywhere}
+#page .la-change .actions{gap:6px}
+#page details>div>.actions{margin-block:6px}
+#page .grid>.stack:empty{display:none}
+#counts{font-variant-numeric:tabular-nums}
+.lc-current,#rail .current,#tabs .current{font-weight:700}
+@media(min-width:861px){
+ #page [data-commit],#page .la-change{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px}
+ #page .la-change details{grid-column:1/-1;margin-top:0}
+ #page .la-summary{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center}
+ #page .la-summary>details[open]{width:100%}
+ #page .la-summary>details:not([open]){border:none}
+ #page .card>.actions{gap:9px}
+ #page [data-git-tab=Changes] .card{padding:clamp(16px,2.3vw,26px)}
+ #page section:has(.levels)>:is(.head,.lc-head){margin-top:0}
+ html[data-density=compact] #page .row{padding-block:4px}
+ html[data-density=compact] #page button{min-height:34px;font-size:.86rem;padding:6px 10px}
+ html[data-density=comfortable] #page button{min-height:48px}
+}
+@media(max-width:700px){
+ #tools button[data-act=command],#tools #colourBtn,#tools button[data-act=refresh]{display:none}
+ #page .levels{width:100%;justify-content:stretch;gap:2px}
+ #page .levels button{flex:1;padding-inline:2px;min-height:38px;font-size:.82rem}
+ #page .git-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0}
+ #page .git-tabs button{min-width:0;padding-inline:0;font-size:clamp(.72rem,3.48vw,.89rem);min-height:42px}
+ #page .la-summary>.actions>button{min-height:38px;padding:4px 5px;font-size:.81rem}
+ #page .la-summary{padding:5px 9px}
+ #page .la-summary>.actions{justify-content:space-between;gap:2px}
+ #page>section{gap:10px}
+ #routeTitle{font-size:.9rem;max-width:26vw;overflow:hidden;text-overflow:ellipsis}
+ #switcher{flex:1;min-width:0;gap:4px}
+ #switcher>svg:first-child{display:none}
+ #bar{padding-inline:5px;gap:4px}
+ #connections button{min-height:32px}
+ #tools{gap:0}
+ #page .desktop-actions{justify-content:flex-start}
+ html[data-density=comfortable] #page>section{gap:15px}
+ html[data-density=compact] #page>section{gap:7px}
+}
+@media(max-width:380px){#routeTitle{max-width:18vw}#tools button.icon{min-width:41px;padding:7px}#bar #switcher{padding-inline:3px}}

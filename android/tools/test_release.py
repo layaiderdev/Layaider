@@ -122,6 +122,20 @@ class ReleaseTests(unittest.TestCase):
           global.document = {documentElement:{hasAttribute:()=>true}};
           global.HarbourArt = {icon:()=>''};
           require('./public/desk-nav.js');
+          const next=s=>DeskNav.recommendation(s)[0];
+          const linked={remote:'origin',hasCommits:true,ahead:1,behind:0};
+          assert.equal(next({}), 'setup');
+          assert.equal(next({...linked,only:true}), 'local');
+          assert.equal(next({...linked,hasCommits:false,empty:true}), 'git');
+          assert.equal(next({...linked,hasCommits:false,tracking:true}), 'populate');
+          assert.equal(next({...linked,moved:true}), 'fetch');
+          assert.equal(next({...linked,pending:3}), 'push');
+          assert.equal(next({...linked,ahead:0,behind:2,pending:1}), 'safe');
+          assert.equal(next({...linked,ahead:0,behind:2}), 'pull');
+          assert.equal(next({...linked,behind:2}), 'reconcile');
+          assert.equal(next({...linked,conflict:true}), 'resolve');
+          assert.equal(next({...linked,unrelated:true}), 'unrelated');
+          assert.equal(next({...linked,ahead:0}), 'current');
           const s={enabled:false,online:false,working:true,serverCopy:false,active:''};
           const access=k=>DeskNav.state(k,s).open;
           for(const k of DeskNav.toolKeys){

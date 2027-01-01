@@ -180,6 +180,24 @@ for(const tool of document.querySelectorAll('[data-tool]'))tool.onclick=()=>{
   $('tool-note').textContent=tool.dataset.tool==='live'?'Aider needs a running desktop server, an Aider installation and a configured blueprint.':'Connect your desktop server to work on repositories in its workspace.';
   connect(tool.dataset.tool);
 };
+$('workspaceNav').onclick=async event=>{
+  const key=event.target.closest('[data-section]')?.dataset.section;
+  if(!key)return;
+  const paired=await saved().catch(()=>null);
+  if(key==='home')return $('home').scrollIntoView();
+  if(paired)return connect(key);
+  if(key==='repos'||key==='files'){
+    $('localDesk').scrollIntoView({block:'start'});
+    if(key==='repos')$('resume').click();
+    else ($('workspace').hidden?$('folder'):$('filterLocal')).focus({preventScroll:true});
+    return;
+  }
+  $('workspaceTools').scrollIntoView({block:'center'});
+  if(key!=='tools'){
+    $('tool-note').textContent=(key==='git'?'Git commits and branches':'GitHub transfers')+' require the desktop service. Pair your PC to work with Git. Offline projects support local files, snapshots, comparison and export.';
+    $('pair-box').open=true;
+  }
+};
 function installedLabel(){
   $('install').disabled=true;
   $('install').textContent='Installed';

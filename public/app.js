@@ -803,7 +803,7 @@ function wireRow(unit) {
   if (seg) {
     seg.querySelectorAll('.seg3btn').forEach(function (b) {
       b.addEventListener('click', function () {
-        GITSEL[file] = b.dataset.d;
+        useBatch=false; GITSEL[file] = b.dataset.d;
         seg.querySelectorAll('.seg3btn').forEach(function (x) { x.classList.toggle('on', x === b); });
         updateCommitSummary();
       });
@@ -849,7 +849,7 @@ async function gitLoadChanges() {
   const panel=document.getElementById('batchPlan'), details=document.getElementById('reviewFiles');
   panel.replaceChildren();
   const plan=d?.plan;
-  useBatch=!!(plan?.files.length && !plan.paused && !d.staged.length && !details.open && d.reports && plan.token);
+  useBatch=!!(plan?.files.length && !plan.paused && !d.staged.length && !Object.keys(GITSEL).length && d.reports && plan.token);
   details.hidden=!d?.repo;
   if(plan){
     const count=plan.files.length;
@@ -898,7 +898,7 @@ async function gitLoadChanges() {
       var file = item.file || item;
       var stat = (item.add != null) ? '<span class="stat"><span class="add">+' + item.add + '</span> <span class="del">\u2212' + item.del + '</span></span>' : '';
       if (kind === 'untracked') {
-        var sel = GITSEL[file] || 'leave';
+        var sel = GITSEL[file] || (useBatch && plan.files.includes(file)?'commit':'leave');
         var seg = '<div class="seg3" role="group" aria-label="decision">'
           + '<button class="seg3btn' + (sel === 'leave' ? ' on' : '') + '" data-d="leave">leave</button>'
           + '<button class="seg3btn seg3-commit' + (sel === 'commit' ? ' on' : '') + '" data-d="commit">commit</button>'
@@ -929,7 +929,7 @@ async function gitLoadChanges() {
   // Batch decisions for the untracked group (client-side until Commit applies them).
   el.querySelectorAll('[data-ball]').forEach(function (b) {
     b.addEventListener('click', function () {
-      var dec = b.dataset.ball;
+      useBatch=false; var dec = b.dataset.ball;
       (d.untracked || []).forEach(function (f) { GITSEL[f] = dec; });
       el.querySelectorAll('.funit.untracked3').forEach(function (u) {
         u.querySelectorAll('.seg3btn').forEach(function (x) { x.classList.toggle('on', x.dataset.d === dec); });
@@ -961,6 +961,10 @@ function updateCommitSummary() {
   (d.untracked || []).forEach(function (f) {
     var s = GITSEL[f] || 'leave';
     if (s === 'commit') nCommit++; else if (s === 'ignore') nIgnore++; else nLeave++;
+  });
+  if(!useBatch)document.querySelectorAll('.funit.untracked3').forEach(u=>{
+    const choice=GITSEL[decodeURIComponent(u.dataset.file)]||'leave';
+    u.querySelectorAll('.seg3btn').forEach(b=>b.classList.toggle('on',b.dataset.d===choice));
   });
   if(useBatch){
     sum.hidden=true;
@@ -1381,12 +1385,7 @@ function gitEnter() { gitLoadChanges(); gitLoadLog(); }
 
 (function gitWire() {
   const details=document.getElementById('reviewFiles');
-  details.addEventListener('toggle',()=>{
-    const d=window._gitChanges;
-    if(!d?.plan)return;
-    useBatch=!details.open&&!Object.keys(GITSEL).length&&!d.staged.length&&!d.plan.paused&&!!d.plan.files.length&&!!d.reports&&!!d.plan.token;
-    updateCommitSummary();
-  });
+  // Disclosure is presentational. Only explicit decisions move to manual staging.
   document.querySelectorAll('.gtab').forEach(function (t) {
     t.addEventListener('click', function () {
       var name = t.dataset.gtab;

@@ -199,7 +199,12 @@ def _stage_reviewed(body):
     if (plan["paused"] or not plan["token"] or body.get("token") != plan["token"]
             or current["staged"] or not plan["files"]):
         return 409, {"ok":False,"error":"Files or staging changed. Refresh Git and review the selection."}
-    data = b"".join(p.encode("utf-8")+b"\0" for p in plan["files"])
+    files = body.get("paths", plan["files"])
+    if (not isinstance(files, list) or not files or
+            not all(isinstance(f, str) for f in files) or
+            len(set(files)) != len(files) or not set(files).issubset(plan["files"])):
+        return 409, {"ok": False, "error": "Select eligible files from the current review."}
+    data = b"".join(p.encode("utf-8")+b"\0" for p in files)
     result = subprocess.run(["git","--literal-pathspecs","add","--pathspec-from-file=-","--pathspec-file-nul"],
                             cwd=config.active_repo(),input=data,capture_output=True,timeout=90)
     if result.returncode:
@@ -312,10 +317,12 @@ def _parse_log_shortstat(out):
     return commits
 
 
-def git_log(n=30, skip=0, grep=None, pickaxe=None, path=None, ctype=None, since=None, until=None):
+def git_log(n=30, skip=0, grep=None, pickaxe=None, path=None, ctype=None, since=None, until=None, full=False):
     args = ["git", "log", "--no-color", "--shortstat",
             "--format=%h%x1f%s%x1f%cr%x1f%cs%x1f%an%x1f%D",
             "-n", str(n), "--skip", str(skip)]
+    if full:
+        args[4] = args[4].replace("%h", "%H")
     greps = []
     if ctype:
         greps.append("^" + ctype)
@@ -794,6 +801,8 @@ def _git_sync_status():
         "ahead": ahead, "behind": behind,
         "lastFetch": last_fetch, "state": state, "unrelated": unrelated,
         "hasCommits": has_commits, "conflict": conflict,
+        "empty": bool(default_t and default_t.get("emptyAtSetup") and not tracking
+                      and default_t.get("localBranch") == branch and default_t.get("remoteName") == remote),
         "operation": _operation_in_progress(_repo_key()), "stashes":_recovery_stashes(),
         "name": name or "", "email": email or "", "tools": tools, "ghuser": ghuser,
         "target": default_t, "targets": tgt_entry.get("targets", []),
@@ -1130,7 +1139,9 @@ def do_files(action, body):
                 return 200, {"ok": False, "output": str(e)}
         return 200, {"ok": True}
     if action == "force-add":
-        ok, out = sh_full(["git", "add", "-f", "--", rel])
+        if not reviewable(_repo_key(), rel) or _commit_block_reason(rel):
+            return 409, {"ok": False, "error": "Protected or unavailable file."}
+        ok, out = sh_full(["git", "--literal-pathspecs", "add", "-f", "--", rel])
         return 200, {"ok": ok, "output": out}
     if action == "untrack":
         # Stop tracking the file (git rm --cached) while keeping it on disk. The
@@ -1327,6 +1338,7 @@ def _setup_remote(action, body):
                               + ", ".join(sorted(heads)))
     spec["branch"] = branch
     spec["anonymous"] = spec["connectionId"] is None
+    spec["emptyAtSetup"] = not bool(heads)
 
     if action == "github-clone":
         path = body.get("path")
@@ -1356,7 +1368,8 @@ def _setup_remote(action, body):
         spec["localBranch"] = branch
         _save_target(spec, body, cwd)
         error = _apply_identity(conn, cwd)
-        config.set_active(cwd)
+        if not body.get('clientOnly'):
+            config.set_active(cwd)
         config.add_to_catalog(cwd)
         return _remote_result(True, "Cloned " + url + " into " + cwd + ".", active=cwd, warning=error)
 
@@ -2247,6 +2260,28 @@ def _do_sync(action, body, *, verified=None):
             ok, out = sh_full(["git", "remote", "add", name, url])
         return 200, {"ok": ok, "output": out, "name": name}
 
+    if action == "disconnect":
+        key = _repo_key()
+        status = _git_sync_status()
+        name = status.get("remote")
+        if (not key or body.get("expectedRepo") != key or not name or
+                status.get("operation") or body.get("name") != name or body.get("url") != status["url"]):
+            return 409, {"ok": False, "error": "Destination changed. Review Sync again."}
+        data = read_targets_all()
+        entry = data.get(key, {})
+        targets = entry.get("targets", [])
+        if len((sh(["git", "remote"]) or "").split()) > 1 or len(targets) > 1:
+            return 409, {"ok": False, "error": "Multiple destinations. Use Advanced Sync to manage one at a time."}
+        if not valid_remote_name(name):
+            return 400, {"ok": False, "error": "Unsupported remote name."}
+        ok, _ = sh_full(["git", "remote", "remove", name])
+        if not ok:
+            return 409, {"ok": False, "error": "Git could not remove this remote."}
+        entry.update(default=None, targets=[])
+        data[key] = entry
+        write_targets_all(data)
+        return 200, {"ok": True}
+
     if action == "remote-remove":
         name = (body.get("name") or "origin").strip()
         remotes = (sh(["git", "remote"]) or "").split()
@@ -2289,6 +2324,88 @@ def _do_sync(action, body, *, verified=None):
     return 400, {"ok": False, "error": "unknown action"}
 
 
+def _review_hunks(body):
+    """Rebuild a single-file patch locally. A client can choose indices only."""
+    cwd, path = _repo_key(), body.get("file")
+    changed = git_changes()
+    if (not cwd or body.get("expectedRepo") != cwd or not changed.get("commitReview")
+            or path not in [r["file"] for r in changed["modified"]]
+            or not reviewable(cwd, path) or not (Path(cwd) / path).is_file()
+            or _operation_in_progress(cwd)):
+        return 409, {"ok": False, "error": "Choose a modified tracked text file."}
+    cmd = ["git", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+           "--no-color", "--no-renames", "--unified=3", "--", path]
+    diff = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=20)
+    if diff.returncode or len(diff.stdout) > 1024 * 1024:
+        return 409, {"ok": False, "error": "Use whole-file staging for large files."}
+    pieces = re.split(rb"(?m)(?=^@@ -[0-9]+)", diff.stdout)
+    header, hunks = pieces[0], pieces[1:]
+    if not hunks or b"\nold mode " in header or b"\nnew file " in header:
+        return 409, {"ok": False, "error": "Use whole-file staging for mode or binary changes."}
+    token = hashlib.sha256(changed["commitReview"].encode() + diff.stdout).hexdigest()
+    if "selected" not in body:
+        return 200, {"ok": True, "token": token,
+                     "hunks": [h.decode("utf-8", "replace") for h in hunks]}
+    selected = body["selected"]
+    if (body.get("token") != token or not isinstance(selected, list) or not selected
+            or not all(type(i) is int and 0 <= i < len(hunks) for i in selected)
+            or len(set(selected)) != len(selected)):
+        return 409, {"ok": False, "error": "Choose sections from a fresh review."}
+    patch = header + b"".join(hunks[i] for i in sorted(selected))
+    result = subprocess.run(["git", "apply", "--cached", "--whitespace=nowarn"],
+                            input=patch, cwd=cwd, capture_output=True, timeout=30)
+    if result.returncode:
+        return 409, {"ok": False, "error": "Could not apply these sections. Review the file again."}
+    return 200, {"ok": True, "output": "Selected sections staged."}
+
+
+def _history_action(body):
+    """Prepare changes for review, or undo to the index with a recovery branch."""
+    cwd, action = _repo_key(), body.get("operation")
+    oid = body.get("hash")
+    head = sh(["git", "rev-parse", "--verify", "HEAD"])
+    if (not cwd or body.get("expectedRepo") != cwd or not head or
+            not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid)
+            or action not in ("undo", "revert", "cherry-pick") or _operation_in_progress(cwd)
+            or not body.get("commitReview") or body["commitReview"] != _commit_review()):
+        return 409, {"ok": False, "error": "History changed. Refresh the selected copy."}
+    if sh(["git", "status", "--porcelain", "--untracked-files=all"]) != "":
+        return 409, {"ok": False, "error": "Commit or stash your working and staged edits first."}
+    parents = (sh(["git", "rev-list", "--parents", "-n", "1", oid]) or "").split()
+    if len(parents) != 2 or parents[0] != oid:
+        return 409, {"ok": False, "error": "Choose a commit with one parent."}
+    if action == "undo" and oid != head:
+        return 409, {"ok": False, "error": "Only the latest commit can be undone."}
+    raw = sh(["git", "diff", "--name-only", "--no-renames", "-z", parents[1], oid])
+    paths = [f for f in (raw or "").split("\0") if f]
+    if not paths or len(paths) > 800 or any(not valid_file(f) for f in paths) or _protected_in(paths):
+        return 409, {"ok": False, "error": "Cannot safely apply this revision. Review its files individually."}
+    preview = {"head": head, "hash": oid, "paths": paths, "operation": action}
+    if "preview" not in body:
+        return 200, {"ok": True, "preview": preview}
+    if body["preview"] != preview or body["commitReview"] != _commit_review():
+        return 409, {"ok": False, "error": "History changed. Review again."}
+    if action == "undo":
+        recovery = "recovery/undo-" + uuid.uuid4().hex[:12]
+        if sh(["git", "branch", recovery, head]) is None:
+            return 409, {"ok": False, "error": "Could not save a recovery branch."}
+        ok = sh(["git", "reset", "--soft", parents[1]]) is not None
+        return 200, {"ok": ok, "output": "Previous tip saved on " + recovery}
+    # Preflight the exact patch. Refuse conflicts instead of leaving a partial application.
+    start, end = (oid, parents[1]) if action == "revert" else (parents[1], oid)
+    patch = subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv", "--binary",
+                            "--no-renames", start, end, "--"], cwd=cwd, capture_output=True, timeout=45)
+    if patch.returncode or len(patch.stdout) > 24 * 1024 * 1024:
+        return 409, {"ok": False, "error": "This revision is too large or unavailable."}
+    for check in (True, False):
+        result = subprocess.run(["git", "apply", "--index", "--whitespace=nowarn"] +
+                                (["--check"] if check else []), input=patch.stdout, cwd=cwd,
+                                capture_output=True, timeout=45)
+        if result.returncode:
+            return 409, {"ok": False, "error": "Patch cannot apply cleanly. Review the working copy."}
+    return 200, {"ok": True, "output": "Changes staged. Review them before committing."}
+
+
 @_repo_write
 def do_write(action, body):
     if action == "file-decision":
@@ -2319,6 +2436,38 @@ def do_write(action, body):
     f = body.get("file")
     h = body.get("hash")
 
+    if action == "ignored-review":
+        cwd = _repo_key()
+        if not cwd or body.get("expectedRepo") != cwd or _operation_in_progress(cwd):
+            return 409, {"ok": False, "error": "Review the selected repository first."}
+        raw = sh(["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"])
+        if raw is None:
+            return 409, {"ok": False, "error": "Git could not list ignored files."}
+        ignored = [f for f in raw.split("\0") if f and reviewable(cwd, f)]
+        if "paths" not in body:
+            query = str(body.get("filter", ""))[:200].casefold()
+            matches = [f for f in ignored if query in f.casefold()]
+            return 200, {"ok": True, "files": matches[:250], "total": len(matches)}
+        paths = body["paths"]
+        if (not isinstance(paths, list) or not 1 <= len(paths) <= 250 or
+                not all(isinstance(f, str) for f in paths) or len(set(paths)) != len(paths)
+                or not set(paths).issubset(ignored)):
+            return 409, {"ok": False, "error": "Check the ignore rules and your selection."}
+        plan = _stage_plan(dict(untracked=paths, modified=[], commitReview=_commit_review()))
+        if not plan["token"] or plan["paused"] or plan["excluded"]:
+            return 409, {"ok": False, "error": "Refresh the file list and review exclusions."}
+        if "confirm" not in body:
+            return 200, {"ok": True, "token": plan["token"], "paths": paths}
+        if body["confirm"] != plan["token"]:
+            return 409, {"ok": False, "error": "Ignored files or the index changed. Review again."}
+        result = subprocess.run(["git", "--literal-pathspecs", "add", "-f", "--pathspec-from-file=-",
+                                 "--pathspec-file-nul"], cwd=cwd, capture_output=True, timeout=90,
+                                input=b"".join(p.encode("utf-8")+b"\0" for p in paths))
+        return 200, {"ok": not result.returncode, "output": "Check the staged files in Git."}
+    if action == "hunks":
+        return _review_hunks(body)
+    if action == "history-action":
+        return _history_action(body)
     if action == "stage-reviewed":
         return _stage_reviewed(body)
     if action == "stage":
@@ -2364,6 +2513,15 @@ def do_write(action, body):
             return 409, {"ok": False, "error": "Review critical staged changes and confirm again."}
         if "commitReview" in body and body["commitReview"] != _commit_review():
             return 409, {"ok": False, "error": "The Git index changed during review. Refresh Git."}
+        if body.get("amend") is True:
+            head = sh(["git", "rev-parse", "--verify", "HEAD"])
+            recovery = "recovery/amend-" + uuid.uuid4().hex[:12]
+            if (not head or body.get("expectedRepo") != _repo_key() or
+                    body.get("commitReview") != _commit_review() or _operation_in_progress(_repo_key()) or
+                    sh(["git", "branch", recovery, head]) is None):
+                return 409, {"ok": False, "error": "Amend stopped. Check the branch and recovery point."}
+            ok, out = sh_full(["git", "commit", "--amend", "-m", msg[:500]])
+            return 200, {"ok": ok, "output": out, "recovery": recovery}
         ok, out = sh_full(["git", "commit", "-m", msg[:500]])
         return 200, {"ok": ok, "output": out}
 

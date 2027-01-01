@@ -2253,6 +2253,95 @@ class GitSyncStatusTests(unittest.TestCase):
         _git(["add", name], where)
         _git(["commit", "-m", "c " + body], where)
 
+    def test_history_actions_require_a_clean_unchanged_review(self):
+        self._commit(self.repo, "first", "one")
+        self._commit(self.repo, "second", "two")
+        head = gitmod.sh(["git", "rev-parse", "HEAD"])
+        def request(operation):
+            return dict(operation=operation, hash=head, expectedRepo=gitmod._repo_key(),
+                        commitReview=gitmod.git_changes()["commitReview"])
+        with mock.patch.object(session, "aider_status", return_value={"active":False}):
+            body = request("revert")
+            code, result = gitmod.do_write("history-action", body)
+            self.assertEqual(code, 200, result)
+            body["preview"] = result["preview"]
+            (self.repo/"new").write_text("unsaved")
+            self.assertEqual(gitmod.do_write("history-action", body)[0], 409)
+            (self.repo/"new").unlink()
+            self.assertEqual(gitmod.do_write("history-action", body)[0], 200)
+            self.assertFalse((self.repo/"second").exists())
+            self.assertEqual(gitmod.sh(["git", "rev-parse", "HEAD"]), head)
+            _git(["commit", "-m", "revert"], self.repo)
+            body = request("cherry-pick")
+            body["preview"] = gitmod.do_write("history-action", body)[1]["preview"]
+            self.assertEqual(gitmod.do_write("history-action", body)[0], 200)
+            self.assertEqual((self.repo/"second").read_text(), "two\n")
+            self.assertEqual(gitmod.do_write("history-action", body)[0], 409)
+            _git(["commit", "-m", "restore"], self.repo)
+            head = gitmod.sh(["git", "rev-parse", "HEAD"])
+            body = request("undo")
+            body["preview"] = gitmod.do_write("history-action", body)[1]["preview"]
+            self.assertEqual(gitmod.do_write("history-action", body)[0], 200)
+            self.assertNotEqual(gitmod.sh(["git", "rev-parse", "HEAD"]), head)
+            self.assertTrue(gitmod.git_changes()["staged"])
+
+    def test_ignored_review_is_exact_and_needs_fresh_confirmation(self):
+        self._commit(self.repo, ".gitignore", "*.cache\n.env.local")
+        for name in ("safe[1].cache", "safe1.cache", ".env.local"):
+            (self.repo/name).write_text("sample")
+        def review(**kw):
+            return gitmod.do_write("ignored-review", dict(expectedRepo=gitmod._repo_key(), **kw))
+        with mock.patch.object(session,"aider_status",return_value={"active":False}):
+            self.assertEqual(set(review()[1]["files"]), {"safe[1].cache", "safe1.cache"})
+            self.assertEqual(review(paths=[".env.local"])[0], 409)
+            paths = ["safe[1].cache"]
+            first = review(paths=paths)[1]
+            self.assertEqual(gitmod.git_changes()["staged"], [])
+            (self.repo/paths[0]).write_text("new version")
+            self.assertEqual(review(paths=paths, confirm=first["token"])[0], 409)
+            current = review(paths=paths)[1]
+            self.assertTrue(review(paths=paths, confirm=current["token"])[1]["ok"])
+            self.assertEqual([v["file"] for v in gitmod.git_changes()["staged"]], paths)
+
+    def test_review_hunks_stale_and_partial(self):
+        original = "\n".join(str(i) for i in range(20))
+        self._commit(self.repo, "separate.txt", original)
+        path = self.repo/"separate.txt"
+        edited = original.replace("0\n1\n", "first\n1\n").replace("\n19", "\nlast") + "\n"
+        path.write_text(edited)
+        def run(**kw):
+            return gitmod.do_write("hunks", dict(expectedRepo=gitmod._repo_key(), file=path.name, **kw))
+        with mock.patch.object(session, "aider_status", return_value={"active":False}):
+            code, plan = run()
+            self.assertEqual(code, 200)
+            self.assertEqual(len(plan["hunks"]), 2)
+            path.write_text(edited+"change\n")
+            self.assertEqual(run(token=plan["token"], selected=[0])[0], 409)
+            plan = run()[1]
+            self.assertEqual(run(token=plan["token"], selected=[0])[0], 200)
+            indexed = gitmod.sh(["git", "show", ":separate.txt"])
+            self.assertTrue(indexed.startswith("first\n") and indexed.endswith("19"))
+            self.assertTrue(path.read_text().endswith("last\nchange\n"))
+            self.assertEqual(run(token=plan["token"], selected=[0])[0], 409)
+
+    def test_review_subset_cannot_silently_expand(self):
+        self._commit(self.repo, "tracked", "first")
+        (self.repo / "tracked").write_text("edited")
+        (self.repo / "another").write_text("new")
+        (self.repo / ".env.local").write_text("ignored")
+        plan = gitmod.review_changes()["plan"]
+        with mock.patch.object(session, "aider_status", return_value={"active":False}):
+            for invalid in ([], ["tracked", "tracked"], [".env.local"], ["absent"], [42], "tracked"):
+                code, _ = gitmod.do_write("stage-reviewed", {"token":plan["token"], "paths":invalid})
+                self.assertEqual(code, 409)
+                self.assertEqual(gitmod.git_changes()["staged"], [])
+            code, out = gitmod.do_write("stage-reviewed", {"token":plan["token"], "paths":["another"]})
+            self.assertEqual(code, 200)
+            changes = gitmod.review_changes()
+            self.assertEqual(changes["commitReview"], out["commitReview"])
+            self.assertEqual([v["file"] for v in changes["staged"]], ["another"])
+            self.assertEqual([v["file"] for v in changes["modified"]], ["tracked"])
+
     def test_batch_stage_preserves_index_and_pending_ignores(self):
         self._commit(self.repo,"tracked","original")
         (self.repo/"tracked").unlink()

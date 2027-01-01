@@ -439,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Cannot check services. Check storage and repository access."}, 500)
         if path == "/api/ping":
             return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
-                               "unifiedVersion": 1, "copyVersion": 1, "scopedCheck": True, "activeRepo": config.active_repo(),
+                               "unifiedVersion": 1, "copyVersion": 1, "reviewPaths": True, "scopedCheck": True, "activeRepo": config.active_repo(),
                                "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
         if path == "/api/update/status":
             return self._json({"version": update.VERSION, "environment":update.environment(), "pid": os.getpid(), **update.status(config.state_dir())})
@@ -512,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 n, skip = 30, 0
             commits = git.git_log(n=n, skip=skip, grep=gv("grep"), pickaxe=gv("pickaxe"),
-                              path=pth, ctype=ct, since=gv("since"), until=gv("until"))
+                              path=pth, ctype=ct, since=gv("since"), until=gv("until"), full=gv("full") == "1")
             return self._json({"commits": commits})
         if path == "/api/git/diff":
             f = q.get("file", [""])[0]
@@ -703,6 +703,8 @@ class Handler(BaseHTTPRequestHandler):
                                "can_init": exists and not config.is_git_repo(p)}, 400)
         if path == "/api/repo/init":
             rp = p
+            if body.get("existingOnly") and not config.is_git_repo(rp):
+                return self._json({"ok": False, "error": "Select an existing Git repository or use Initialise folder."}, 400)
             if not config.is_git_repo(rp):
                 try:
                     os.makedirs(rp, exist_ok=True)
@@ -713,9 +715,10 @@ class Handler(BaseHTTPRequestHandler):
                 branch = sh(["git", "config", "--get", "init.defaultBranch"], cwd=rp) or "main"
                 sh(["git", "-c", "init.defaultBranch=" + branch, "init"], cwd=rp)
             if config.is_git_repo(rp):
-                config.set_active(rp)
+                if not body.get("clientOnly"):
+                    config.set_active(rp)
                 config.add_to_catalog(rp)
-                return self._json({"ok": True, "active": config.active_repo()})
+                return self._json({"ok": True, "active": rp if body.get("clientOnly") else config.active_repo()})
             return self._json({"ok": False, "error": "init failed"}, 400)
         if path == "/api/repo/forget":
             # ref = a roster id (preferred) or a path. Optional env: drop only that
@@ -858,6 +861,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_static(self, path):
         rel = path.lstrip("/") or "index.html"
+        if path == "/" and "panel=1" not in urlparse(self.path).query.split("&") and (config.public_dir() / "desk.html").is_file():
+            rel = "desk.html"
         try:
             target = safe_path(config.public_dir(), rel)
         except PathValidationError:

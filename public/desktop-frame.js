@@ -2,10 +2,15 @@
 (() => {
   const owner = 'https://layaiderdev.github.io';
   const route = location.hash.slice(1);
+  window.pairedRoute=route;
   history.replaceState(null, '', '/');
   let applying = false;
   window.addEventListener('message',event=>{
     if(event.source!==parent||event.origin!==owner||event.data?.type!=='layaider-chrome-state')return;
+    if(document.documentElement.hasAttribute('data-desk')){
+      window.pairedUpdate=!!event.data.flag;
+      document.dispatchEvent(new Event('windows-version'));return;
+    }
     let link=document.getElementById('chromeUpdateEntry');
     if(!link){
       link=document.createElement('button');link.id='chromeUpdateEntry';link.className='nav-item';
@@ -25,7 +30,7 @@
   });
   window.addEventListener('load', async () => {
     parent.postMessage({type:'layaider-ready'}, owner);
-    if(['repos','git','sync','live'].includes(route)){
+    if(!document.documentElement.hasAttribute('data-desk')&&['repos','git','sync','live'].includes(route)){
       await loadRepos();
       location.hash=route;
     }

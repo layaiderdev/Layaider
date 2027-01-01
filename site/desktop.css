@@ -32,3 +32,7 @@ body>header{flex-wrap:wrap;gap:10px}.bar-actions{gap:6px}
  body>header #siteUpdate{grid-column:1;grid-row:2;justify-self:end;max-width:calc(100% - 46px)}
  body>header #theme{grid-column:2;grid-row:2}
 }
+
+#workspaceNav{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:0 0 1rem}
+#workspaceNav button{flex:1;min-height:44px}
+@media(max-width:620px){#workspaceNav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}#workspaceNav button{font-size:.84rem;padding-inline:4px}}

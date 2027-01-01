@@ -231,9 +231,11 @@ class Handler(core.Handler):
         self._send(204, "text/plain", b"")
 
     def _serve_static(self, path):
-        if path not in ("/", "/index.html"):
+        if path not in ("/", "/index.html", "/desk.html"):
             return super()._serve_static(path)
-        page = (config.public_dir() / "index.html").read_bytes().replace(b'<html lang="en">', b'<html lang="en" data-desktop>')
+        advanced = path == "/index.html" or "panel=1" in urlsplit(self.path).query.split("&")
+        entry = "index.html" if advanced else "desk.html"
+        page = (config.public_dir() / entry).read_bytes().replace(b'<html lang="en"', b'<html lang="en" data-desktop', 1)
         scripts = b'<script defer src="/desktop-controls.js"></script>'
         if getattr(self, "embedded", False):
             scripts += b'<script src="/desktop-frame.js"></script>'

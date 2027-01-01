@@ -1,6 +1,18 @@
 # Layaider
 
-## Layaider 2027.01.01.1
+## Layaider 2027.01.01.2
+
+### Shared workspace
+
+Windows, Android and the paired Chrome app now open the same workspace. The repository picker stays beside the page title. **More** opens account, service and application tools. Windows server controls are on Home and under Layaider servers. Use **Updates** to check the installed Windows version or review a local installer.
+
+- **Standard**, **Review** and **All actions** change the details shown. Expanding a review leaves the selected files alone. Settings lets you change the default, remember sections, choose display density and reorder the six destinations.
+- Open **Git** for Changes, History, Branches, Stashes and Recovery. Checked working files are included. Any existing staged changes take priority. Review the staged versions or unstage to choose another set. Select **Stage sections** on a modified text file to stage selected hunks on the service. Ignored files require separate approval.
+- **Sync** recommends a step based on the current working copy. Press **Check GitHub now** to check the branch tip, then fetch when prompted. Review incoming and outgoing commits before transferring. Pushing existing commits leaves pending edits on the current device.
+- Use the top-right profile for GitHub credentials and commit identity. Use **Layaider account & devices** for the encrypted vault. Copies with the same GitHub destination remain independent. A shared service tool may require a separate, confirmed change to the shared repository.
+- The offline Chrome workspace supports files and snapshots. Git and Sync require a paired service. Phone folders use the app’s Git storage. Full index operations, patch staging and history edits require a service checkout.
+
+See [the workspace guide](docs/HARBOUR.md) for the release checks and recovery options.
 
 ### Reliability and recovery
 
@@ -10,12 +22,12 @@
 - Preview service updates on the branch you plan to update. Commit or stash local service edits before using a local folder or ZIP. Manual recovery restores source and preserves current configuration. Compare the saved files under the job’s `backup-config` folder separately if needed.
 - Chrome's **Recent projects** checks for newer revisions before removal and offers JSON export for browser-only projects. Export includes saved snapshots. Keep these files private.
 - The Windows dashboard and tray reuse the last successful daily result. **Check now** requests a manual check. The unsigned Windows installer still needs user confirmation. Android distinguishes installer handoff, cancellation and completion.
-- The vault uses a two-step renewal. Deploy the matching Worker before re-verifying on the new clients. Existing devices, account database and TOTP secret remain in place. See [account rollout](docs/ACCOUNTS.md).
+- The vault uses a two-step renewal. Renewal requires the 2027.01.01.1 or later Worker. No Worker deployment is needed just for the shared interface. Existing devices, account database and TOTP secret remain in place. See [account rollout](docs/ACCOUNTS.md).
 
 ### GitHub checks and Activity
 
 - **Sync → Check GitHub now** checks one working copy. **Repositories → Check all** looks across the available copies. Expand **Check by location** to check just the phone, just the server or only the local tracking state. A status check never applies files. Use Fetch when the branch moved and a full comparison is needed.
-- The unified dashboard checks remote repositories manually. The advanced server dashboard also offers **Check all on GitHub** and an optional automatic check, off by default. Eligible server results refresh after 30 minutes with a saved connection or 60 minutes without one while the dashboard is active. Local status refreshes can occur independently. Local-only copies skip the remote checks.
+- The workspace checks GitHub on demand. You can enable hourly checks for individual linked copies in Sync. The advanced server dashboard also offers **Check all on GitHub** and an optional automatic check, off by default. Eligible server results refresh after 30 minutes with a saved connection or 60 minutes without one while the dashboard is active. Local status refreshes can occur independently. Local-only copies skip the remote checks.
 - Repeated manual checks reuse recent results for one minute. Server checks share results for matching connections and branches, use conditional requests where possible and pause near quota exhaustion. The server and Android apply GitHub retry windows independently. There is no global quota shared across devices. Git transfers, sign-in and validating an installation are separate actions. A timestamp or last fetch is not a guarantee that GitHub is still current.
 - **Updates** checks stable releases separately. The Windows tray and Android app normally check daily when enabled. Idle service release checks share a six-hour cache. A manual request can refresh it after one minute. Installation verifies the release again.
 - Tap the **Activity** pulse in the header for current operations, time spent, steps and recent results. Expand a task to hide one run, snooze, mute by type or working copy, or request a completion alert. Under **Muted activities & preferences** reset individual rules. A mute does not stop work or clear an error. Alerts stay in the app. Use **Stop after current step** on a running dashboard scan to skip remaining copies.
@@ -89,7 +101,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2027.01.01.1
+## Harbour · 2027.01.01.2
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -117,7 +129,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2027.01.01.1` service
+`127.0.0.1` (default port `7070`). Use the matching `2027.01.01.2` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

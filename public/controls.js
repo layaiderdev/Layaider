@@ -37,7 +37,7 @@ function switcher(items,open,actions,anchor){
   d.addEventListener('close',()=>anchor.setAttribute('aria-expanded','false'));
  }
  const body=d.querySelector('section');
- body.innerHTML=`<div class="lc-bar"><input type=search aria-label="Find repository" placeholder="Find repository or branch">${select('Filter',['All','Pinned','Recent','Review','Sync','Issues','Phone','Server'].map(k=>[k,k]),'All')}</div><div class="lc-scroll"></div><div class="lc-bar">${actions.map(([k,v])=>button(k,v)).join('')}</div>`;
+ body.innerHTML=`<div class="lc-bar"><input type=search aria-label="Find repository" placeholder="Find repository or branch">${select('Filter',['All','Pinned','Recent','Review','Sync','Issues',...['Phone','Server','This PC'].filter(k=>items.some(i=>i.groups.includes(k)))].map(k=>[k,k]),'All')}</div><div class="lc-scroll"></div><div class="lc-bar">${actions.map(([k,v])=>button(k,v)).join('')}</div>`;
  const search=body.querySelector('input'),filter=body.querySelector('select'),list=body.querySelector('.lc-scroll');
  function draw(){
   const query=search.value.trim().toLowerCase();

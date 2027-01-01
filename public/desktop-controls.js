@@ -1,13 +1,15 @@
 // Served only by the desktop launcher, including inside the paired Chrome app.
 (() => {
   'use strict';
+  const desk=document.documentElement.hasAttribute('data-desk');
   const panel = document.createElement('section');
   panel.className = 'harbour-card desktop-server';
   panel.innerHTML = '<div><h2>Desktop server</h2><p role="status">Checking server…</p></div>' +
     '<div class="desktop-actions"><button data-control="panel" hidden>Show server controls</button>' +
     '<button data-control="restart">Restart server</button>' +
     '<button data-control="stop">Stop server</button><a href="layaider://wake" hidden>Start server</a></div>';
-  document.querySelector('[data-page="status"] .hla-grid').before(panel);
+  if(!desk)document.querySelector('[data-page="status"] .hla-grid').before(panel);
+  else panel.className='card desktop-server';
   const status = panel.querySelector('p');
   const buttons = panel.querySelectorAll('button');
   const showPanel = panel.querySelector('[data-control="panel"]');
@@ -102,7 +104,8 @@
       const data = await info();
       if (currentBoot && currentBoot !== data.boot) return refresh();
       const label = action === 'stop' ? 'Stop server' : 'Restart server';
-      lkConfirm({
+      const ask=window.lkConfirm||(opts=>{if(confirm(opts.heading+'\n\n'+opts.detail))opts.onConfirm()});
+      ask({
         heading:label + '?', confirmLabel:label, danger:data.aider || action === 'stop',
         detail:(data.aider ? 'This will end the running Aider session. ' : '') +
           (action === 'stop' ? 'The server will close for all dashboard windows.' :
@@ -132,13 +135,13 @@
   const release=document.createElement('section');
   release.className=panel.className;
   release.innerHTML='<div><h2>Windows updates</h2><p role="status">Stable releases only · unsigned installer</p><label><input type="checkbox"> Check daily while open</label></div><div class="desktop-actions"><button>Check now</button><button hidden>Review and install</button></div>';
-  panel.after(release);
+  if(!desk)panel.after(release);
   const [check,install]=release.querySelectorAll('button'), auto=release.querySelector('input'), note=release.querySelector('p');
   const shortcut=document.createElement('a');
   shortcut.className='nav-item';
   shortcut.href='#status';shortcut.textContent='Windows updates';
   shortcut.onclick=()=>setTimeout(()=>release.scrollIntoView({block:'center'}),120);
-  document.querySelector('.hla-nav').prepend(shortcut);
+  if(!desk)document.querySelector('.hla-nav').prepend(shortcut);
   const downloads=document.createElement('a');
   downloads.className='clink';downloads.href='https://github.com/layaiderdev/Layaider/releases/latest';
   downloads.target='_blank';downloads.rel='noopener noreferrer';downloads.textContent='Stable downloads';
@@ -151,8 +154,20 @@
   }
   const pref='layaider.stable';
   let latest,localPath='';
-  const mirror=document.getElementById('updateResult'),path=document.getElementById('updatePath');
-  const installed=document.getElementById('updateVersion'),buttons2=['updateLocal','updateGithub','updateApply'].map(id=>document.getElementById(id));
+  if(desk){
+    const local=document.createElement('details');
+    local.innerHTML='<summary>Review a local installer</summary><small id="updateVersion"></small><label for="updatePath">Local installer</label><input id="updatePath"><div class="desktop-actions"><button id="updateLocal"></button><button id="updateGithub"></button><button hidden id="updateApply"></button></div><small id="updateResult"></small>';
+    release.append(local);
+    function mount(){
+      const host=document.getElementById('windowsHost'),slot=document.getElementById('windowsUpdate');
+      if(host)host.replaceChildren(panel);
+      if(slot)slot.replaceChildren(release);
+    }
+    document.addEventListener('desk-render',mount);mount();
+  }
+  const find=id=>desk?release.querySelector('#'+id):document.getElementById(id);
+  const mirror=find('updateResult'),path=find('updatePath');
+  const installed=find('updateVersion'),buttons2=['updateLocal','updateGithub','updateApply'].map(find);
   path.previousElementSibling.textContent='Optional local installer · official Windows EXE for the newest release';
   path.placeholder='C:\\Downloads\\Layaider-Windows-x64-v….exe';
   buttons2[0].textContent='Check local EXE';buttons2[1].textContent='Check GitHub';
@@ -161,6 +176,10 @@
   function mark(){
     const show=latest?.newer&&!LayaFlags.muted(key,'Updates',latest.tag);
     shortcut.textContent='Windows updates';
+    if(desk){
+      window.windowsUpdateTag=latest?.newer?latest.tag:'';
+      document.dispatchEvent(new Event('windows-version'));
+    }
     if(show){const n=document.createElement('b');n.className='attention-count';n.textContent='1';shortcut.append(n)}
   }
   const manage=()=>LayaFlags.manage(key,'Windows',['Updates'],mark,latest?.newer?latest.tag:'');
@@ -218,8 +237,7 @@
     note.textContent+=' · checked '+new Date(previous.time).toLocaleString();
   }
   if(new URLSearchParams(location.search).has('windowsUpdates')){
-    location.hash='status';
-    shortcut.onclick();
+    if(!desk){location.hash='status';shortcut.onclick()}
     stable(false);
   }
   auto.onchange=()=>{localStorage.setItem(pref,auto.checked?'on':'off');daily();};

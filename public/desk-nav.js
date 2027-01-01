@@ -2,20 +2,24 @@
 (function(){
 'use strict';
 const items={
-  home:['Home','grid'],repos:['Repositories','repo'],files:['Files','folder'],git:['Git','git'],sync:['Sync','sync'],tools:['Tools','layers'],
+  home:['Home','grid'],repos:['Repositories','repo'],files:['Files','folder'],git:['Git','git'],sync:['Sync','sync'],tools:['More','layers'],
   aider:['Aider','spark','aider'],live:['Live','terminal','live'],chathistory:['Chat history','history','chathistory'],
-  accounts:['GitHub accounts','link','connections'],servers:['Servers','server','servers'],system:['System','cpu','system'],
+  accounts:['GitHub accounts','link','connections'],servers:['Managed services','server','servers'],system:['System','cpu','system'],
   security:['Security','checked','security'],bashrc:['Bashrc','code','bashrc'],dev:['Developer','activity','dev'],
   serviceSettings:['Server settings','settings','settings'],
-  services:['Connections','sync'],inbox:['Notifications','bell'],settings:['Settings','settings'],updates:['Updates','down'],
+  services:['Layaider servers','sync'],inbox:['Notifications','bell'],settings:['Settings','settings'],updates:['Updates','down'],
   serverGit:['Git tools','git','git'],serverSync:['Sync tools','sync','sync'],serverFiles:['File tools','folder','files'],
   serverRepos:['Server repositories','repo','repos']
 };
 const main=['home','repos','files','git','sync','tools'];
+try{
+  const order=JSON.parse(localStorage.getItem('desk.order'));
+  if(Array.isArray(order)&&order.length===main.length&&main.every(k=>order.includes(k)))main.splice(0,main.length,...order);
+}catch{}
 const groups=[['Workspace',main],['Assistant',['aider','live','chathistory']],
-  ['Server',['accounts','servers','system','security','bashrc','dev','serviceSettings']],
-  ['Manage',['services','inbox','settings','updates']]];
-const toolKeys=groups[1][1].concat(groups[2][1]);
+  ['Services',['servers','system','security','bashrc','dev','serviceSettings']],
+  ['Accounts',['accounts']],['Manage',['services','inbox','updates','settings']]];
+const toolKeys=groups[1][1].concat(groups[2][1],['accounts']);
 const forRepo=['serverGit','serverSync','serverFiles','chathistory','live'];
 const keyFor=tab=>Object.keys(items).find(k=>items[k][2]===tab);
 const isTool=k=>Object.prototype.hasOwnProperty.call(items,k)&&!!items[k][2];
@@ -139,7 +143,27 @@ function tiles(list,s){
       svg(k,21)+'<span><b>'+e(items[k][0])+'</b><small>'+e(a.label)+'</small></span>'+(a.open?'':'<i>?</i>')+'</button>';
   }).join('')+'</div>';
 }
-window.DeskNav={items,groups,main,toolKeys,isTool,keyFor,forRepo,state,details,sidebar,dock,tiles,roadmap};
+// Commands describe intent. Phone and service providers keep their separate validation.
+function recommendation(s){
+  if(s.operation||s.conflict)return ['resolve','Review conflicts'];
+  if(s.unrelated)return ['unrelated','Review separate histories'];
+  if(s.embedded)return ['sibling','Clone alongside'];
+  if(s.only)return ['local',s.remote?'Sync paused':'Local only'];
+  if(!s.remote)return ['setup','Connect GitHub'];
+  if(s.moved)return ['fetch','Fetch and compare'];
+  if(!s.hasCommits){
+    if(s.tracking)return ['populate','Review initial pull'];
+    if(s.empty)return ['git',s.pending?'Review first commit':'Add files'];
+    return ['fetch','Check destination'];
+  }
+  if(s.empty)return ['push','Review first push'];
+  if(s.ahead==null||s.behind==null)return ['fetch','Fetch and compare'];
+  if(s.ahead&&s.behind)return ['reconcile','Reconcile branches'];
+  if(s.behind)return s.pending?['safe','Review safe update']:['pull','Review pull'];
+  if(s.ahead)return ['push','Review push'];
+  return ['current','Up to date at last comparison'];
+}
+window.DeskNav={recommendation,items,groups,main,toolKeys,isTool,keyFor,forRepo,state,details,sidebar,dock,tiles,roadmap};
 })();
 
 /* The service serves its existing tools on loopback. Keep Android privileges in

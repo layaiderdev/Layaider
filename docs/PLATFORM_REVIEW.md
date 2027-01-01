@@ -1,4 +1,4 @@
-# Platform review · 2027.01.01.1
+# Platform review · 2027.01.01.2
 
 ## Start with the copy you want to change
 

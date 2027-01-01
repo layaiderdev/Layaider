@@ -179,7 +179,9 @@ def smoke(root, python):
             assert js("/api/ping")["ok"]
             caps = js("/api/status")["capabilities"]
             assert caps["git"] and caps["windowsSession"] == (os.name == "nt")
-            assert b"<title>Layaider" in req("/")[0]
+            dashboard = req("/")[0]
+            assert b"<title>Layaider" in dashboard and b"data-desk" in dashboard and b"desktop-controls.js" in dashboard
+            assert b"app.js" in req("/?panel=1")[0]
             assert js("/api/repo/init", {"path": str(repos/"Example")})["ok"]
             assert (repos/"Example/.git").is_dir()
             deny("/desktop/manage", {})
