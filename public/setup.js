@@ -25,21 +25,7 @@ window.SetupGuide=(()=>{
   }
   function scripts(c){
     const deb=c.platform==='debian',dir='"$HOME/'+c.install+'"';
-    const init=['set -eu','if [ ! -e '+dir+' ]; then git clone https://github.com/layaiderdev/Layaider.git '+dir+'; fi','cd '+dir,
-      'test -f src/vault.py || { echo "Update Layaider to the matching release first."; exit 1; }',
-      'if [ ! -e config.json ]; then', "python3 - <<'PY'",'import sys, os','sys.path.insert(0, "src")','import config',
-      'cfg = config.run_first_time_init(os.getcwd(), interactive=False, answers={"git_workspace_root": os.path.expanduser("~/'+c.workspace+'")})',
-      'cfg["server"].update(host="127.0.0.1", port='+c.port+')','config.save_config(cfg, os.getcwd())','PY',
-      'else echo "Keeping existing config.json. Check the port and paths in Settings."; fi','python3 main.py'];
-    const direct='cd '+dir+' && exec python3 main.py', launch=deb?"exec proot-distro login debian -- bash -lc '"+direct+"'":direct;
-    const launcher=['mkdir -p "$HOME/.local/bin" "$HOME/.local/state"','cat > "$HOME/.local/bin/layaider-start" <<\'LAYAIDER\'',
-      '#!/data/data/com.termux/files/usr/bin/bash','set -eu','umask 077','exec >> "$HOME/.local/state/layaider.log" 2>&1','date',launch,'LAYAIDER','chmod 700 "$HOME/.local/bin/layaider-start"'].join('\n');
-    const setup=`set -eu
-umask 077
-mkdir -p "$HOME/.local/share/layaider-maintain"
-cd "$HOME/.local/share/layaider-maintain"
-python3 - <<'PY'
-import hashlib, io, json, os, pathlib, re, urllib.request, zipfile
+    const download=`import hashlib, io, json, os, pathlib, re, urllib.request, zipfile
 def get(url,cap):
     with urllib.request.urlopen(url,timeout=60) as response:
         payload=response.read(cap+1)
@@ -55,7 +41,42 @@ data=get("https://github.com/layaiderdev/Layaider/releases/download/"+tag+"/"+na
 if len(data)!=asset["size"] or asset["digest"]!="sha256:"+hashlib.sha256(data).hexdigest():
     raise ValueError("Release verification failed")
 z=zipfile.ZipFile(io.BytesIO(data))
-for filename in ("offline.py","update.py"):
+`;
+    const install=`if [ ! -e ${dir} ]; then
+python3 - ${dir} <<'PY'
+${download}import sys, tempfile
+root=pathlib.Path(sys.argv[1])
+root.parent.mkdir(parents=True,exist_ok=True)
+if root.exists() or root.is_symlink():
+    raise ValueError("Installation folder already exists")
+if not {"Layaider/main.py","Layaider/src/update.py","Layaider/src/vault.py"} <= set(z.namelist()):
+    raise ValueError("Incomplete service release")
+if sum(e.file_size for e in z.infolist())>134217728 or any(not n.startswith("Layaider/") or ".." in n.split("/") or chr(92) in n for n in z.namelist()):
+    raise ValueError("Invalid release structure")
+with tempfile.TemporaryDirectory(dir=root.parent) as temp:
+    z.extractall(temp)
+    source=pathlib.Path(temp)/"Layaider"
+    if ('VERSION = "'+tag[1:]+'"') not in (source/"src"/"update.py").read_text():
+        raise ValueError("Mismatched release version")
+    source.rename(root)
+print("Installed stable service",tag)
+PY
+fi`;
+    const init=['set -eu','umask 077',install,'cd '+dir,
+      'test -f src/vault.py || { echo "Update Layaider to the matching release first."; exit 1; }',
+      'if [ ! -e config.json ]; then', "python3 - <<'PY'",'import sys, os','sys.path.insert(0, "src")','import config',
+      'cfg = config.run_first_time_init(os.getcwd(), interactive=False, answers={"git_workspace_root": os.path.expanduser("~/'+c.workspace+'")})',
+      'cfg["server"].update(host="127.0.0.1", port='+c.port+')','config.save_config(cfg, os.getcwd())','PY',
+      'else echo "Keeping existing config.json. Check the port and paths in Settings."; fi','python3 main.py'];
+    const direct='cd '+dir+' && exec python3 main.py', launch=deb?"exec proot-distro login debian -- bash -lc '"+direct+"'":direct;
+    const launcher=['mkdir -p "$HOME/.local/bin" "$HOME/.local/state"','cat > "$HOME/.local/bin/layaider-start" <<\'LAYAIDER\'',
+      '#!/data/data/com.termux/files/usr/bin/bash','set -eu','umask 077','exec >> "$HOME/.local/state/layaider.log" 2>&1','date',launch,'LAYAIDER','chmod 700 "$HOME/.local/bin/layaider-start"'].join('\n');
+    const setup=`set -eu
+umask 077
+mkdir -p "$HOME/.local/share/layaider-maintain"
+cd "$HOME/.local/share/layaider-maintain"
+python3 - <<'PY'
+${download}for filename in ("offline.py","update.py"):
     block=z.read("Layaider/src/"+filename)
     compile(block,filename,"exec")
     pathlib.Path(filename+".new").write_bytes(block)
@@ -141,7 +162,7 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
           mark('tools','I installed the dependencies'))+
         code('Termux packages','Run in Termux. Review the package list before accepting.',s.termux)+
         (deb?code('Debian login','Skip the install line if Debian already exists.',s.debian)+code('Debian packages','Run inside Debian.',s.packages):'')+
-        code('2 · Start Layaider','Run in '+(deb?'Debian':'Termux')+'. A fresh setup clones the main branch. Existing installs keep their paths and port. For the matching release, extract the bundled service ZIP into your install folder first.',s.server)+
+        code('2 · Start Layaider','Run in '+(deb?'Debian':'Termux')+'. A fresh setup downloads the latest stable service ZIP and checks its GitHub digest and version. Existing installs keep their paths and port. For the matching release, extract the bundled service ZIP into your install folder first.',s.server)+
         block('Check the dashboard',mark('service','The server printed its address')+button('connect','Check service at '+cfg.ip+':'+cfg.port,'',true)+button('tab','Check versions','health'))+
         block('3 · Add a connection','<p>For local Android projects, choose Connections → Phone connections. For server projects, use GitHub accounts. Save a separate name for each login or token. Link that connection to the target once. Tokens stay on the device that performs the operation.</p>'+mark('account','I connected my repository'))+
         block('4 · Aider (optional)','<p>Choose a trusted server repository. Install Aider in the same environment as the server. Add the model and encrypted key in Aider, create a blueprint, then launch it in Live. Termux may require native build tools. Try Debian if dependencies fail.</p>'+
@@ -160,6 +181,7 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
       return block('Launch order','<p>Start Termux, then '+(cfg.platform==='debian'?'Debian, then ':'')+'Layaider. Managed services start in dependency order. Start a model session in Live when its repository is ready.</p>'+
         (ctx.native?button('terminal','Open Termux')+button('launch','Start installed service','',true):'')+
         button('connect','Retry connection')+button('check','Refresh startup log'))+
+        (ctx.native?code('Install both launchers','Run once in regular Termux after setting up the server. Replaces the private start and maintenance scripts for '+cfg.platform+' · ~/'+cfg.install+' · port '+cfg.port+'. Review and run again after a profile change.','(\nset -eu\n'+s.maintenance+'\n'+s.launcher+'\n)'):'')+
         automation()+(data?data.managed.map((r,i)=>block(r.name+' · '+(r.up?'Running':'Stopped'),
           '<label><input type="checkbox" id="sg-auto'+i+'" '+(r.auto?'checked':'')+'> Start with Layaider</label>'+
           '<label>Start after<select id="sg-after'+i+'"><option value="">No prerequisite</option>'+data.managed.filter(k=>k.id!==r.id).map(k=>'<option value="'+esc(k.id)+'" '+(r.after===k.id?'selected':'')+'>'+esc(k.name)+'</option>').join('')+'</select></label>'+
@@ -415,5 +437,14 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
       return (await fetch('/api/ping')).ok;
     }});
   });
-  return {open};
+  function profile(port){
+    try{return validate(JSON.parse(localStorage.getItem(store)))}catch{return defaults(port)}
+  }
+  function match(info){
+    if(!info.installFolder)throw Error('The installation must be under your private home folder.');
+    const p=validate({...profile(info.port),install:info.installFolder,port:info.port,platform:info.platform,
+      ...(info.workspaceFolder?{workspace:info.workspaceFolder}:{})});
+    localStorage.setItem(store,JSON.stringify(p));
+  }
+  return {open,profile,match};
 })();

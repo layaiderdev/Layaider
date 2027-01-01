@@ -1883,19 +1883,24 @@ async function createRepo(p) {
   } else { gitToast('could not create: ' + ((res && res.error) || p), false); }
 }
 
-function deleteRepo(p, name) {
+async function deleteRepo(p, name) {
+  let review;
+  try {
+    const reply=await fetch('/api/repo/lifecycle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'review',path:p})});
+    review=await reply.json();
+    if(!review.ok)throw Error(review.error);
+  }catch(e){gitToast(e.message,false);return;}
   lkConfirm({
     level: 'type', danger: true, heading: 'Delete the git in ' + (name || 'this repo') + '?',
     match: 'delete',
-    detail: 'Removes the .git folder (git history + remote links) from this repo. Your files stay on disk — this just un-inits the repo so you can start its git over. Type "delete" to confirm.',
-    confirmLabel: 'Delete .git',
+    detail: p+' · '+review.pending+' pending · '+review.outgoing+' commits outside tracking refs · '+review.stashes+' stashes. Move Git history into local recovery. Keep files and remote copies. Type "delete" to confirm.',
+    confirmLabel: 'Deinitialise',
     onConfirm: async function () {
-      var r = await fetch('/api/repo/deinit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) })
+      var r = await fetch('/api/repo/deinit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p, ticket:review.ticket }) })
         .then(function (x) { return x.json(); }).catch(function () { return null; });
       if (r && r.ok) {
         gitToast('git removed from ' + (name || p), true);
-        if (r.active !== REPO_CACHE.active) repoSelected(r.active);
-        else { loadRepos(); if (location.hash === '#repos') loadReposTab(); }
+        loadRepos(); if (location.hash === '#repos') loadReposTab();
       } else { gitToast((r && r.error) || 'delete failed', false); }
     },
   });
@@ -1905,18 +1910,23 @@ function deleteRepo(p, name) {
 // untouched — this only removes it from the picker (and clears the active
 // selection if it pointed here). De-init (deleteRepo, above) is the destructive
 // .git removal; forget is the gentle one. Both refresh the Repositories tab.
-function forgetRepo(p, name) {
+async function forgetRepo(p, name) {
+  let review;
+  try {
+    const reply=await fetch('/api/repo/lifecycle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'review',path:p})});
+    review=await reply.json();
+    if(!review.ok)throw Error(review.error);
+  }catch(e){gitToast(e.message,false);return;}
   lkConfirm({
     heading: 'Forget ' + (name || 'this repo') + '?',
-    detail: 'Removes it from Layaider’s repository list. Files and git history are untouched on disk — you can add it back any time. Repos found automatically under the workspace root may reappear after a rescan.',
+    detail: 'Hide this copy from automatic scans. Keep files and Git history. Restore it from Repositories → Recovery bin.',
     confirmLabel: 'Forget',
     onConfirm: async function () {
-      var r = await fetch('/api/repo/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) })
+      var r = await fetch('/api/repo/lifecycle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation:'forget', path:p, ticket:review.ticket }) })
         .then(function (x) { return x.json(); }).catch(function () { return null; });
       if (r && r.ok) {
         gitToast('forgot ' + (name || p), true);
-        if (r.active !== REPO_CACHE.active) repoSelected(r.active);
-        else { loadRepos(); if (location.hash === '#repos') loadReposTab(); }
+        loadRepos(); if (location.hash === '#repos') loadReposTab();
       } else { gitToast((r && r.error) || 'forget failed', false); }
     },
   });

@@ -1,6 +1,6 @@
 // Only authentication data and opaque envelopes belong in this Worker.
 const C=crypto.subtle, enc=new TextEncoder(), b=s=>enc.encode(s), minute=60000, day=1440*minute;
-const origin='https://layaider.themaptable.com', version='2027.01.01.2';
+const origin='https://layaider.themaptable.com', version='2027.01.02.1';
 const utf=a=>new TextDecoder().decode(a);
 const encode=x=>btoa(String.fromCharCode(...new Uint8Array(x))).replaceAll('/','_').replaceAll('+','-').replace(/=+$/,'');
 const decode=x=>Uint8Array.from(atob(x.replaceAll('_','/').replaceAll('-','+')),c=>c.charCodeAt(0));

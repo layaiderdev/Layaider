@@ -439,10 +439,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Cannot check services. Check storage and repository access."}, 500)
         if path == "/api/ping":
             return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
-                               "unifiedVersion": 1, "copyVersion": 1, "reviewPaths": True, "scopedCheck": True, "activeRepo": config.active_repo(),
+                               "unifiedVersion": 1, "copyVersion": 1, "lifecycle": 1, "reviewPaths": True, "scopedCheck": True, "activeRepo": config.active_repo(),
                                "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
         if path == "/api/update/status":
-            return self._json({"version": update.VERSION, "environment":update.environment(), "pid": os.getpid(), **update.status(config.state_dir())})
+            details={}
+            if self.client_address[0] in ("127.0.0.1","::1",self.connection.getsockname()[0]):
+                install=Path(config.install_path()).resolve()
+                workspace=Path(config.git_workspace_root()).resolve()
+                home=Path.home().resolve()
+                details=dict(installPath=str(install),workspace=str(workspace),port=config.server_port(),
+                             platform="termux" if config.native_termux() else "debian")
+                for name,path in (("installFolder",install),("workspaceFolder",workspace)):
+                    if home in path.parents:
+                        details[name]=path.relative_to(home).as_posix()
+            return self._json({"version": update.VERSION, "environment":update.environment(), "pid": os.getpid(), **details, **update.status(config.state_dir())})
         if path == "/api/aider/store":
             try:
                 return self._json(storage.aider_store())
@@ -744,21 +754,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "id and path required"}, 400)
             ok = config.associate_path(rid, p)
             return self._json({"ok": bool(ok), "active": config.active_repo()})
-        if path == "/api/repo/deinit":
-            # Remove the .git folder (de-init), keeping the files. Only for repos
-            # Layaider already manages, so it can't be aimed at arbitrary paths.
-            p = body.get("path")
-            rp = str(Path(p).expanduser()) if isinstance(p, str) and p else ""
-            if not rp or not config.is_git_repo(rp):
-                return self._json({"ok": False, "error": "not a git repo"}, 400)
-            if rp not in {r["path"] for r in config.discover_repos()}:
-                return self._json({"ok": False, "error": "unknown repo"}, 400)
+        if path in ("/api/repo/lifecycle", "/api/repo/deinit"):
+            if self.client_address[0] not in ("127.0.0.1","::1",self.connection.getsockname()[0]):
+                return self._json({"ok":False,"error":"Manage copies on their own device."},403)
+            if self.headers.get_content_type()!="application/json":
+                return self._json({"ok":False,"error":"Review this copy in Repositories."},400)
+            import lifecycle
+            if path.endswith("/deinit"):
+                body["operation"]="deinit"
+            if body.get("operation") not in ("review","list","inspect") and session.aider_status()["active"]:
+                return self._json({"ok":False,"error":"Finish Aider first."},423)
             try:
-                shutil.rmtree(os.path.join(rp, ".git"))
-            except Exception as e:
-                return self._json({"ok": False, "error": str(e)}, 200)
-            config.forget_repo(rp)
-            return self._json({"ok": True, "active": config.active_repo()})
+                return self._json(lifecycle.manage(body))
+            except (ValueError, RuntimeError, TypeError, OSError, subprocess.SubprocessError) as e:
+                return self._json({"ok":False,"error":str(e)},409)
         if path.startswith("/api/servers/"):
             action = path[len("/api/servers/"):]
             try:

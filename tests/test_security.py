@@ -208,6 +208,70 @@ class RepoDiscoveryTests(unittest.TestCase):
         _reset_config()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def _life(self,op,path='repoA',**kwargs):
+        import lifecycle
+        return lifecycle.manage(dict(operation=op,path=str(self.tmp/'workspace'/path),**kwargs))
+
+    def _undo(self,key,op='restore',**kwargs):
+        ticket=self._life("inspect",id=key)["ticket"]
+        return self._life(op,id=key,ticket=ticket,**kwargs)
+
+    def test_deinit_restores_history_and_preserves_pending(self):
+        a=self.tmp/'workspace'/'repoA'
+        original=(a/'.git'/'HEAD').read_bytes()
+        (a/'README.md').write_text("uncommitted")
+        (a/'.gitignore').write_text("ignored\n")
+        (a/'ignored').write_text("private")
+        preview=self._life("review")
+        self.assertEqual(preview["outgoing"],1)
+        self.assertEqual(preview["ignored"],1)
+        self.assertGreaterEqual(preview["pending"],2)
+        k=self._life("deinit",ticket=preview['ticket'])["id"]
+        self.assertFalse((a/'.git').exists())
+        self.assertEqual((a/'README.md').read_text(),"uncommitted")
+        self.assertEqual((a/'ignored').read_text(),"private")
+        self._undo(k)
+        self.assertEqual((a/'.git'/'HEAD').read_bytes(),original)
+        self.assertEqual(self._life('list')['items'],[])
+
+    def test_archive_no_overwrite_or_accidental_purge(self):
+        a=self.tmp/'workspace'/'repoA'
+        key=self._life('archive',ticket=self._life('review')['ticket'])['id']
+        self.assertFalse(a.exists())
+        a.mkdir()
+        with self.assertRaises(ValueError):self._undo(key)
+        with self.assertRaises(ValueError):self._undo(key,'purge',confirm='repoB')
+        self._undo(key,'purge',confirm='repoA')
+        self.assertTrue(a.is_dir())
+        self.assertTrue((a.parent/'repoB'/'.git').is_dir())
+
+    def test_forget_survives_scans(self):
+        a=self.tmp/'workspace'/'repoA'
+        config.add_to_catalog(str(a))
+        k=self._life("forget",ticket=self._life("review")['ticket'])['id']
+        self.assertNotIn(str(a),[r['path'] for r in config.discover_repos()])
+        self.assertTrue((a/'.git').is_dir())
+        self._undo(k)
+        self.assertIn(str(a),[r['path'] for r in config.discover_repos()])
+
+    def test_reject_cross_copy_changed_or_reused_review(self):
+        t=self._life('review')['ticket']
+        with self.assertRaises(ValueError):self._life('deinit','repoB',ticket=t)
+        with self.assertRaises(ValueError):self._life('archive',ticket=t)
+        t=self._life('review')['ticket']
+        (self.tmp/'workspace/repoA/README.md').write_text("new data")
+        with self.assertRaises(ValueError):self._life('deinit',ticket=t)
+        self.assertTrue((self.tmp/'workspace/repoA/.git').is_dir())
+
+    def test_unborn_and_shared_history_protection(self):
+        ws=self.tmp/'workspace'
+        _git(['init'],ws/'plain')
+        self.assertEqual(self._life('review','plain')['outgoing'],0)
+        (ws/'repoA/.git/worktrees').mkdir()
+        with self.assertRaises(ValueError):self._life("review")
+        _init_repo(ws/'repoB/sub')
+        with self.assertRaises(ValueError):self._life('review','repoB')
+
     def test_discovers_git_repos_only(self):
         names = {r["name"] for r in config.discover_repos()}
         self.assertIn("repoA", names)
@@ -852,6 +916,25 @@ class StaticServerTests(unittest.TestCase):
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             return e.code, b""
+
+    @unittest.skipUnless(HAVE_GIT, "Git required")
+    def test_reviewed_copy_route_and_install_details(self):
+        repo=self.tmp/"workspace"/"test-copy"
+        _init_repo(repo)
+        code,raw=self._get("/api/update/status")
+        self.assertEqual(code,200)
+        self.assertEqual(json.loads(raw)["installPath"],str((self.tmp/"install").resolve()))
+        code,data=self._post("repo/deinit",path=str(repo))
+        self.assertEqual(code,409)
+        self.assertTrue((repo/".git").is_dir())
+        code,data=self._post("repo/lifecycle",path=str(repo),operation="review")
+        self.assertEqual(code,200,data)
+        code,output=self._post("repo/lifecycle",path=str(repo),operation="deinit",ticket=data["ticket"])
+        self.assertEqual(code,200,output)
+        self.assertTrue((repo/"README.md").exists())
+        self.assertFalse((repo/".git").exists())
+        code,items=self._post("repo/lifecycle",operation="list")
+        self.assertEqual(items["items"][0]["id"],output["id"])
 
     def test_serves_public_index(self):
         code, body = self._get("/")

@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2027.01.01.2"
+VERSION = "2027.01.02.1"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -370,7 +370,7 @@ def prepare(state, root, body):
                 "device_config": str(config._device_config_file())}
         verify_checkout(root, plan, applying=False)
         save(folder / "plan.json", {**plan, "port": config.server_port()})
-        return {"ok": True, "job": job, "source": label, "files": sorted(changed),
+        return {"ok": True, "job": job, "source": label, "files": sorted(changed), "installPath":str(root),
                 "commit": git_plan["tip"] if git_plan else None}
     except Exception:
         shutil.rmtree(folder)

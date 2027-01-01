@@ -31,7 +31,7 @@ HARBOUR_ASSETS = {
     "palette.js", "colours.css", "colours.js", "harbour.js",
 }
 REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {"public/" + name for name in HARBOUR_ASSETS} | {
-    "src/workbench.py", "src/offline.py", "public/attention.js", ".gitignore", ".github/workflows/mobile.yml", ".github/workflows/pages.yml", ".github/workflows/windows.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "src/vault.py", "src/maintenance.py", "src/github_ops.py", "src/localtools.py", "src/attention.py", "docs/SETUP.md", "docs/WORKSPACE_CONTROLS.md", "docs/ANDROID_WORKSPACE.md",
+    "src/lifecycle.py", "src/workbench.py", "src/offline.py", "public/attention.js", ".gitignore", ".github/workflows/mobile.yml", ".github/workflows/pages.yml", ".github/workflows/windows.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "src/vault.py", "src/maintenance.py", "src/github_ops.py", "src/localtools.py", "src/attention.py", "docs/SETUP.md", "docs/WORKSPACE_CONTROLS.md", "docs/ANDROID_WORKSPACE.md",
     "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java", "android/tests/WorkspaceFilesTest.java",
     "android/tests/PhoneGitTest.java",
     "android/tests/GitWireTest.java",

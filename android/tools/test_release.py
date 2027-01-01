@@ -122,6 +122,9 @@ class ReleaseTests(unittest.TestCase):
           global.document = {documentElement:{hasAttribute:()=>true}};
           global.HarbourArt = {icon:()=>''};
           require('./public/desk-nav.js');
+          const sidebar=DeskNav.sidebar({phone:true,working:true,enabled:false},'home');
+          assert.ok(sidebar.includes('Trusted devices')&&sidebar.includes('data-go="devices"'));
+          assert.equal(DeskNav.state('devices',{phone:true,enabled:false}).open,true);
           const next=s=>DeskNav.recommendation(s)[0];
           const linked={remote:'origin',hasCommits:true,ahead:1,behind:0};
           assert.equal(next({}), 'setup');

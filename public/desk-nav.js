@@ -7,6 +7,7 @@ const items={
   accounts:['GitHub accounts','link','connections'],servers:['Managed services','server','servers'],system:['System','cpu','system'],
   security:['Security','checked','security'],bashrc:['Bashrc','code','bashrc'],dev:['Developer','activity','dev'],
   serviceSettings:['Server settings','settings','settings'],
+  devices:['Trusted devices','security'],
   services:['Layaider servers','sync'],inbox:['Notifications','bell'],settings:['Settings','settings'],updates:['Updates','down'],
   serverGit:['Git tools','git','git'],serverSync:['Sync tools','sync','sync'],serverFiles:['File tools','folder','files'],
   serverRepos:['Server repositories','repo','repos']
@@ -18,7 +19,7 @@ try{
 }catch{}
 const groups=[['Workspace',main],['Assistant',['aider','live','chathistory']],
   ['Services',['servers','system','security','bashrc','dev','serviceSettings']],
-  ['Accounts',['accounts']],['Manage',['services','inbox','updates','settings']]];
+  ['Accounts',['devices','accounts']],['Manage',['services','inbox','updates','settings']]];
 const toolKeys=groups[1][1].concat(groups[2][1],['accounts']);
 const forRepo=['serverGit','serverSync','serverFiles','chathistory','live'];
 const keyFor=tab=>Object.keys(items).find(k=>items[k][2]===tab);
@@ -31,6 +32,7 @@ const describe={
   aider:'Set up models, provider keys and launch blueprints. You can configure Aider before starting it.',
   live:'Start a blueprint in a server repository or return to a running Aider session.',
   chathistory:'Read conversations stored with a server checkout. Aider can be stopped.',
+  devices:'Approve this account’s devices and inspect encrypted repository reports.',
   accounts:'Manage GitHub profiles across working copies.',
   servers:'Manage and monitor services configured on the connected host.',
   security:'Review the server’s scan scope and authorisations. Opening this page does not start a scan.',

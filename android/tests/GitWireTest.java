@@ -84,6 +84,22 @@ public final class GitWireTest {
             a.commit(sensitive,"Undo","A","a@example.org",intermediate);
             check(a.outgoingPrivate(merged).contains(".env"));
             run("git","-C","remote","fsck","--full");
+            a.branchAt("work/offline",merged,a.head());
+            Map<String,byte[]> pending=a.tree("HEAD");
+            pending.put("pending.md",GitWire.bytes("draft"));
+            a.stash("draft",pending,"A","a@example.org",a.head());
+            byte[] bundled=a.bundle();
+            PhoneGit restored=new PhoneGit(base.resolve("restored").toFile());
+            restored.importBundle(new ByteArrayInputStream(bundled));
+            check(restored.copyState().equals(a.copyState()));
+            check(restored.resolve("work/offline").equals(merged));
+            check(restored.stashes().contains("draft"));
+            run("git","-C","restored","fsck","--full");
+            bundled[bundled.length-1]^=1;
+            PhoneGit broken=new PhoneGit(base.resolve("broken").toFile());
+            try{broken.importBundle(new ByteArrayInputStream(bundled));throw new AssertionError("checksum");}
+            catch(IOException expected){check(broken.head().isEmpty());}
+            System.out.println("Offline Git bundle passed: branches, stashes, exact IDs and corrupt pack rejection.");
             System.out.println("Smart Git passed: empty origin, exact IDs, authors, executable mode, delta pack, deletion, divergence and stale refs.");
         }finally{try(java.util.stream.Stream<Path> ps=Files.walk(base)){ps.sorted(Comparator.reverseOrder()).forEach(p->p.toFile().delete());}}
     }

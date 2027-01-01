@@ -1,6 +1,39 @@
 # Layaider
 
-## Layaider 2027.01.01.2
+## Layaider 2027.01.02.1
+
+### Managing this copy
+
+Use **Repositories → Manage** on a specific row, or **Manage copy** on Home, Git, Files or Sync. Pick an operation and confirm it. The location on the confirmation identifies the only copy that will change. Export important work first. On Android, use both **Export ZIP** for current files and **Export Git bundle** for committed history, branches and named stashes.
+
+| Action | Effect |
+|---|---|
+| Forget | Hide from automatic scans. Keep the original folder and history. |
+| Deinitialise Git | Retain files. Detach local history into the recovery bin. Android also detaches the saved destination and local snapshots. |
+| Remove local copy | Park the entire folder in local recovery and free up its original name. |
+| Restore | Return a recovery item without replacing another checkout. |
+| Erase | Permanently delete a recovery item after confirming its original folder name. This is a filesystem deletion with no secure-erasure guarantee. |
+
+Open **Repositories → Recovery bin** on the same device and storage location to restore or erase. Recovery uses local storage. An Android archived folder has a generated name starting with `Layaider-removed-`. Server copies use a hidden sibling directory starting with `.layaider-recovery-`. Leave these directories in place. Recovery is separate from an exported backup. Clearing app data can remove Android history and the recovery index.
+
+Whole folder removal is limited to directly managed workspace folders on the server and writable Android external-storage folders with rename and deletion support. Use Git's own tools for linked worktrees, submodules and shared object stores. Chrome browser projects are managed from **Recent projects**. Deleting a browser project removes its browser snapshots and browser-only files. None of these actions deletes another device's copy or a GitHub repository.
+
+### Trusted devices and offline handover
+
+Open **Trusted devices** from Home or the menu. Sign in, check the device fingerprint on both screens and approve only your own device. Vault membership lets approved devices decrypt credentials you chose to share. Device reports are dated snapshots. Local-only projects are excluded. Revocation rotates the vault key. Revoke any credentials already copied to a lost device at their provider too.
+
+Use **Repositories → Import Git bundle** on Android to preview a full Layaider v2 bundle and restore into a new folder. Verify the source and protect the bundle like a private backup. It can contain private material in older commits. Only the committed files at the selected branch tip are checked out. Review and transfer unfinished work separately. The phone accepts up to 32 MiB of packed history, with additional object, path and working file limits. Use desktop Git for incremental bundles, tags, unsupported references or larger projects.
+
+LAN discovery, direct network Git transfers, a primary Git host and remote removals remain separate development stages. No network listener is added. The device catalogue shows account membership, not physical proximity.
+
+### Android installation and maintenance
+
+Choose **Updates** on Home, or **More → Installation & updates**. The Android package and Python service update independently. Fresh guided setup uses a verified stable service download. Existing service paths are preserved.
+
+- **Server running** — choose **Installation details** to check the actual runtime, port, service folder and workspace. Review a stable update or a trusted ZIP or folder accessible to the service. Confirm **Install and restart**. Leave the dashboard open to verify the restart. On older services, check the existing server controls or use stopped maintenance.
+- **One-time setup** — configure the actual environment and paths, then use **Install launchers**. Run the generated commands in regular Termux after reviewing them. Reinstall both launchers after changing the profile. The APK needs Termux command permission and Termux's external-app setting for launch buttons. Manual commands remain available.
+- **Server stopped** — use **Start server** or **Open updater in Termux**. Finish Aider and stop the relevant service before applying stopped maintenance. Review the destination and files in Termux before entering `INSTALL`. The updater also supports choosing a release tag, a trusted local source and rollback.
+- **On open** — leave the service alone, offer to start, or explicitly enable automatic launch after verifying the profile. New versions always require approval before installation. Disconnecting turns off automatic start.
 
 ### Shared workspace
 
@@ -101,7 +134,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2027.01.01.2
+## Harbour · 2027.01.02.1
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -129,7 +162,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2027.01.01.2` service
+`127.0.0.1` (default port `7070`). Use the matching `2027.01.02.1` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

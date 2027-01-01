@@ -28,7 +28,7 @@ final class WorkspaceBridge {
     private final ConnectionVault accounts;
 
     WorkspaceBridge(MainActivity a){app=a;accounts=new ConnectionVault(a);settings=a.getSharedPreferences("workspace",0);}
-    void close(){closed=true;pending=null;params=null;plan=null;reads.shutdownNow();}
+    void close(){closed=true;pending=null;params=null;plan=null;reads.shutdownNow();disk.execute(()->{try{cancelBundle();}catch(IOException ignored){}});}
     private void async(ExecutorService thread,Reply callback,Job task){
         thread.execute(()->{
             if(closed) return;
@@ -55,7 +55,7 @@ final class WorkspaceBridge {
                     DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:Documents"));
                 if(!kind.equals("folder")) i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-            } else if(kind.matches("zip|readJSON")){
+            } else if(kind.matches("zip|readJSON|openBundle")){
                 i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
             } else if(kind.matches("export|bundle|saveJSON")){
                 String name=a.optString("name","Layaider").replaceAll("[^a-zA-Z0-9 _.-]","_");
@@ -118,6 +118,7 @@ final class WorkspaceBridge {
             }
             RepoFolder root=root(a);
             String name=a.optString("project","");
+            if(k.equals("openBundle"))return previewBundle(a,uri);
             if(k.equals("zip")||k.equals("folder")){
                 Map<String,byte[]> input=k.equals("zip")?WorkspaceFiles.unzip(app.getContentResolver().openInputStream(uri)):
                         new RepoFolder(app.getContentResolver(),uri).read("");
@@ -154,12 +155,184 @@ final class WorkspaceBridge {
     }
     private JSONObject directory() throws Exception {
         JSONObject value=new JSONObject().put("workspace",workspace()).put("label",settings.getString("label","")).put("folders",new JSONArray());
-        if(!settings.getString("tree","").isEmpty()) value.put("folders",new JSONArray(root(value).folders()));
+        if(!settings.getString("tree","").isEmpty()) value.put("folders",new JSONArray(visible(root(value))));
         return value;
+    }
+    private File stagedHistory;
+    private String bundleWorkspace="",bundleToken="";
+    private long bundleTimeout;
+    private void cancelBundle()throws IOException{
+        if(stagedHistory!=null)erasePrivate(stagedHistory);
+        stagedHistory=null;bundleToken="";
+    }
+    private JSONObject previewBundle(JSONObject a,Uri uri)throws Exception{
+        cancelBundle();
+        File temp=java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(),"git-review-").toFile();
+        try(InputStream in=app.getContentResolver().openInputStream(uri)){
+            PhoneGit g=new PhoneGit(temp);
+            g.importBundle(in);
+            Map<String,byte[]> files=g.tree("HEAD");
+            WorkspaceFiles.validateAll(files);
+            if(safe(files).size()!=files.size())throw new IOException("Protected files at the tip. Review this bundle on a server.");
+            bundleToken=UUID.randomUUID().toString();
+            bundleWorkspace=a.getString("workspace");
+            bundleTimeout=android.os.SystemClock.elapsedRealtime()+600000;
+            JSONObject result=new JSONObject().put("ticket",bundleToken).put("branch",g.branch())
+                .put("branches",new JSONArray(g.branches())).put("head",g.head()).put("stashes",g.stashes().size())
+                .put("files",files.size()).put("bytes",bytes(files));
+            stagedHistory=temp;
+            return result;
+        }finally{if(stagedHistory==null)erasePrivate(temp);}
+    }
+    private Object restoreBundle(JSONObject a,RepoFolder repo)throws Exception{
+        if(stagedHistory==null||!bundleToken.equals(a.getString("ticket"))||!workspace().equals(bundleWorkspace)
+                ||android.os.SystemClock.elapsedRealtime()>bundleTimeout)throw new IOException("Review this Git bundle again.");
+        String name=WorkspaceFiles.projectName(a.getString("name"));
+        PhoneGit g=new PhoneGit(stagedHistory);
+        Map<String,byte[]> files=g.tree("HEAD");
+        if(!g.head().equals(a.getString("head"))||safe(files).size()!=files.size())throw new IOException("Review this bundle again.");
+        File target=history(a,name);
+        if(target.exists()||snapshotDir(a,name).exists())throw new IOException("Previous history exists. Choose a new name.");
+        for(String k:settings.getAll().keySet())if(k.startsWith(key()+name+"|"))
+            throw new IOException("This name has existing settings. Choose a new name.");
+        java.nio.file.Files.createDirectories(target.getParentFile().toPath());
+        java.nio.file.Files.move(stagedHistory.toPath(),target.toPath());
+        try{repo.create(name,files);}
+        catch(Exception failure){
+            java.nio.file.Files.move(target.toPath(),stagedHistory.toPath());throw failure;
+        }
+        stagedHistory=null;bundleToken="";gitTicket=null;plan=null;
+        return name;
+    }
+    // Per-root records keep detached history out of new copies with the same name.
+    private String generation(String id){return settings.getString("generation:"+id,id);}
+    private String recordsKey() throws Exception {return "removed:"+workspace();}
+    private JSONObject records() throws Exception {return new JSONObject(settings.getString(recordsKey(),"{}"));}
+    private List<String> visible(RepoFolder root) throws Exception {
+        List<String> list=root.folders();
+        JSONObject saved=records();
+        for(Iterator<String> it=saved.keys();it.hasNext();){
+            JSONObject r=saved.getJSONObject(it.next());
+            if("forget".equals(r.getString("kind")))list.remove(r.getString("path"));
+            if("archive".equals(r.getString("kind")))list.remove(r.getString("parked"));
+        }
+        return list;
+    }
+    private static void erasePrivate(File dir)throws IOException{
+        if(!dir.exists())return;
+        if(java.nio.file.Files.isSymbolicLink(dir.toPath()))throw new IOException("Unexpected link in recovery.");
+        if(dir.isDirectory()){
+            File[] children=dir.listFiles();
+            if(children==null)throw new IOException("Recovery store unavailable.");
+            for(File file:children)erasePrivate(file);
+        }
+        java.nio.file.Files.delete(dir.toPath());
+    }
+    private String copyTicket="",copySignature="";
+    private long expires;
+    private String issue(String signature){
+        expires=android.os.SystemClock.elapsedRealtime()+300000;
+        copySignature=signature;
+        return copyTicket=UUID.randomUUID().toString();
+    }
+    private void checkTicket(JSONObject a,String signature)throws Exception{
+        if(copyTicket.isEmpty()||!copyTicket.equals(a.optString("ticket"))||!copySignature.equals(signature)
+                ||android.os.SystemClock.elapsedRealtime()>expires)throw new IOException("Copy changed or review expired. Review again.");
+        copyTicket="";plan=null;gitTicket=null;
+    }
+    private JSONObject lifecycle(JSONObject a,RepoFolder repo)throws Exception{
+        String op=a.getString("operation"),id=a.optString("id","");
+        JSONObject store=records(),ok=new JSONObject().put("ok",true);
+        if("list".equals(op)){
+            JSONArray rows=new JSONArray();
+            for(Iterator<String> i=store.keys();i.hasNext();){
+                String k=i.next();JSONObject r=store.getJSONObject(k);
+                rows.put(new JSONObject().put("id",k).put("kind",r.getString("kind"))
+                        .put("time",r.getLong("time")).put("path",r.getString("path")));
+            }
+            return ok.put("items",rows);
+        }
+        SharedPreferences.Editor edit=settings.edit();
+        if(op.matches("inspect|restore|purge")){
+            JSONObject r=store.getJSONObject(id);
+            String name=r.getString("path"),kind=r.getString("kind"),old=r.getString("old");
+            String original=r.optString("parked",name);
+            boolean full=kind.equals("archive");
+            String sig=hash(workspace()+id+kind+old+(full?repo.folderID(original)+stamp(repo.checkedCopy(original)):""));
+            if(op.equals("inspect"))return ok.put("path",name).put("kind",kind).put("ticket",issue(sig));
+            checkTicket(a,sig);
+            File current=history(a,name);
+            if(op.equals("purge")){
+                if(kind.equals("forget")||!a.optString("confirm").equals(name)||old.equals(current.getName()))
+                    throw new IOException("Review the folder name and try again.");
+                if(full)repo.purge(original);
+                erasePrivate(new File(new File(app.getFilesDir(),"history"),old));
+                erasePrivate(new File(new File(app.getFilesDir(),"snapshots"),old));
+            }else{
+                if(!full&&!repo.folderID(name).equals(r.getString("folder")))throw new IOException("The original folder changed.");
+                if(!kind.equals("forget")){
+                    if(!current.getName().equals(r.getString("next"))||
+                        (current.exists()&&!new PhoneGit(current).head().isEmpty())||snapshotDir(a,name).exists())
+                        throw new IOException("A new history or backup already exists. It has been preserved.");
+                    String prefix=key()+name+"|";
+                    for(String k:settings.getAll().keySet())if(k.startsWith(prefix))
+                        throw new IOException("This folder has new settings. Keep both copies separate.");
+                    JSONObject saved=r.getJSONObject("settings");
+                    for(Iterator<String> it=saved.keys();it.hasNext();){
+                        String k=it.next();Object v=saved.get(k);
+                        if(v instanceof Boolean)edit.putBoolean(k,(Boolean)v);
+                        else edit.putString(k,(String)v);
+                    }
+                    edit.putString("generation:"+baseId(name),old);
+                    if(full)repo.rename(original,name);
+                }
+            }
+            store.remove(id);
+            if(!edit.putString(recordsKey(),store.toString()).commit())throw new IOException("Check storage. Could not save recovery settings.");
+            return ok;
+        }
+        String name=WorkspaceFiles.projectName(a.getString("path"));
+        if(!visible(repo).contains(name))throw new IOException("Select the original phone folder.");
+        if(repo.hasGit(name))throw new IOException("This folder has a separate .git directory. Manage it from its server.");
+        Map<String,byte[]> files=repo.read(name);
+        PhoneGit g=git(a,name);
+        JSONObject info=summary(a,name,files);
+        String prefix=key()+name+"|",folder=repo.folderID(name);
+        Map<String,Object> prefs=new TreeMap<>();
+        for(Map.Entry<String,?> e:settings.getAll().entrySet())if(e.getKey().startsWith(prefix))prefs.put(e.getKey(),e.getValue());
+        String sig=hash(workspace()+"|"+folder+"|"+name+"|"+stamp(files)+"|"+g.copyState()+"|"+prefs);
+        if(op.equals("review"))return ok.put("ticket",issue(sig)).put("path",name).put("branch",g.branch())
+                .put("branches",g.branches().size()).put("stashes",g.stashes().size())
+                .put("pending",info.getJSONArray("changes").length()).put("ignored",info.getJSONArray("ignored").length())
+                .put("outgoing",info.optInt("ahead",-1)).put("head",g.head()).put("canMove",repo.canPark(name));
+        if(!op.matches("forget|archive|deinit"))throw new IOException("Unknown copy action.");
+        checkTicket(a,sig);
+        id=UUID.randomUUID().toString();
+        String next=UUID.randomUUID().toString();
+        JSONObject record=new JSONObject().put("old",history(a,name).getName()).put("path",name).put("folder",folder)
+                .put("kind",op).put("time",System.currentTimeMillis()).put("next",next);
+        if(!op.equals("forget")){
+            record.put("settings",new JSONObject(prefs));
+            for(String k:prefs.keySet())edit.remove(k);
+            edit.putString("generation:"+baseId(name),next);
+        }
+        if(op.equals("archive")){
+            if(!repo.canPark(name)||!stamp(repo.checkedCopy(name)).equals(stamp(files)))throw new IOException("Review the original folder.");
+            String parked="Layaider-removed-"+id;
+            repo.rename(name,parked);
+            record.put("parked",parked);
+        }
+        store.put(id,record);
+        if(!edit.putString(recordsKey(),store.toString()).commit())throw new IOException("Check storage. Could not save recovery settings.");
+        return ok;
+    }
+
+    private String baseId(String project) throws Exception {
+        return hash(Uri.parse(settings.getString("tree","")).getAuthority()+"|"+settings.getString("root","")+"|"+WorkspaceFiles.projectName(project));
     }
     private File history(JSONObject a,String project) throws Exception {
         if(!workspace().equals(a.getString("workspace"))) throw new IOException("The workspace changed.");
-        String id=hash(Uri.parse(settings.getString("tree","")).getAuthority()+"|"+settings.getString("root","")+"|"+WorkspaceFiles.projectName(project));
+        String id=generation(baseId(project));
         return new File(new File(app.getFilesDir(),"history"),id);
     }
     private PhoneGit git(JSONObject a,String project) throws Exception {
@@ -636,10 +809,13 @@ final class WorkspaceBridge {
             accounts.connect(a).createPrivate();return true;
         }
         RepoFolder repo=root(a);
+        if("restoreBundle".equals(op))return restoreBundle(a,repo);
+        if("cancelBundle".equals(op)){if(bundleToken.equals(a.optString("ticket")))cancelBundle();return true;}
+        if("lifecycle".equals(op))return lifecycle(a,repo);
         if("gitReview".equals(op)||"gitApply".equals(op)){plan=null;return exchange(repo,a,"gitApply".equals(op));}
         if("links".equals(op)){
             JSONArray links=new JSONArray();
-            for(String name:repo.folders())links.put(linkState(name));
+            for(String name:visible(repo))links.put(linkState(name));
             return links;
         }
         if("create".equals(op)){

@@ -177,7 +177,7 @@ $('pair').onsubmit=async e=>{
   }catch(error){statusText(await describe(error));}
 };
 for(const tool of document.querySelectorAll('[data-tool]'))tool.onclick=()=>{
-  $('tool-note').textContent=tool.dataset.tool==='live'?'Aider needs a running desktop server, an Aider installation and a configured blueprint.':'Connect your desktop server to work on repositories in its workspace.';
+  $('tool-note').textContent=tool.dataset.tool==='devices'?'Connect this PC to review signed-in devices. Sharing Wi-Fi alone grants no access.':tool.dataset.tool==='live'?'Aider needs a running desktop server, an Aider installation and a configured blueprint.':'Connect your desktop server to work on repositories in its workspace.';
   connect(tool.dataset.tool);
 };
 $('workspaceNav').onclick=async event=>{
@@ -393,7 +393,7 @@ async function downloads(manual=false){
    if(!rows.length)body.textContent='Open a local folder or create a browser project first.';
    for(const p of rows){
      const box=document.createElement('div');box.className='lc-bar';
-     box.innerHTML=lc.button('open',p.name+' · '+(p.root?'Folder':'Browser'))+lc.button('forget','Forget');
+     box.innerHTML=lc.button('open',p.name+' · '+(p.root?'Folder':'Browser'))+lc.button('forget',p.root?'Forget folder':'Delete browser copy');
      box.append(document.createTextNode(' · Saved '+new Date(p.time).toLocaleString()));
      if(!p.root){
        const exportButton=document.createElement('button');exportButton.textContent='Export JSON';

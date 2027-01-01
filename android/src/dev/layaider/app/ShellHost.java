@@ -102,7 +102,7 @@ final class ShellHost {
         catch (RuntimeException | LinkageError failure) { broken("Unable to resume the workspace."); }
     }
     static boolean workspaceRoute(String route) {
-        return route != null && route.matches("home|repos|files|git|sync|tools|services|inbox|settings|updates"
+        return route != null && route.matches("home|repos|files|git|sync|tools|services|inbox|settings|updates|devices"
                 + "|aider|live|chathistory|servers|security|system|bashrc|dev|accounts|serviceSettings"
                 + "|serverGit|serverSync|serverFiles|serverRepos");
     }

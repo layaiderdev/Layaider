@@ -154,6 +154,34 @@ final class RepoFolder {
         return result;
     }
 
+    String folderID(String name)throws IOException{return project(name).id;}
+    boolean canPark(String name)throws IOException{
+        Node n=project(name);
+        return "com.android.externalstorage.documents".equals(tree.getAuthority()) &&
+            (n.flags & Document.FLAG_SUPPORTS_RENAME)!=0 && (n.flags & Document.FLAG_SUPPORTS_DELETE)!=0;
+    }
+    void rename(String from,String to)throws IOException{
+        single(to);
+        if(!canPark(from)||child(root,to)!=null)throw new IOException("Destination unavailable. Choose an unused name.");
+        Node before=project(from);
+        Uri result=DocumentsContract.renameDocument(resolver,uri(before.id),to);
+        if(result==null||!project(to).id.equals(DocumentsContract.getDocumentId(result)))
+            throw new IOException("Check Android Files. Storage did not confirm the rename.");
+    }
+    void purge(String name)throws IOException{
+        if(!name.matches("Layaider-removed-[0-9a-f-]{36}")||!canPark(name))
+            throw new IOException("Only archived phone folders can be erased.");
+        if(!DocumentsContract.deleteDocument(resolver,uri(project(name).id)))throw new IOException("Could not erase this copy.");
+    }
+    Map<String,byte[]> checkedCopy(String name)throws IOException{
+        Index index=new Index();index.strict=true;
+        Map<String,byte[]> files=new TreeMap<>();
+        Node folder=project(name);
+        index.put("",folder);
+        scan(folder,"",index,files,false);
+        WorkspaceFiles.validateAll(files);
+        return files;
+    }
     boolean hasGit(String name) throws IOException {
         for(Node entry:children(project(name))) if(entry.name.equalsIgnoreCase(".git"))return true;
         return false;
@@ -184,6 +212,7 @@ final class RepoFolder {
         final Map<String,Node> paths = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         final Set<String> seen = new HashSet<>();
         int count, total;
+        boolean strict;
         void put(String path, Node node) throws IOException {
             if (paths.size() >= MAX_ENTRIES || !seen.add(node.id) || paths.put(path, node) != null)
                 throw new IOException("Too many entries, repeated document or conflicting name: " + path);
@@ -193,7 +222,10 @@ final class RepoFolder {
     private void scan(Node parent, String prefix, Index index, Map<String,byte[]> data, boolean checking)
             throws IOException {
         for (Node n : children(parent)) {
-            if (n.name.equalsIgnoreCase(".git") || n.link()) continue;
+            if (n.name.equalsIgnoreCase(".git") || n.link()) {
+                if(index.strict)throw new IOException("Separate Git history or file link found. Archive this copy manually.");
+                continue;
+            }
             single(n.name);
             String path = prefix + n.name;
             WorkspaceFiles.validate(path);

@@ -109,6 +109,7 @@ const phoneRef=(project=selected?.path||'',s=summary)=>({workspace:dir.workspace
 const locationText=()=>selected?keys[selected.kind]+'  ·  '+(isPhone()?dir.label+'/':'')+selected.path:'Choose a working copy';
 const go=(key,label=nav[key][0],style='',img='')=>'<button class="'+style+'" data-go="'+key+'">'+(img?I(img,18):'')+E(label)+'</button>';
 function close(){
+  if(stagedBundle){const {workspace,ticket}=stagedBundle;stagedBundle=null;rpc('cancelBundle',{workspace,ticket}).catch(()=>{});}
   saveDraft();activeDraft='';pendingOverride=null;
   if(modal.open)modal.close();
   modal.replaceChildren();
@@ -152,7 +153,7 @@ const labels={refresh:'Refreshing workspace',profiles:'Loading accounts',wireRev
  'svc-decision':'Reviewing files',import:'Importing files',bundle:'Exporting bundle',connect:'Connecting to service',
  serviceRelease:'Checking release',serviceZip:'Saving service archive',openFile:'Opening file',compareRun:'Comparing files'};
 const writeActions=new Set(['makeCommit','commitPush','commitPull','saveAssignments','finishMerge','decision',
- 'save','createRemote','wireApply','svc-confirm','svc-operation','import','clearPhone','useAccount','forgetAccount',
+ 'lifeApply','bundleRestore','applyService','save','createRemote','wireApply','svc-confirm','svc-operation','import','clearPhone','useAccount','forgetAccount',
  'makeDuplicate','create','unlink','authorSave','apply','saveAccount','ref','ackRecovery']);
 const readOps=new Set(['summary','overview','accounts','directory','links','updates','diff','read','reviewFile','accountFor']);
 const opLabels={summary:'Reading working files',directory:'Reading folders',accounts:'Reading saved connections',links:'Reading repository links',
@@ -412,7 +413,7 @@ async function checkProjects(live,scope='all',queued){
 function chrome(){
   if(!active())serverRelease=null;
   const access=availability();
-  const rail='<div class="brand">'+I('layers',28)+' Layaider</div>'+navigation.sidebar(access,current)+
+  const rail='<div class="brand">'+I('layers',28)+' Layaider</div>'+actions(btn('command','Find actions','link'),ready()?btn('lifeManage','Manage copy','link'):'')+navigation.sidebar(access,current)+
     '<small id="version">Harbour · '+E(app.version||server.version||'')+'</small>';
   if($('rail')._menu!==rail){
     const focus=document.activeElement?.closest('#rail [data-route]')?.dataset.route;
@@ -537,6 +538,7 @@ function commonTools(){
 }
 function toolsPage(){
   return head('More','Select an unavailable tool to see its requirements.',go('services','Check connections','','activity'))+
+    actions(go('devices'),go('updates','Installation & updates'),btn('lifeList','Recovery bin'),ready()?btn('lifeManage','Manage copy'):'')+
     card('Accounts',actions(btn('profiles','GitHub accounts'),vaultButton('Layaider account & devices'),ready()?(isPhone()?btn('authorEdit','Commit identity'):btn('svc-identity','Commit identity')):''))+
     card('Manage',actions(go('updates'),go('settings'),go('inbox'),btn('activityPrefs','Activity'),go('services')))+
     group('Assistant',navigation.groups[1][1],aider?'Aider is running.':online?'Configure Aider before launching a session.':'Requires a Layaider service.')+
@@ -579,7 +581,7 @@ async function probe(heartbeat=false){
   try{
     const p=await apiAt({port},'ping');
     const ctx={port,active:p.activeRepo||'',boot:String(p.boot||''),version:p.version};
-    ctx.reviewPaths=p.reviewPaths===true;ctx.scopedCheck=p.scopedCheck===true;ctx.global=ctx.active;ctx.copyVersion=p.copyVersion||0;
+    ctx.lifecycle=p.lifecycle===1;ctx.reviewPaths=p.reviewPaths===true;ctx.scopedCheck=p.scopedCheck===true;ctx.global=ctx.active;ctx.copyVersion=p.copyVersion||0;
     if(ctx.copyVersion)ctx.active=scopedPath??(selected?.kind==='server'&&selected.site===String(port)?selected.path:ctx.global);
     required(p.ok===true&&p.version&&p.boot,'Unrecognised server.');
     const modern=!!ctx.boot&&p.unifiedVersion>=1;
@@ -674,7 +676,7 @@ function serverInfo(){
     badge(!enabled?'Off':!online?'Offline':compatible?'Connected':'Update',active()?'server':'off'),'server')+
     (online&&(!compatible||status&&!status.capabilities?.panelVersion)?hint('Update the service for direct tool access. Tap Requirements for the existing server controls.',true):'')+
     (online&&compatible&&!status?hint('Status could not be verified. Check again before using server tools.',true):'')+
-    (active()?small(server.active?'Current working copy · '+server.active:'No server repository selected.'):'')+serviceActions());
+    (active()?small(server.active?'Current working copy · '+server.active:'No server repository selected.'):'')+serviceActions()+actions(native&&!online?btn('launchService','Start server','primary'):'',go('updates','Installation & updates')));
 }
 if(native)window.phoneVault={
  call:rpc,
@@ -733,7 +735,7 @@ function home(){
     E(!selected?(native?'Start on your phone or connect a server.':'Select a repository to get started.'):
     !working?'Select this working copy to resume.':phone?summary.branch+' · '+(summary.head?short(summary.head):'No commits yet'):server.active)+
     '</p>'+actions(go(selected&&working?'files':'repos',working?'Open files':'Repositories','primary',working?'folder':'repo'),
-      working?go('git','Git','','git'):go('services','Connections'))+'</div></div>';
+      working?go('git','Git','','git'):go('services','Connections'),working?btn('lifeManage','Manage copy'):'',go('devices'),go('updates','Updates'))+'</div></div>';
   if(!working)return hero+card('Repositories',actions(btn('projectActions','Add repository','primary'),go('repos','View all'),btn('profiles','GitHub accounts')))+
     (desktop?'<div id="windowsHost"></div>':'')+(!load('setupSeen',false)?card('Get started',small('Use a local project or set up optional services.')+actions(btn('guide','Open setup','primary'),btn('hideGuide','Dismiss','link'))):'')+commonTools()+grid(native&&!dir.label?setupPhone():card('Working copies',repoRows(true)||small('No repositories yet.'),go('repos','View all','link')),serverInfo())+browserOption();
   const s=phone?phoneModel():context?.key===ident()?context:null;
@@ -744,7 +746,7 @@ function home(){
   const currentTask=card('Current work',row(pending?pending+' pending changes':s?'Working copy clean':'Status unavailable',
     s?[s.branch,s.connectionLabel||phone&&phoneProfiles.find(c=>c.id===s.account)?.label,label].filter(Boolean).join(' · '):locationText(),
     go(recommended,recommended==='git'?'Review changes':recommended==='files'?'Open files':label,'primary'))+
-    actions(go('files','Files'),go('git','Git'),go('sync','Sync'),btn('profiles','Account'))+
+    actions(go('files','Files'),go('git','Git'),go('sync','Sync'),btn('profiles','Account'),btn('lifeManage','Manage copy'),go('devices'),go('updates'))+
     fold('Review workspace',toolStrip()+actions(btn('branchMenu','Branches'),btn('activityPrefs','Activity'),go('updates','Updates'))));
   const attention=projectItems().filter(item=>flagged(item.project,'git')||flagged(item.project,'sync'));
   const others=card('Across repositories',attention.slice(0,6).map(item=>row(item.title,item.detail,
@@ -773,7 +775,7 @@ function repoRows(recentOnly=false){
       return `<article class="lc-project"><div class="la-repo-row"><button class="plain grow" data-act="choose" data-arg="${E(key)}">
         <span class="marker">${I(r.kind)}</span><span class="grow"><b>${E(leaf(r.path))} ${chosen?'✓':''}</b>
         <small>${E([keys[r.kind],r.branch,off?'Offline':linksByKey.get(key)?.saved?.login?'@'+linksByKey.get(key).saved.login:''].filter(Boolean).join(' · '))}</small></span></button>
-        ${recentOnly?'':btn('copyProfile','Account','link',key)+
+        ${recentOnly?'':btn('lifeManage','Manage','link',key)+btn('copyProfile','Account','link',key)+
           '<button class="icon star" aria-label="'+(pin?'Unpin':'Pin')+'" data-act="pin" data-arg="'+E(key)+'">'+(pin?'★':'☆')+'</button>'}</div>
         ${recentOnly?'':'<p class="la-mini">'+E(labelFor(overview.get(key))||'Check status')+'</p><details><summary>Details &amp; actions</summary>'+small(leaf(r.path))+small(i.sub)+small(i.detail)+small(overview.get(key)?.checkText||'')+
         (!only(key)&&!off?btn('checkCopy','Check GitHub now','link',key):'')+
@@ -803,7 +805,7 @@ function repos(){
   buttons.push(btn('projectActions','Add repository'));
   const filters=['All','Pinned','Recent','Review','Sync','Issues',...(native?['Phone']:[]),keys.server];
   return '<div class="lc-head"><h1>Repositories</h1>'+btn('projectActions','＋ Add')+btn('checkProjects','Check all','primary')+'</div>'+
-    fold('Check by location',scanOptions())+(native&&!dir.label?setupPhone():'')+linkedGroups()+
+    actions(btn('lifeList','Recovery bin'),go('devices'),native&&dir.label?btn('openBundle','Import Git bundle'):'',native&&dir.label&&active()?btn('compare','Compare copies'):'')+fold('Check by location',scanOptions())+(native&&!dir.label?setupPhone():'')+linkedGroups()+
     LC.toolbar('repos','<input id="findRepo" type="search" aria-label="Find a project" placeholder="Find a project" value="'+E(query)+'"><select aria-label="Filter repositories" id="repoFilter">'+opts(filters.map(k=>[k,k]))+'</select>')+
     '<small id="checkNote" role="status">'+E(lastScan)+'</small><div id="repoList" class="lc-list">'+(repoRows()||small('No matching repositories.'))+'</div>'+
     fold('Manage repositories',actions(...buttons,btn('checkLocal','Local changes'))+
@@ -1037,7 +1039,7 @@ function phoneModel(){
 function phoneSync(){
   return phoneStatus()+syncView(phoneModel(),phoneIdentity(),
     fold('Backup & transfer',actions(btn('bundle','Export Git bundle','','','git',!summary.head),
-    btn('import','Import files','','existing','folder'),btn('export','Export ZIP'))+copyTools()));
+    btn('import','Import files','','existing','folder'),btn('export','Export ZIP'),btn('openBundle','Import Git bundle'))+copyTools()));
 }
 function syncView(state,identity,extra){
   const phone=isPhone(),pause=only(ident()),s={...state,only:pause,moved:state.moved??overview.get(ident())?.moved};
@@ -1708,6 +1710,132 @@ page.addEventListener('toggle',e=>{
   node.dataset.pref=String(node.open);
   if(load('rememberFolds',true))save('folds.'+current,{...load('folds.'+current,{}),[panelName(node)]:node.open});
 },true);
+// All operations stay bound to the reviewed folder, workspace and server boot.
+let life=null,stagedBundle=null;
+async function openBundle(){
+  close();
+  const workspace=dir.workspace;
+  const b=await rpc('pick',{kind:'openBundle',workspace});
+  stagedBundle={...b,workspace};
+  dialog('Restore Git bundle',row(b.branch+' · '+short(b.head),b.files+' files · '+size(b.bytes)+' · '+b.stashes+' stashes')+
+    small('Branches · '+b.branches.join(', '))+field('bundleFolder','New phone folder')+
+    hint('Creates an independent local copy with its committed history. No GitHub credentials are copied. Only import bundles you trust. History may contain private files.'),
+    btn('close','Cancel')+btn('bundleRestore','Restore new copy','primary'));
+}
+async function bundleRestore(){
+  required(stagedBundle&&stagedBundle.workspace===dir.workspace,'Review the bundle again.');
+  const {workspace,ticket,head}=stagedBundle;
+  const name=await rpc('restoreBundle',{workspace,ticket,head,name:value('bundleFolder').trim()});
+  stagedBundle=null;close();await choosePhone(name,'git');
+}
+
+const locations=()=>[...(native&&dir.label?['phone']:[]),...(active()?['server']:[])];
+function targetFor(kind){
+  return {kind,site:kind==='phone'?dir.workspace:String(number),ctx:{...server}};
+}
+async function lifecycle(target,body){
+  required(!inFlight.size,'Wait for active transfers to finish.');
+  if(target.kind==='phone'){
+    required(target.site===dir.workspace,'Phone storage changed. Review the folder again.');
+    return rpc('lifecycle',{...body,workspace:target.site});
+  }
+  required(active()&&target.ctx.boot===server.boot&&target.ctx.port===server.port,'Reconnect and review the selected service.');
+  required(target.ctx.lifecycle,'Update the server from Installation & updates to manage copies here.');
+  return apiAt(target.ctx,'repo/lifecycle',body);
+}
+const removal={
+  forget:['Forget','Hide this working copy from scans. Keep files, Git history and remote repositories.'],
+  deinit:['Deinitialise Git','Keep working files, including .gitignore. Move the local history into recovery. A new history can start in this folder.'],
+  archive:['Remove local copy','Move this folder and its Git history into recovery on this device. This frees the original name.'],
+  restore:['Restore','Put the original copy back. A conflicting folder or newer Git history will stop the restore.'],
+  purge:['Delete permanently','Erase this recovery item permanently. This cannot be undone.']
+};
+function manageLocation(t,path){return keys[t.kind]+' · '+(t.kind==='phone'?dir.label+'/':'')+path;}
+async function manageCopy(key){
+  const r=catalogue().find(x=>keyOf(x)===key);
+  required(r&&locations().includes(r.kind),'Reconnect this copy first.');
+  required(!editorDirty(),'Save your open file before managing this copy.');
+  const t=targetFor(r.kind);
+  required(t.site===r.site,'The repository location changed.');
+  if(t.kind==='server'&&!t.ctx.lifecycle)return dialog('Update the server',hint('This service predates recovery and removal controls. Phone copies remain available.'),go('updates','Installation & updates','primary'));
+  const m=await lifecycle(t,{path:r.path,operation:'review'});
+  life={t,m,key};
+  const phone=t.kind==='phone';
+  const links=linksByKey.get(key);
+  const buttons=['forget','deinit',...(m.canMove?['archive']:[])].map(k=>
+    '<div class="manage-option">'+btn('lifeChoice',removal[k][0],k==='forget'?'':'warn',k)+small(removal[k][1])+'</div>').join('');
+  dialog('Manage copy',row(manageLocation(t,m.path),[m.branch,m.branches+' branches',m.stashes+' stashes'].join(' · '))+
+    hint(m.pending+' pending · '+m.ignored+' ignored · '+(m.outgoing<0?'unpublished commits unknown':m.outgoing+(phone?' outgoing on this branch':' commits outside remote-tracking refs')))+
+    small('Based on local information. Check other branches, remote destinations and backups before removing anything.')+
+    actions(btn('jump-git','Git','',key),btn('jump-sync','Sync','',key),btn('copyProfile','Account','',key),
+      btn('only',only(key)?'Resume sync':links?.slug?'Pause sync':'Local only','',key),
+      phone?btn('lifeExport','Export ZIP','','export')+btn('lifeExport','Export Git bundle','','bundle','',!m.head):btn('guide','Backups','','health'))+
+    buttons+(!m.canMove?small(phone?'Full removal requires a writable Android Documents folder with rename and delete support.':'Move whole folders only from the top level of your Git workspace.'):'')+
+    actions(btn('lifeList','Recovery bin'),!phone?toolLink('serverRepos','Server repositories'):''));
+}
+async function recoveryBin(){
+  const lists=await Promise.all(locations().map(async kind=>{
+    const t=targetFor(kind);
+    try{
+      const res=await lifecycle(t,{operation:'list'});
+      return card(keys[kind],res.items.sort((a,b)=>b.time-a.time).map(x=>
+        row(x.path,removal[x.kind][0]+' · '+new Date(x.time).toLocaleString(),
+          actions(...(x.kind==='forget'?['restore']:['restore','purge']).map(op=>
+            btn('lifeRecover',op==='restore'?'Restore':'Erase',op==='restore'?'':'warn',[kind,op,x.id].join('|')))))).join('')||small('Nothing to recover.'));
+    }catch(e){return card(keys[kind],hint(e.message+' Check the service version.',true));}
+  }));
+  dialog('Recovery bin',small('Only connected locations appear here. Recovery items remain on their original device until restored or permanently deleted.')+
+    (lists.join('')||actions(go('services','Connect server'),go('settings','Choose storage'))));
+}
+async function lifeAction(name,arg){
+  if(name==='lifeManage')return manageCopy(arg||ident());
+  if(name==='lifeList')return recoveryBin();
+  if(name==='lifeExport'){
+    const {m,t}=life;
+    const fresh=await rpc('summary',{workspace:t.site,project:m.path});
+    await rpc('pick',{...phoneRef(m.path,fresh),name:m.path,kind:arg});
+    return toast('Export saved.');
+  }
+  if(name==='lifeRecover'){
+    const [kind,op,id]=arg.split('|'),t=targetFor(kind);
+    const m=await lifecycle(t,{operation:'inspect',id});
+    life={t,m,id};
+    arg=op;
+  }
+  required(life,'Review the repository again.');
+  const {m,t,id,key}=life;
+  if(name!=='lifeApply'){
+    life.op=arg;
+    const what=m.kind==='archive'?'working files and local history':m.kind==='forget'?'hidden entry':'detached Git history and its local recovery data';
+    return dialog(removal[arg][0]+'?',row(manageLocation(t,m.path),id?'Selected item · '+what:m.pending+' pending · '+m.stashes+' stashes')+
+      hint(removal[arg][1],arg==='purge')+small('GitHub, other devices and independently exported backups stay unchanged.')+
+      (arg==='purge'?field('eraseName','Type the folder name to erase '+what):''),
+      btn('close','Cancel')+btn('lifeApply',removal[arg][0],arg==='restore'?'primary':'warn'));
+  }
+  const op=life.op;
+  const confirmName=op==='purge'?value('eraseName'):'';
+  if(op==='purge')required(confirmName===leaf(m.path),'The folder name does not match.');
+  await lifecycle(t,{operation:op,ticket:m.ticket,id,path:m.path,confirm:confirmName});
+  life=null;
+  if(key){
+    overview.delete(key);linksByKey.delete(key);
+    if(key===ident()){remember(null);bound=null;scopedPath=undefined;}
+    if(op!=='forget'){
+      for(const k of Object.keys(localStorage)){
+        if(['desk.stop.','desk.decisions.'].some(p=>k.startsWith(p)&&k.slice(p.length).startsWith('['+JSON.stringify(key)+',')))localStorage.removeItem(k);
+      }
+      for(const k of drafts.keys())if(k.startsWith('['+JSON.stringify(key)+','))drafts.delete(k);
+      for(const prefix of ['only.','check.'])localStorage.removeItem('desk.'+prefix+key);
+      const pairs=load('pairs',{});delete pairs[key];for(const k of Object.keys(pairs))if(pairs[k]?.other===key)delete pairs[k];save('pairs',pairs);
+    }
+  }
+  close();
+  if(t.kind==='server')await probe();
+  await directory();
+  await navigate('repos');
+  notify(removal[op][0]+' complete · '+leaf(m.path),keys[t.kind]);
+}
+
 function commandMenu(){
   const routes=navigation.groups.flatMap(([group,list])=>list).filter(k=>k!=='bashrc'||status?.capabilities?.usesBashrc);
   const fav=load('favorites',['repos','git','sync']);
@@ -1715,7 +1843,9 @@ function commandMenu(){
     '<div data-command class="row">'+go(k,nav[k][0],'grow')+btn('favorite',fav.includes(k)?'★':'☆','link',k)+'</div>').join('');
   dialog('Find actions','<input type="search" id="findCommand" aria-label="Find action" placeholder="Search actions and pages">'+
     actions(btn('pickProject','Switch repository'),btn('projectActions','Add repository'),btn('profiles','Accounts'))+
-    (ready()?actions(...gitTabs.map(t=>btn('openGit',t,'',t)))+toolStrip():'')+commands);
+    actions(btn('lifeList','Recovery bin'),btn('guide','Service setup','','config'),btn('guide','Startup & repair','','startup'),'<button data-vault="Repositories">Device reports</button>')+
+    (ready()?actions(btn('lifeManage','Manage copy · Deinitialise Git'),btn('revealSync','Fetch · Pull · Push · Rebase · Disconnect'),
+      btn('revealGit','Stage · Ignore · Leave · Stash'),...gitTabs.map(t=>btn('openGit',t,'',t)))+toolStrip():'')+commands);
   $('findCommand').focus();
   const rows=[...modal.querySelectorAll('[data-command],.actions button')];
   $('findCommand').oninput=()=>rows.forEach(r=>r.hidden=!r.textContent.toLowerCase().includes(value('findCommand').toLowerCase()));
@@ -1747,18 +1877,142 @@ function display(){
   document.documentElement.style.setProperty('--base',(load('scale',100)*.16)+'px');
   document.documentElement.dataset.density=load('density',load('compact',false)?'Compact':'Standard').toLowerCase();
 }
+let servicePlan=null,checkingRestart=false;
+const startupId=p=>JSON.stringify([p.platform,p.install,p.port]);
+function startupChoice(p){
+  const saved=load('startup',{});
+  return saved.id===startupId(p)?saved.mode:'never';
+}
+function phoneService(){
+  const p=SetupGuide.profile(number),mode=startupChoice(p);
+  const profile=(p.platform==='debian'?'Debian in Termux':'Termux')+' · ~/'+p.install+' · 127.0.0.1:'+p.port;
+  return row('Saved startup target',profile)+
+    (number!==p.port?hint('The dashboard is using port '+number+'. Check the profile before starting.',true):'')+
+    actions(!online?btn('launchService','Start server','primary')+btn('connect','Reconnect'):'',
+      btn('guide','Configure','','config'),btn('guide','Install launchers','','startup'))+
+    '<label class="field">When opening Layaider<select id="openService">'+opts([['never','Leave server alone'],['ask','Offer to start'],['auto','Start if stopped']].map(([k,v])=>[k,v])).replace('value="'+mode+'"','value="'+mode+'" selected')+'</select></label>'+
+    actions(btn('maintainService','Open updater in Termux'),btn('serviceZip','Save matching ZIP'),btn('guide','Setup guide'))+
+    small('Install the launchers once in Termux. The updater offers stable releases, local ZIP or folder, and rollback. Saving the APK’s ZIP alone leaves the service unchanged.');
+}
+function serviceUpdateCard(){
+  const state=load('serviceResult.'+number,'');
+  return card('Layaider server',row(active()?'Running · '+server.version:online?'Older service':'Connection unavailable',
+      (native?'127.0.0.1:'+number:location.host)+(native&&active()?(server.version===app.version?' · Matches APK':' · Different from APK'):''))
+    +(state?hint(state):'')+serverVersionUI()+
+    (active()?actions(btn('previewService','Review stable update','primary','stable'),btn('localService','ZIP or folder'),
+      btn('serviceDetails','Installation details'),toolLink('serviceSettings','Server settings')):
+      online?actions(btn('legacy','Existing server controls')):'')+
+    (native?phoneService():''));
+}
+const sleepService=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function connectStartup(p,automatic=false){
+  required(!inFlight.size,'Wait for current transfers to finish.');
+  required(!editorDirty(),'Save the open file first.');
+  if(!automatic&&!confirm('Connect to '+p.platform+' · ~/'+p.install+' on port '+p.port+'? If stopped, run the private ~/.local/bin/layaider-start launcher. Only continue if you installed it.'))return;
+  if(p.port!==number){bound=null;scopedPath=undefined;cached=load('servers.'+p.port,[]);serverRelease=null;}
+  number=save('port',p.port);enabled=save('enabled',true);
+  await probe();
+  const launched=!online;
+  if(!online){
+    if(automatic==='auto')required(load('verifiedLauncher','')===startupId(p),'Start this profile manually once before enabling automatic launch.');
+    stage('Starting Layaider in Termux');
+    await rpc('startTermuxService');
+    for(let n=0;n<10&&!online;n++){
+      await sleepService(500+Math.min(1800,n*300));await probe();
+    }
+  }
+  required(online,'Start was requested. Check the launcher, port and ~/.local/state/layaider.log in Termux.');
+  if(active()){
+    const details=await apiAt(server,'update/status').catch(()=>null);
+    if(details?.installFolder===p.install&&details.platform===p.platform&&details.port===p.port){
+      if(launched)save('verifiedLauncher',startupId(p));
+    }
+    else{
+      save('verifiedLauncher','');
+      save('startup',{mode:'never'});
+      notify('Connected, but the service could not confirm the startup profile. Check Installation details. Automatic start is off.');
+    }
+    await serverVersion();
+  }
+  await reload();toast('Connected to Layaider '+server.version);
+}
+async function startupCheck(){
+  const p=SetupGuide.profile(number),mode=startupChoice(p);
+  if(!['ask','auto'].includes(mode)||busy||document.hidden||modal.open||online||document.querySelector('dialog[open]'))return;
+  if(mode==='auto'&&load('verifiedLauncher','')===startupId(p)&&p.port===number)return run(()=>connectStartup(p,'auto'),'launchService');
+  if(p.port===number&&enabled){await probe();if(online||busy||modal.open)return;}
+  dialog('Start Layaider server?',row(p.platform+' · ~/'+p.install,'127.0.0.1:'+p.port)+
+      small('Start only your installed private Termux launcher. Phone repositories also work offline.'),
+      btn('close','Stay offline')+btn('startupApproved','Start server','primary'));
+}
+async function inspectService(){
+  const info=await apiAt(server,'update/status'),p=native?SetupGuide.profile(number):null;
+  const matches=p&&info.installFolder===p.install&&info.platform===p.platform&&info.port===p.port;
+  dialog('Installation details',row(info.environment,info.version+' · '+(info.port||number))+
+    row('Running installation',info.installPath||'Location unavailable on this service')+
+    row('Git workspace',info.workspace||'Check server settings')+row('Last maintenance',info.message||info.phase||'No recent job')+
+    (p?hint(matches?'Profile matches this installation.':'The saved startup profile is different or cannot be checked. Regenerate the launchers after changing it.',!matches):''),
+    (native?btn('guide','Configure profile','','config')+(info.installFolder&&!matches?btn('matchService','Use running installation'):''):'')+
+    btn('close','Close'));
+}
+async function previewService(source){
+  required(active()&&!desktop,'Connect to the Python service first.');
+  required(!inFlight.size&&!checkingRestart,'Wait for other operations to finish.');
+  const ctx={...server};
+  const path=source==='local'?value('servicePath').trim():'';
+  required(source==='stable'||path,'Enter a path readable by this service.');
+  stage('Validating update files');
+  const result=await apiAt(ctx,'update/preview',{source,path});
+  required(result.ok&&result.job&&result.files?.length&&same(ctx,server),'The installation changed. Check again.');
+  servicePlan={ctx,result};
+  dialog('Review server update',row(result.source,result.installPath||'Current installation · '+ctx.port)+
+      hint('Back up, install and restart this service. Finish Aider and save open files first. Your APK is installed separately.')+
+      '<details><summary>'+result.files.length+' file changes</summary><ul>'+result.files.map(f=>'<li>'+E(f)+'</li>').join('')+'</ul></details>',
+    btn('close','Cancel')+btn('applyService','Install and restart','primary'));
+}
+async function watchService(job,portNo,oldBoot){
+  checkingRestart=true;
+  const note='serviceResult.'+portNo;
+  const task=activity.start('Verifying server restart',{type:'Service update',location:'Port '+portNo,route:'updates',recover:true});
+  let message='Restart unconfirmed. Open Installation details to check maintenance status.',success=false;
+  try{
+    for(let n=0;n<40;n++){
+      await sleepService(n<8?1200:3000);
+      if(portNo!==number||!enabled)break;
+      try{
+        const ping=await apiAt({port:portNo},'ping');
+        const result=await apiAt({port:portNo},'update/status');
+        if(result.job!==job||!['installed','rolled-back','failed'].includes(result.phase))continue;
+        success=result.phase==='installed'&&String(ping.boot)!==oldBoot&&ping.version===result.version;
+        if(result.phase==='installed'&&!success)continue;
+        message=(success?'Verified v'+ping.version+' · ':'')+(result.message||result.phase);break;
+      }catch(_){}
+    }
+    save(note,message);
+    if(portNo===number){
+      serverRelease=null;await probe();notify(message,'Layaider server');
+      if(current==='updates'&&!modal.open)await reload();
+    }
+  }finally{checkingRestart=false;task.finish(success?'Completed':'Check server',message);}
+}
+async function applyService(){
+  required(servicePlan&&same(servicePlan.ctx,server)&&active()&&!inFlight.size,'Review the update again.');
+  const {ctx,result}=servicePlan;servicePlan=null;
+  const reply=await apiAt(ctx,'update/apply',{job:result.job});
+  required(reply.ok&&reply.job===result.job,'The server could not confirm this installation.');
+  save('serviceResult.'+number,'Installer started. Waiting for a verified restart.');
+  close();watchService(reply.job,number,ctx.boot).catch(showError);await reload(false);
+}
 function updates(){
   if(desktop)return head('Updates','Published releases only.')+'<div id="windowsUpdate"></div>'+
     (parent!==window?card('Chrome app',actions(btn('chromeUpdate','Check Chrome updates'))):'');
-  if(!native)return head('Updates')+card('Server software',serverVersionUI()+small('Preview and install server updates in Server settings.')+actions(toolLink('serviceSettings','Server settings')));
+  if(!native)return head('Installation & updates')+serviceUpdateCard();
   return head('Updates','Published releases only. Android asks before installing.')+grid(
     card('Layaider for Android',row('Installed · '+app.version,app.repo,app.available?badge(app.available):'','phone')+
       hint(app.status||'Check GitHub for a newer release.')+
       check('automatic','Check automatically',app.automatic)+
       actions(btn('check','Check now','','','sync',app.busy),app.available?btn(app.downloaded?'install':'download',app.downloaded?'Install update':'Download APK','primary','','down',app.busy):'')),
-    card('Optional server',serverVersionUI()+'<p>The service ZIP contains the server that matches this installed app. Saving a ZIP does not replace a running service.</p>'+
-      small(app.serviceStatus||'')+small(active()?'Running server · '+server.version+(app.version!==server.version?' · check compatibility':' · matching release'):'Service unreachable · installed version unknown')+
-      actions(btn('guide','Stopped service updater','primary','startup'),btn('serviceZip','Save service ZIP','','','archive'),toolLink('serviceSettings','Server settings'))));
+    serviceUpdateCard());
 }
 async function refreshUpdates(op='updates',args={}){
   clearTimeout(updateTimer);
@@ -1887,7 +2141,8 @@ async function reload(read=true){
     const item=overview.get(ident())||{};
     overview.set(ident(),{...item,changes:summary.changes.length});
   }
-  page.innerHTML='<section>'+((ready()&&current==='files')?toolStrip():'')+(ready()&&isPhone()&&summary?.recovery?hint(summary.recovery,true)+actions(btn('workbench','Review backups','','recovery'),btn('ackRecovery','Mark reviewed')):'')+html+'</section>';
+  const manageBar=ready()&&['git','files','sync'].includes(current)?'<div class="copy-tools">'+small(locationText())+btn('lifeManage','Manage copy','link')+'</div>':'';
+  page.innerHTML='<section>'+manageBar+((ready()&&current==='files')?toolStrip():'')+(ready()&&isPhone()&&summary?.recovery?hint(summary.recovery,true)+actions(btn('workbench','Review backups','','recovery'),btn('ackRecovery','Mark reviewed')):'')+html+'</section>';
   if(current==='repos'&&$('repoFilter')){$('repoFilter').value=filter;LC.layout(page.firstElementChild,'repos');}
   if(lastCopy!==ident()){lastCopy=ident();gitTab='Changes';}
   if(current==='git'){selectTab(gitTab);if(isPhone())updatePicks();}
@@ -1911,6 +2166,11 @@ async function reload(read=true){
 }
 async function navigate(key){
   if(!Object.prototype.hasOwnProperty.call(nav,key))return;
+  if(key==='devices'){
+    menu(false);close();
+    const open=document.createElement('button');open.dataset.vault='Devices';open.hidden=true;
+    document.body.append(open);open.click();open.remove();return;
+  }
   if(key==='accounts'){menu(false);return accountsView();}
   if(navigation.isTool(key)){
     menu(false);close();
@@ -1936,6 +2196,9 @@ async function navigate(key){
 }
 let themeContext;
 async function act(name,arg){
+  if(name==='openBundle')return openBundle();
+  if(name==='bundleRestore')return bundleRestore();
+  if(name.startsWith('life')){menu(false);return lifeAction(name,arg);}
   if(name==='svc-account')return accountsView();
   if(name==='svc-clone'&&!arg)arg=load('defaultServer.'+number,'');
   if(name.startsWith('svc-')){
@@ -1962,6 +2225,20 @@ async function act(name,arg){
     return result;
   }
   switch(name){
+    case 'launchService':return connectStartup(SetupGuide.profile(number));
+    case 'startupApproved':close();return connectStartup(SetupGuide.profile(number),'approved');
+    case 'serviceDetails':return inspectService();
+    case 'matchService':{
+      const actual=await apiAt(server,'update/status');
+      SetupGuide.match(actual);save('startup',{mode:'never'});close();await reload(false);
+      return notify('Saved the running profile. Regenerate both launchers in Install launchers before starting automatically.');
+    }
+    case 'maintainService':
+      if(!confirm('Open the installed ~/.local/bin/layaider-maintain launcher? Finish Aider and stop the server before approving maintenance in Termux.'))return;
+      await rpc('maintainTermux');return toast('Check Termux for the maintenance menu.');
+    case 'localService':return dialog('Update from ZIP or folder',field('servicePath','Path on the service host')+small('Use only trusted Layaider sources. Local code runs with the privileges of this service.'),btn('close','Cancel')+btn('previewService','Review files','primary','local'));
+    case 'previewService':return previewService(arg);
+    case 'applyService':return applyService();
     case 'gitTab':return selectTab(arg);
     case 'branchMenu':
       if(current!=='git'){await navigate('git');if(current!=='git')return;}
@@ -1992,8 +2269,15 @@ async function act(name,arg){
     case 'favorite':{
       const list=load('favorites',['repos','git','sync']);save('favorites',list.includes(arg)?list.filter(k=>k!==arg):[arg,...list]);return commandMenu();
     }
+    case 'revealSync':case 'revealGit':{
+      const pageKey=name==='revealSync'?'sync':'git';
+      await navigate(pageKey);
+      if(current!==pageKey)return;
+      for(const d of page.querySelectorAll('details.la-fold'))d.open=true;
+      return;
+    }
     case 'openGit':await navigate('git');if(current==='git')selectTab(arg);return;
-    case 'command':return commandMenu();
+    case 'command':menu(false);return commandMenu();
     case 'menu':return menu(true);
     case 'dismiss':return menu(false);
     case 'close':return close();
@@ -2008,9 +2292,9 @@ async function act(name,arg){
     case 'port':scopedPath=undefined;return dialog('Local server',field('port','Port on this phone',number,'number')+small('Use the port printed by Layaider at startup.'),btn('setPort','Connect','primary'));
     case 'setPort':{
       const portNo=Number(value('port'));required(Number.isInteger(portNo)&&portNo>0&&portNo<=65535,'Enter a port from 1 to 65535.');
-      serverRelease=null;number=save('port',portNo);cached=load('servers.'+number,[]);bound=null;close();return act('connect');
+      if(number!==portNo)save('startup',{mode:'never'});serverRelease=null;number=save('port',portNo);cached=load('servers.'+number,[]);bound=null;close();return act('connect');
     }
-    case 'off':enabled=save('enabled',false);await probe();return reload();
+    case 'off':save('startup',{mode:'never'});enabled=save('enabled',false);await probe();return reload();
     case 'details':return accessInfo(arg);
     case 'legacy':close();return native?rpc('advanced',{port:number,panel:false,tab:'status'}):location.assign('/');
     case 'shellCheck':close();return enterPanel('live',true);
@@ -2074,6 +2358,7 @@ async function act(name,arg){
     case 'updateReminders':return LayaFlags.manage(updateKey(),'App and service',['Updates'],refreshMarkers,updateTag());
     case 'serviceRelease':await serverVersion(true);return reload(false);
     case 'only':{
+      if(modal.open)close();
       const r=catalogue().find(r=>keyOf(r)===arg);required(r,'Choose the repository again.');
       const enabled=!only(arg);
       if(r.kind==='phone')save('only.'+arg,enabled);
@@ -2095,7 +2380,7 @@ async function act(name,arg){
           btn('workbench','Restore backup','','recovery'),isPhone()?btn('import','Import ZIP or folder','','existing'):'')):'';
       return dialog('Add repository',small('Choose a location. Cloning creates another independent working copy.')+
         (native&&dir.label?card('This phone',actions(btn('new','Create repository'),btn('hub','Clone from GitHub','primary','get'),
-          btn('import','Import ZIP or folder','','new'),go('settings','Use existing folder'))):native?setupPhone():'')+
+          btn('import','Import ZIP or folder','','new'),btn('openBundle','Import Git bundle'),go('settings','Use existing folder'))):native?setupPhone():'')+
         (active()?card(keys.server,actions(btn('svc-new','Create or initialise'),btn('svc-existing','Open existing'),
           btn('svc-clone','Clone from GitHub','primary'),btn('svc-createRemote','Create on GitHub'))):hint('Start the service to access its folders.'))+currentCopy);
     }
@@ -2286,6 +2571,17 @@ document.addEventListener('click',e=>{
   }
   run(()=>el.dataset.go?navigate(el.dataset.go):act(el.dataset.act,el.dataset.arg||''),action,el.dataset.go||'');
 });
+document.addEventListener('change',e=>{
+ if(!native||e.target.id!=='openService')return;
+ const p=SetupGuide.profile(number),mode=e.target.value,prior=startupChoice(p);
+ if(mode==='auto'&&(load('verifiedLauncher','')!==startupId(p)||p.port!==number)){
+   e.target.value=prior;return toast('Start and verify this profile manually first.');
+ }
+ if(mode==='auto'&&!confirm('Allow Layaider to run your installed Termux launcher on app open when this service is stopped?')){
+   e.target.value=prior;return;
+ }
+ save('startup',{mode,id:startupId(p)});toast('Startup preference saved.');
+});
 function updatePicks(){
   const commit=page.querySelector('[data-act=commit]');if(!commit||!isPhone())return;
   const n=page.querySelectorAll('.pick:checked').length;
@@ -2367,7 +2663,10 @@ async function start(){
   if(initial&&Object.prototype.hasOwnProperty.call(nav,initial)&&!navigation.isTool(initial))current=initial;
   if(!native&&location.hash)window.history.replaceState(null,'',location.pathname);
   if(!native&&Object.hasOwn(nav,initial)&&navigation.isTool(initial))firstRoute=initial;
+  if(current==='devices')current='home';
   await reload();booted=true;
+  if(initial==='devices')await navigate('devices');
+  if(native)setTimeout(()=>startupCheck().catch(showError),450);
   if(activity.interrupted)enqueueScan(false);
   if(active())serverVersion();
   setInterval(()=>{if(active()&&!document.hidden)serverVersion()},86400000);

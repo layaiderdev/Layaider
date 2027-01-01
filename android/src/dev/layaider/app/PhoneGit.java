@@ -615,6 +615,60 @@ final class PhoneGit {
         stream.finish();
     }
 
+    /** Only called in a new, disposable staging directory. Reject partial histories. */
+    void importBundle(InputStream input)throws Exception{
+        synchronized(LOCK){
+            if(input==null||!head().isEmpty()||!branches().isEmpty()||!stashes().isEmpty())
+                throw new IOException("Choose a bundle and a new empty copy.");
+            ByteArrayOutputStream buf=new ByteArrayOutputStream();
+            byte[] block=new byte[16384];
+            for(int n;(n=input.read(block))!=-1;){
+                if(buf.size()+n>32*1024*1024)throw new IOException("Use a server for bundles over 32 MiB.");
+                buf.write(block,0,n);
+            }
+            byte[] data=buf.toByteArray();
+            int end=0;
+            while(end+1<data.length&&end<65536&&(data[end]!='\n'||data[end+1]!='\n'))end++;
+            if(end>=65536||end+1>=data.length)throw new IOException("Missing Git bundle header.");
+            String[] lines=text(Arrays.copyOf(data,end)).split("\n");
+            if(!lines[0].equals("# v2 git bundle")||lines.length>130)throw new IOException("Choose a full version 2 Git bundle with up to 128 branches and stashes.");
+            Map<String,String> refs=new LinkedHashMap<>();
+            for(int i=1;i<lines.length;i++){
+                String line=lines[i];
+                if(line.length()<42||line.charAt(40)!=' ')throw new IOException("Incremental or invalid bundle. Export a complete copy.");
+                String id=checkedId(line.substring(0,40)),ref=line.substring(41);
+                if(ref.startsWith(HEADS))validBranch(ref.substring(HEADS.length()));
+                else if(ref.startsWith(STASH)){
+                    if(!ref.equals(stashRef(text(unhex(ref.substring(STASH.length()))))))throw new IOException("Invalid stash.");
+                }else if(!ref.equals("HEAD"))throw new IOException("Use the server for tags or remote refs. Choose a branch-only bundle.");
+                for(String other:refs.keySet()){
+                    String a=ref.toLowerCase(Locale.ROOT),b=other.toLowerCase(Locale.ROOT);
+                    if(a.equals(b)||a.startsWith(b+"/")||b.startsWith(a+"/"))throw new IOException("Conflicting references.");
+                }
+                refs.put(ref,id);
+            }
+            String tip=refs.remove("HEAD"),chosen=null;
+            for(Map.Entry<String,String> r:refs.entrySet())
+                if(r.getKey().startsWith(HEADS)&&(tip==null||tip.equals(r.getValue()))){
+                    chosen=r.getKey().substring(HEADS.length());break;
+                }
+            if(chosen==null)throw new IOException("Missing branch for this bundle. Check it on a server.");
+            GitWire.unpack(this,data,end+2);
+            for(String id:new HashSet<>(refs.values()))validateHistory(id);
+            for(Map.Entry<String,String> r:refs.entrySet())update(r.getKey(),r.getValue());
+            setBranch(chosen);
+            WorkspaceFiles.validateAll(tree("HEAD"));
+        }
+    }
+
+    String copyState() throws IOException {
+        synchronized(LOCK){
+            StringBuilder s=new StringBuilder(branch()).append(' ').append(head());
+            for(String b:branches())s.append('\n').append(b).append(' ').append(resolve(b));
+            for(String label:stashes())s.append('\n').append(label).append(' ').append(readRef(stashRef(label)));
+            return s.toString();
+        }
+    }
     void writeBundle(OutputStream target) throws Exception {
         synchronized (LOCK) {
             StringBuilder header=new StringBuilder("# v2 git bundle\n");

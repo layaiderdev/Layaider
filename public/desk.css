@@ -297,3 +297,23 @@ html[data-density=compact]{--gap:9px;--pad:12px}
  html[data-density=compact] #page>section{gap:7px}
 }
 @media(max-width:380px){#routeTitle{max-width:18vw}#tools button.icon{min-width:41px;padding:7px}#bar #switcher{padding-inline:3px}}
+
+/* The target stays visible when controls wrap onto a second line. */
+.copy-tools{display:flex;align-items:center;gap:.6rem;justify-content:space-between;min-width:0}
+.copy-tools small{overflow-wrap:anywhere;min-width:0}
+.copy-tools button{flex:none}
+.la-repo-row{flex-wrap:wrap}
+.la-repo-row button.grow{flex:1 1 9rem}
+#modal .row>.grow,#modal .row>.grow small,.actions button{overflow-wrap:anywhere;min-width:0}
+#modal .row>.grow{flex:1 1 10rem}
+#modal .row{flex-wrap:wrap}
+@media(max-width:500px){
+ .lc-project .la-repo-row button.grow{flex-basis:100%}
+ .lc-project .la-repo-row button{min-height:42px}
+ .lc-project .la-repo-row .star{margin-inline-start:auto}
+ #modal .row [data-act=lifeChoice]{width:100%}
+}
+
+.manage-option{display:grid;grid-template-columns:minmax(8rem,35%) 1fr;align-items:center;gap:.7rem;padding:.6rem 0;border-top:1px solid var(--line,currentColor)}
+.manage-option small{overflow-wrap:anywhere}
+@media(max-width:500px){.manage-option{grid-template-columns:minmax(0,1fr);gap:.25rem}}

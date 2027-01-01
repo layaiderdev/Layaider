@@ -129,7 +129,9 @@ async function refresh(){
  render()
 }
 function startPage(){
- show();const s=panel('Optional encrypted account','Use an email link and an authenticator app. Local Git keeps working without an account. Cloud features are experimental. Test with disposable credentials first.');
+ show();
+ if(tab==='Devices')panel('Trusted devices','Sign in with email and your authenticator, then approve this device from a trusted one. Wi-Fi access alone gives no permissions. Local work remains available.');
+ const s=panel('Optional encrypted account','Use an email link and an authenticator app. Local Git keeps working without an account. Cloud features are experimental. Test with disposable credentials first.');
  if(!service&&!android||!window.isSecureContext||!crypto.subtle){
   s.append(el('p','Open the installed Android app or this service on localhost or 127.0.0.1 to manage the vault.'));roadmap();return
  }
@@ -259,6 +261,8 @@ async function browsers(){
  if(!r.items.length)panel('No browsers paired','Use Desktop setup to issue a new pairing code.')
 }
 function devices(){
+ panel('Trusted devices','Approval gives access to this account’s encrypted vault. Sharing a network grants no access. LAN discovery and direct Git transfers are off.').append(row(btn('Repository reports',()=>{tab='Repositories';render()}),btn('Share repository status',()=>publishReport())));
+
  panel('This device · '+device.name,'Only approve a request when its fingerprint matches the other screen.').append(el('code',fp(device.id)));
  for(const d of info.devices){
   if(d.id===device.id)continue;
@@ -467,6 +471,8 @@ async function launch(){
 }
 document.addEventListener('click',e=>{
  if(e.target.closest('[data-vault]')){
+  const target=e.target.closest('[data-vault]').dataset.vault;
+  tab=['Devices','Repositories','Security'].includes(target)?target:'Overview';
   e.preventDefault();
   if(updating){if(!dialog.open){show();dialog.showModal();panel('Comparing repositories','The automatic check is finishing. Your vault will open shortly.')}
    const timer=setInterval(()=>{if(!updating){clearInterval(timer);if(dialog.open)work(launch)}},400);return}

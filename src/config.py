@@ -956,6 +956,9 @@ def discover_repos():
                      "otherEnvs": sorted(k for k in paths if k != cur),
                      "discovered": False})
 
+    import lifecycle
+    current_paths.update(lifecycle.hidden())
+
     def scan_add(path):
         rp = str(Path(path).expanduser())
         if rp in current_paths:
