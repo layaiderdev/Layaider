@@ -10,7 +10,7 @@ import java.lang.ref.WeakReference;
 public final class InstallResult extends BroadcastReceiver {
     private static WeakReference<MainActivity> foreground = new WeakReference<>(null);
     private static Intent waiting;
-    private static String message;
+    private static String message, outcome;
 
     static void resume(MainActivity activity) {
         foreground = new WeakReference<>(activity);
@@ -26,7 +26,7 @@ public final class InstallResult extends BroadcastReceiver {
         String text = message;
         waiting = null;
         message = null;
-        activity.installResult(prompt, text);
+        activity.installResult(prompt, text, outcome);
     }
     @Override public void onReceive(Context context, Intent result) {
         if (!"dev.layaider.app.INSTALL".equals(result.getAction())) return;
@@ -38,6 +38,11 @@ public final class InstallResult extends BroadcastReceiver {
         } else if (status == PackageInstaller.STATUS_SUCCESS) message = "Update installed. Reopen Layaider.";
         else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) message = "Installation cancelled.";
         else message = "Android declined the installation (status " + status + "). Keep your current app.";
+        outcome = waiting != null ? "waiting" :
+                status == PackageInstaller.STATUS_SUCCESS ? "installed" :
+                status == PackageInstaller.STATUS_FAILURE_ABORTED ? "cancelled" : "failed";
+        context.getSharedPreferences("launcher",Context.MODE_PRIVATE).edit()
+                .putString("installOutcome",outcome).putString("installNote",message).apply();
         deliver();
     }
 }

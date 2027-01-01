@@ -1,6 +1,16 @@
 # Layaider
 
-## Layaider 2026.12.30.3
+## Layaider 2027.01.01.1
+
+### Reliability and recovery
+
+- Verify a connection without closing an open draft. Save skips unchanged files and preserves Windows line endings. Mixed endings require a choice. Activity keeps a record of interrupted writes.
+- On the phone, **Fetch to compare** means GitHub has moved since the last complete comparison. Fetch before relying on the counts. Manual push preview is still available.
+- On the server, selective stash and discard use a temporary Git index. Review the actual staged, working and untracked paths before restoring a stash. Workbench tracks executable changes on POSIX systems.
+- Preview service updates on the branch you plan to update. Commit or stash local service edits before using a local folder or ZIP. Manual recovery restores source and preserves current configuration. Compare the saved files under the job’s `backup-config` folder separately if needed.
+- Chrome's **Recent projects** checks for newer revisions before removal and offers JSON export for browser-only projects. Export includes saved snapshots. Keep these files private.
+- The Windows dashboard and tray reuse the last successful daily result. **Check now** requests a manual check. The unsigned Windows installer still needs user confirmation. Android distinguishes installer handoff, cancellation and completion.
+- The vault uses a two-step renewal. Deploy the matching Worker before re-verifying on the new clients. Existing devices, account database and TOTP secret remain in place. See [account rollout](docs/ACCOUNTS.md).
 
 ### GitHub checks and Activity
 
@@ -79,7 +89,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2026.12.30.3
+## Harbour · 2027.01.01.1
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -107,7 +117,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2026.12.30.3` service
+`127.0.0.1` (default port `7070`). Use the matching `2027.01.01.1` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

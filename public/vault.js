@@ -29,7 +29,8 @@ function show(title='Account & devices'){
  top.replaceChildren(el('strong',title),btn('Close',close));main.replaceChildren();dialog.scrollTop=0;say('')
 }
 function confirmText(t){return window.confirm(t)}
-function clear(){root=state=info=pending=session=device=null;main.replaceChildren();say('')}
+let storedBox=null;
+function clear(){storedBox=null;root=state=info=pending=session=device=null;main.replaceChildren();say('')}
 dialog.onclose=()=>{if(!updating)clear()};
 dialog.oncancel=e=>{if(busy)e.preventDefault()};
 async function work(fn){
@@ -43,7 +44,7 @@ async function post(url,data){
  if(url!==cloud)headers['X-Layaider-Vault']='1';
  const r=await fetch(url,{method:'POST',headers,body:JSON.stringify(data),cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:AbortSignal.timeout(60000)});
  let obj;try{obj=await r.json()}catch{fail('This operation needs an updated local service.')}
- if(!r.ok||obj.error)fail(obj.error||'Check account access and try again.');return obj
+ if(!r.ok||obj.error)throw Object.assign(Error(obj.error||'Check account access and try again.'),{status:r.status});return obj
 }
 async function api(op,more={}){
  try{return await post(cloud,{op,uid:session.uid,token:session.token,version:info?.version,...more})}
@@ -61,17 +62,36 @@ async function store(key,val){
  });
  return new Promise((ok,no)=>{
   const tx=db.transaction('keys',val===undefined?'readonly':'readwrite'),os=tx.objectStore('keys');
-  const r=val===undefined?os.get(key):val===null?os.delete(key):os.put(val,key);
-  tx.oncomplete=()=>ok(r.result);tx.onabort=()=>no(Error('Could not update this device. Check browser storage permissions.'))
+  const r=os.get(key);
+  if(val!==undefined)r.onsuccess=()=>{
+   if((r.result?.box??null)!==storedBox){tx.abort();return}
+   if(val===null)os.delete(key);else os.put(val,key)
+  };
+  tx.oncomplete=()=>{storedBox=(val===undefined?r.result:val)?.box??null;ok(r.result)};
+  tx.onabort=()=>no(Error('Device storage changed or unavailable. Reopen the vault before trying again.'))
  })
 }
-async function persist(){
+async function persist(next=session){
  const k=await C.localKey();
- await store('current',{k,device,box:await C.seal(k,{...session,high:info?.version||0},device.id)});
+ await store('current',{k,device,box:await C.seal(k,{...next,high:Math.max(next.high||0,info?.version||0)},device.id)});
 }
 async function restore(){
  const v=await store('current');if(!v)return;
- device=v.device;session=await C.open(v.k,v.box,device.id)
+ device=v.device;session=await C.open(v.k,v.box,device.id);
+ if(session.candidate)await finishRenewal()
+}
+async function finishRenewal(){
+ const {candidate,...next}=session;
+ try{
+  await post(cloud,{op:'activate',uid:session.uid,id:device.id,token:candidate});
+  next.token=candidate
+ }catch(e){
+  // Only an explicit rejection means the candidate cannot be used.
+  // A transport error leaves both sealed on disk for retry.
+  if(e.status!==401)throw e
+ }
+ await persist(next);session=next;
+ if(session.token!==candidate)fail('Renewal expired or device removed. Reopen the vault to verify again.')
 }
 function theme(){return {palette:localStorage.getItem('layaider_theme_v2'),system:localStorage.getItem('layaider_theme_v2.system'),follow:localStorage.getItem('lc.follow'),remote:localStorage.getItem('layaider.remoteChecks')}}
 function addEvent(action){state.events=[{action,at:Date.now(),id:device.id},...(state.events||[])].slice(0,75)}
@@ -151,11 +171,19 @@ function authCode(seed){
  s.append(btn('Verify and continue',async()=>{
   if(!/^\d{6}$/.test(entry.value))fail('Enter six digits.');
   const p=pending, dev=p.again?device:{...await C.pair(),name:p.name};
-  const reply=await post(cloud,{op:'login',id:p.id,poll:p.poll,totp:entry.value,pub:dev.pub,previous:p.again?session.token:undefined});
-  entry.value='';device=dev;session={uid:reply.uid,token:reply.token,email:p.email,high:p.again?session.high:0};info=reply;
+  if(p.again){
+   const reply=await post(cloud,{op:'renew',id:p.id,poll:p.poll,totp:entry.value,pub:dev.pub,previous:session.token});
+   entry.value='';
+   if(!reply.pending||reply.uid!==session.uid||reply.id!==dev.id||!reply.token)fail('The account service needs an update. Keep this device signed in.');
+   const next={...session,candidate:reply.token};
+   await persist(next);session=next;
+   await finishRenewal();tab='Security';return refresh()
+  }
+  const reply=await post(cloud,{op:'login',id:p.id,poll:p.poll,totp:entry.value,pub:dev.pub});
+  entry.value='';device=dev;session={uid:reply.uid,token:reply.token,email:p.email,high:0};info=reply;
   await persist();show();await unlock();pending=null;
   if(!state)return waiting();
-  tab=reply.initial?'Security':p.again?'Security':'Overview';render()
+  tab=reply.initial?'Security':'Overview';render()
  },'primary'),btn('Start over',()=>signin(pending.again)))
 }
 function waiting(){
@@ -200,9 +228,12 @@ async function erase(op){
 }
 async function forget(){
  if(!confirmText('Remove this device key and session? If it is your last device you need a saved backup key to unlock again. Local GitHub tokens remain on this device.'))return;
- try{await api('signout')}catch{}
+ let confirmed=false;
+ try{if(navigator.onLine!==false)confirmed=(await api('signout')).ok===true}catch{}
+
  if(session&&device){localStorage.removeItem(scheduleKey());localStorage.removeItem(scheduleKey()+'.last')}
- await store('current',null);clear();startPage()
+ try{await store('current',null)}finally{clear();startPage()}
+ say(confirmed?'Local key removed. Cloud sign-out confirmed.':'Local key removed. Cloud sign-out unconfirmed. Check Devices from another trusted session and remove this registration if it remains.')
 }
 function security(){
  const s=panel('No account recovery','New devices require email and your authenticator. Device approval or a saved backup key unlocks existing data. Security changes need fresh verification within five minutes.');
@@ -425,7 +456,11 @@ function render(){
 async function launch(){
  clear();show();if(!dialog.open)dialog.showModal();
  if(!android&&!service)return startPage();
- await restore();if(!session)return startPage();
+ try{await restore()}catch(e){
+  panel('Device session needs attention','Reconnect and retry to finish verification. Keep your local key.').append(btn('Retry',launch),btn('Remove local session',forget));
+  throw e
+ }
+ if(!session)return startPage();
  const p=panel('Checking this device','Sign in again if the session expired. Local repositories remain available offline.');
  p.append(btn('Verify again',()=>signin(true)),btn('Remove local session',forget));
  await refresh()

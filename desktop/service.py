@@ -290,7 +290,7 @@ class Handler(core.Handler):
                 if self.path in ("/desktop/release", "/desktop/upgrade"):
                     try:
                         if self.path == "/desktop/release":
-                            return self._json(owner.check_release(manual=True))
+                            return self._json(owner.check_release(manual=self.headers.get("X-Release-Check")=="manual"))
                         if os.name != "nt":
                             return self._json({"error":"Use the Windows desktop app to install updates."},409)
                         if owner.active_aider() or owner.stopping.is_set():
@@ -385,6 +385,8 @@ class Handler(core.Handler):
 
 
 class Host:
+    _release_lock = threading.Lock()
+
     def __init__(self, folder, host, port):
         self.folder = folder
         self.key = secrets.token_urlsafe(32)
@@ -426,10 +428,25 @@ class Host:
         self.check_due = 0
 
     def check_release(self,manual=False):
-        result = stable_release(manual=manual)
-        self.available = result["tag"] if result["newer"] else ""
-        self.check_due = time.monotonic() + 86400
-        return result
+        # Tray and all dashboard windows share one schedule across service restarts.
+        with self._release_lock:
+            path = self.check_file.with_name("release-result.json")
+            record = update.read(path, {})
+            if not isinstance(record,dict):
+                record = {}
+            now = time.time()
+            checked = record.get("checked",0)
+            result = record.get("result")
+            valid = (isinstance(checked,(int,float)) and 0 <= now-checked < (60 if manual else 86400)
+                     and isinstance(result,dict) and result.get("current")=="v"+update.VERSION
+                     and all(k in result for k in ("tag","newer","name","size","checksum")))
+            if not valid:
+                result = stable_release(manual=manual)
+                checked = time.time()
+                write_json(path, {"result":result,"checked":checked})
+            self.available = result["tag"] if result["newer"] else ""
+            self.check_due = time.monotonic() + max(1, 86400 - (time.time()-checked))
+            return dict(result,checkedAt=int(checked*1000))
 
     def background_checks(self):
         while not self.stopping.wait(60):

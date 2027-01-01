@@ -1,6 +1,6 @@
 // Only authentication data and opaque envelopes belong in this Worker.
 const C=crypto.subtle, enc=new TextEncoder(), b=s=>enc.encode(s), minute=60000, day=1440*minute;
-const origin='https://layaider.themaptable.com', version='2026.12.29.1';
+const origin='https://layaider.themaptable.com', version='2027.01.01.1';
 const utf=a=>new TextDecoder().decode(a);
 const encode=x=>btoa(String.fromCharCode(...new Uint8Array(x))).replaceAll('/','_').replaceAll('+','-').replace(/=+$/,'');
 const decode=x=>Uint8Array.from(atob(x.replaceAll('_','/').replaceAll('-','+')),c=>c.charCodeAt(0));
@@ -79,7 +79,7 @@ async function processRequest(e,a,ip){
   const link=await hash(secret(a.link));await rate(e,'link/'+link,6);
   check(await run(e,'UPDATE la_login SET link=NULL WHERE link=? AND code=? AND until_ms>?',link,String(a.code),now),'Link expired, used or incorrect request number.');return {confirmed:true}
  }
- if(op==='poll'||op==='login'){
+ if(op==='poll'||op==='login'||op==='renew'){
   const c=await get(e,'SELECT * FROM la_login WHERE id=? AND poll=? AND until_ms>? AND attempts<6',secret(a.id),await hash(secret(a.poll)),now);
   check(c,'Request expired. Start a fresh sign-in.');
   if(op==='poll')return {confirmed:!c.link,seed:!c.link&&c.seed?base32(await seedBox(e,c.id,c.seed,true)):undefined};
@@ -99,12 +99,20 @@ async function processRequest(e,a,ip){
   let d=s.devices.find(x=>x.id===id);
   // Renewing an existing session requires the old secret as well as both factors.
   // New browsers always register a fresh key pair.
+  if(op==='renew')check(d,'Device removed. Use a fresh device identity.',401);
   if(d)check(equal(d.auth,await hash(secret(a.previous))),'Use a fresh device identity.');
   if(!d){
    check(s.devices.length<32,'Device limit reached. Remove an unused device.');
    d={id,pub,created:now};s.devices.push(d);
   }
-  Object.assign(d,{auth:await hash(token),fresh:now+5*minute,expires:now+(d.box?90*day:30*minute)});
+  // Only a saved successor can be activated. A lost response leaves the previous
+  // credential usable for another two-factor renewal, even after session expiry.
+  if(op==='renew'){
+   d.pending={auth:await hash(token),until:now+5*minute};
+  }else{
+   delete d.pending;
+   Object.assign(d,{auth:await hash(token),fresh:now+5*minute,expires:now+(d.box?90*day:30*minute)});
+  }
   if(!u){
    u={email:c.email,uid:key(),step,due:0,active:now};
    check(await run(e,'INSERT OR IGNORE INTO la_users(email,uid,seed,step,state,active) VALUES(?,?,?,?,?,?)',u.email,u.uid,await seedBox(e,u.uid,seed),step,JSON.stringify(s),now),'Account exists. Sign in again.');
@@ -112,6 +120,7 @@ async function processRequest(e,a,ip){
    if(s.reason==='inactive'){u.due=0;delete s.reason}
    u.step=step;await save(e,u,s,now,true)
   }
+  if(op==='renew')return {uid:u.uid,id:d.id,token,pending:true};
   return {...view(u,s,d),token,initial:!s.data}
  }
  if(op==='destroy'){
@@ -123,7 +132,19 @@ async function processRequest(e,a,ip){
   await save(e,u,s,now);await notify(e,u,'Deletion requested. Sign in on a trusted device to cancel within 72 hours.');return {due:u.due}
  }
  const u=await get(e,'SELECT * FROM la_users WHERE uid=?',secret(a.uid));
- const s=u&&JSON.parse(u.state),d=s&&session(s,await hash(secret(a.token)),now);
+ const s=u&&JSON.parse(u.state),proof=await hash(secret(a.token));
+ if(op==='activate'){
+  const device=s?.devices.find(x=>x.id===a.id);
+  check(device,'Device removed.',401);
+  // Retrying a lost acknowledgement must not extend freshness or expiry.
+  if(equal(device.auth,proof))return {ok:true};
+  const p=device.pending;
+  check(p&&p.until>now&&equal(p.auth,proof),'Renewal expired. Verify again.',401);
+  device.auth=p.auth;device.fresh=p.until;device.expires=now+(device.box?90*day:30*minute);
+  delete device.pending;
+  await save(e,u,s,now,true);return {ok:true}
+ }
+ const d=s&&session(s,proof,now);
  check(d,'Session expired or revoked. Sign in again.',401);
  if(op==='read')return view(u,s,d);
  const fresh=d.fresh>=now;

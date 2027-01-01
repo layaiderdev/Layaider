@@ -105,6 +105,23 @@ def updater_checks(root):
         with patch.object(service.urllib.request,"urlopen",side_effect=[response()]) as get:
             host.background_checks()
             assert get.call_count==1 and host.available==tag
+        # Reloads and the tray share one successful response, even across Host instances.
+        with patch.object(service,"stable_release") as lookup:
+            cached=host.check_release()
+            assert cached["tag"]==tag
+            host.check_release(manual=True)
+            lookup.assert_not_called()
+            other=service.Host.__new__(service.Host)
+            other.check_file=host.check_file
+            with patch.object(service.time,"time",return_value=cached["checkedAt"]/1000+61):
+                other.check_release()
+                lookup.assert_not_called()
+                lookup.return_value={k:v for k,v in cached.items() if k!="checkedAt"}
+                other.check_release(manual=True)
+                lookup.assert_called_once_with(manual=True)
+            with patch.object(service.time,"time",return_value=cached["checkedAt"]/1000+86500):
+                other.check_release()
+                assert lookup.call_count==2
         host.set_checks(False)
         assert service.update.read(host.check_file) is False
         mock_stop.wait.side_effect=[False,True]

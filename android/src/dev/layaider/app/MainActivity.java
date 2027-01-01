@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
     private ReleaseClient client;
     private UpdatePolicy.Asset available;
     private boolean downloaded, busy, downloading, updateFailed;
+    private String installPhase = "";
     private int port;
     private String namespace;
     private WorkspaceBridge bridge;
@@ -184,7 +185,10 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() { back(); }
 
     private JSONObject updateState() throws org.json.JSONException {
-        return new JSONObject().put("version",client == null ? "" : client.version)
+        if ("waiting".equals(installPhase) && System.currentTimeMillis()-preferences.getLong("installStarted",0)>900000L) {
+            completeInstall("unknown","Installation unconfirmed. Check the installed version before retrying.");
+        }
+        return new JSONObject().put("installPhase",installPhase).put("version",client == null ? "" : client.version)
                 .put("repo",client == null ? "" : client.repo)
                 .put("status",client == null ? "Update information is missing." : updateMessage.getText().toString())
                 .put("available",available == null ? "" : available.version)
@@ -328,7 +332,7 @@ public final class MainActivity extends Activity {
         InstallResult.resume(this);
         if (client == null) return;
         controls();
-        if (auto.isChecked() && !downloaded) checkUpdates(false);
+        if (auto.isChecked() && !downloaded && installPhase.isEmpty()) checkUpdates(false);
     }
     @Override public void onPause() {
         InstallResult.pause(this);
@@ -378,6 +382,19 @@ public final class MainActivity extends Activity {
             }
         } catch (Exception invalid) { available = null; }
         updateMessage.setText(available == null ? preferences.getString(namespace+"status","Check for a newer release.") : "Available   v"+available.version);
+        String target = preferences.getString("installVersion","");
+        if (!target.isEmpty()) {
+            String outcome=preferences.getString("installOutcome","unknown");
+            if (target.equals(client.version)) {
+                completeInstall("installed","Installed v"+target+" verified on launch.");
+                preferences.edit().remove("installVersion").apply();
+                return;
+            }
+            if ("waiting".equals(outcome) || "installed".equals(outcome)) {
+                completeInstall("unknown","Update not yet confirmed. Check Android and the installed version before retrying.");
+            } else completeInstall(outcome, preferences.getString("installNote","Installation unconfirmed."));
+            return;
+        }
         if (available != null) {
             final UpdatePolicy.Asset asset = available;
             busy = true;
@@ -413,6 +430,8 @@ public final class MainActivity extends Activity {
             return;
         }
         preferences.edit().putLong(namespace+"checked",now).putBoolean(namespace+"failed",true).apply();
+        installPhase="";
+        preferences.edit().remove("installVersion").apply();
         updateMessage.setText("Checking GitHub…");
         updateFailed=false; busy = true; controls();
         updates.execute(() -> {
@@ -441,6 +460,8 @@ public final class MainActivity extends Activity {
         final UpdatePolicy.Asset asset = available;
         if (busy || asset == null) return;
         updateFailed=false; busy = true; controls();
+        installPhase="";
+        preferences.edit().remove("installVersion").apply();
         client.received=0;downloading=true;
         updateMessage.setText("Downloading and checking v" + asset.version + "…");
         updates.execute(() -> {
@@ -464,27 +485,40 @@ public final class MainActivity extends Activity {
         }
         final UpdatePolicy.Asset asset = available;
         updateFailed=false; busy = true; controls();
+        installPhase="waiting";
+        preferences.edit().putString("installVersion",asset.version).putString("installOutcome","waiting")
+                .putLong("installStarted",System.currentTimeMillis()).apply();
         updateMessage.setText("Sending the verified APK to Android…");
         updates.execute(() -> {
             try {
                 client.install(asset);
                 runOnUiThread(() -> {
-                    if (busy) {
+                    if (busy && "waiting".equals(installPhase)) {
                         downloaded = false;
-                        complete("Waiting for Android to confirm installation.");
+                        completeInstall("waiting","Waiting for Android to confirm installation.");
                     }
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> { downloaded = false; complete(failure(error)); });
+                runOnUiThread(() -> { downloaded = false; completeInstall("failed",failure(error)); });
             }
         });
     }
-    void installResult(Intent prompt,String status) {
+    private void completeInstall(String phase,String text) {
+        installPhase=phase;
+        updateFailed="failed".equals(phase);
+        preferences.edit().putString("installOutcome",phase).putString("installNote",text).apply();
+        complete(text);
+        if ("waiting".equals(phase)) {
+            busy=true;
+            controls();
+        }
+    }
+    void installResult(Intent prompt,String status,String outcome) {
         downloaded = false;
-        if (client != null) complete(status);
+        if (client != null) completeInstall(outcome,status);
         if (prompt != null) {
             try { startActivity(prompt); }
-            catch (RuntimeException blocked) { toast("Android could not open the installer. Try again."); }
+            catch (RuntimeException blocked) { completeInstall("failed","Android could not open the installer. Try again."); }
         }
     }
     private String failure(Exception problem) {

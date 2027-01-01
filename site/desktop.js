@@ -376,10 +376,36 @@ async function downloads(manual=false){
    for(const p of rows){
      const box=document.createElement('div');box.className='lc-bar';
      box.innerHTML=lc.button('open',p.name+' · '+(p.root?'Folder':'Browser'))+lc.button('forget','Forget');
+     box.append(document.createTextNode(' · Saved '+new Date(p.time).toLocaleString()));
+     if(!p.root){
+       const exportButton=document.createElement('button');exportButton.textContent='Export JSON';
+       exportButton.onclick=async e=>{
+         e.stopPropagation();
+         try{
+           const current=await db(s=>s.get(p.id));
+           if(!current)throw Error('This project has already been removed.');
+           const data=JSON.stringify(current,(_,v)=>v instanceof Map?Array.from(v):v);
+           const link=document.createElement('a');
+           link.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));
+           link.download=p.name+'.layaider.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+         }catch(error){alert(error.message)}
+       };box.append(exportButton);
+     }
      box.onclick=e=>run(async()=>{
        if(e.target.dataset.lc==='open'){d.close();return activate(p)}
        if(e.target.dataset.lc==='forget'&&confirm('Remove '+p.name+' and its snapshots from this browser? Browser-only files will be lost. Disk files remain.')){
-        await db(s=>s.delete(p.id),true);box.remove();if(p.id===project?.id)close();
+        try{
+          await db((s,tx)=>{
+            const get=s.get(p.id);
+            get.onsuccess=()=>{
+              if(!get.result||get.result.rev!==p.rev){tx.abort();return}
+              s.delete(p.id)
+            }
+          },true);
+        }catch(error){
+          d.close();report('Removal stopped. '+error.message);alert('Removal stopped. Reopen Recent projects to check the latest version.');return
+        }
+        box.remove();if(p.id===project?.id)close();
        }
      });body.append(box);
    }

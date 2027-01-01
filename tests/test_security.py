@@ -1683,6 +1683,104 @@ class RepositoryToolsTests(unittest.TestCase):
         self.assertEqual(code, expected, result)
         return result
 
+    def test_update_rejects_another_branch_at_either_commit(self):
+        before = update.checkout_identity(self.repo)
+        folder = self.repo.parent / "update"
+        folder.mkdir()
+        plan = dict(root=str(self.repo),checkout=before,files={},before={},
+                    git=dict(head=self.head,tip=self.head),port=7070)
+        update.check_plan(self.repo,folder,plan)
+        update.save(folder/"journal.json",dict(complete=True))
+        _git(["checkout","-b","other"],self.repo)
+        with self.assertRaisesRegex(ValueError,"branch changed"):
+            update.check_plan(self.repo,folder,plan)
+        with self.assertRaisesRegex(ValueError,"branch changed"):
+            update.restore(self.repo,folder,plan,manual=True)
+        _git(["checkout","--detach",self.head],self.repo)
+        plan["checkout"]=update.checkout_identity(self.repo)
+        with self.assertRaisesRegex(ValueError,"local branch"):
+            update.check_plan(self.repo,folder,plan)
+
+    def test_manual_recovery_preserves_later_settings(self):
+        folder=self.repo.parent/"rollback"
+        folder.mkdir()
+        cfg=self.repo.parent/"device.json"
+        previous=folder/"backup-config"/"device"
+        previous.parent.mkdir()
+        update.save(folder/"config-backup.json",{"device":str(cfg)})
+        update.save(folder/"plan.json",dict(root=str(self.repo),files={},before={},port=7070,
+                    checkout=update.checkout_identity(self.repo),git=None))
+        for scenario in ("created","changed","removed"):
+            if scenario!="created":previous.write_text("old")
+            update.complete_journal(folder,7070)
+            if scenario=="removed":cfg.unlink()
+            else:cfg.write_text("latest")
+            with mock.patch.object(update,"ping",return_value={}):
+                update.recover(folder)
+            if scenario=="removed":self.assertFalse(cfg.exists())
+            else:self.assertEqual(cfg.read_text(),"latest")
+
+    def test_local_service_source_rejects_pending_work(self):
+        state=self.repo.parent/"state"
+        state.mkdir()
+        self.doc.write_text("uncommitted")
+        with self.assertRaisesRegex(ValueError,"local service edits"):
+            update.prepare(state,self.repo,{"source":"local","path":str(ROOT)})
+        self.assertEqual(self.doc.read_text(),"uncommitted")
+        _git(["add","README.md"],self.repo)
+        with self.assertRaisesRegex(ValueError,"local service edits"):
+            update.require_clean_overlay(self.repo)
+
+    @unittest.skipUnless(os.name=="posix","Executable file modes")
+    def test_executable_move_and_restore(self):
+        self.doc.chmod(0o755)
+        _git(["add","README.md"],self.repo)
+        _git(["commit","-m","executable"],self.repo)
+        head=update.git_run(self.repo,"rev-parse","HEAD")
+        def run(task,**args):
+            return self.call(task,revision=self.call("inventory")["revision"],**args)
+        run("move",paths=["README.md"],to="script.sh")
+        self.assertEqual((self.repo/"script.sh").stat().st_mode & 0o777,0o755)
+        run("restore",paths=["README.md"],left=head)
+        self.assertTrue(self.doc.stat().st_mode & 0o100)
+        self.doc.chmod(0o600)
+        row=next(r for r in run("compare",left=head)["rows"] if r["path"]=="README.md")
+        self.assertTrue(row["modeChanged"])
+        self.assertFalse(row["same"])
+        snapshot=next(s for s in self.call("inventory")["sources"] if s[0].startswith("backup/") and
+                      "README.md" in __import__("workbench")._read_backup(self.repo,s[0][7:]))
+        run("restore",paths=["README.md"],left=snapshot[0])
+        self.assertTrue(self.doc.stat().st_mode & 0o100)
+
+    def test_restore_verifies_once_and_matches_saved_identity(self):
+        item=dict(label="demo",login="test",githubId="5",token="test-only")
+        with mock.patch.object(gitmod,"_github_api",return_value=({"id":5,"login":"test"},"")) as lookup, \
+                mock.patch.object(gitmod,"read_auths",return_value=[]), \
+                mock.patch.object(gitmod,"write_auths",side_effect=lambda rows:rows) as write:
+            self.assertTrue(gitmod.vault_connection(dict(op="restore",item=item))["ok"])
+            lookup.assert_called_once_with("/user","test-only")
+            self.assertIn("error",gitmod.vault_connection(dict(op="restore",item=dict(item,githubId="4"))))
+            self.assertIn("error",gitmod.vault_connection(dict(op="restore",item=dict(item,login="wrong"))))
+            self.assertEqual(write.call_count,1)
+
+    def test_late_status_reply_cannot_restore_invalidated_tip(self):
+        import attention
+        path=str(self.repo)
+        with mock.patch.object(attention,"_workers") as pool, mock.patch.object(attention,"_pending",set()), \
+                mock.patch.object(attention,"_cache",{}),mock.patch.object(attention,"_tickets",{}), \
+                mock.patch.object(attention,"_paths",{}),mock.patch.object(attention.github_ops,"request",return_value={"commit":{"sha":"a"*40},"id":4}):
+            def check():
+                return attention._remote(path,"origin","main",None,"https://github.com/org/repo.git","refresh",{})
+            check()
+            probe,*old=pool.submit.call_args.args
+            attention.invalidate(path)
+            self.assertEqual(check(),"")
+            probe(*old)
+            self.assertEqual(check(),"")
+            self.assertEqual(pool.submit.call_count,2)
+            probe(*pool.submit.call_args.args[1:])
+            self.assertEqual(check(),"a"*40)
+
     def test_compare_restore_and_recover_selection(self):
         self.doc.write_text("draft")
         rev = self.call("inventory")["revision"]
@@ -2444,6 +2542,31 @@ class GitSyncStatusTests(unittest.TestCase):
         self.assertEqual(core.sh(["git","show","checkpoints/work:f"],cwd=self.remote),"next")
         self.assertEqual(core.sh(["git","rev-parse","--abbrev-ref","@{upstream}"]),"origin/main")
         self.assertEqual((self.repo/"f").read_text(),"draft")
+
+    def test_selective_stash_excludes_other_staging_and_restores_partial_index(self):
+        self._commit(self.repo)
+        def decide(action,paths=None,stash=""):
+            body=dict(state=gitmod._pending_state(str(self.repo))[0],decision=action,
+                      paths=paths or [],stash=stash,expectedRepo=str(self.repo))
+            result=gitmod.do_write("file-decision",body)[1]
+            self.assertTrue(result["ok"],result)
+            return result
+        (self.repo/"other").write_text("unrelated")
+        (self.repo/"f").write_text("part one")
+        _git(["add","f","other"],self.repo)
+        (self.repo/"f").write_text("part two")
+        (self.repo/"new-file").write_text("scratch")
+        sid=decide("stash",["f","new-file"])["stash"]
+        self.assertEqual(core.sh(["git","show",":other"]),"unrelated")
+        _git(["stash","push","-m","unrelated"],self.repo)
+        preview=decide("previewStash",stash=sid)["paths"]
+        self.assertEqual([r["path"] for r in preview],["f","new-file"])
+        self.assertTrue(preview[0]["staged"] and preview[1]["untracked"])
+        decide("restoreStash",stash=sid)
+        self.assertFalse((self.repo/"other").exists())
+        self.assertEqual(core.sh(["git","show",":f"]),"part one")
+        self.assertEqual((self.repo/"f").read_text(),"part two")
+        self.assertEqual((self.repo/"new-file").read_text(),"scratch")
 
     def test_selected_decisions_leave_siblings_untouched(self):
         self._commit(self.repo)

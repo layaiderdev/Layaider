@@ -808,7 +808,7 @@ class Handler(BaseHTTPRequestHandler):
                 code, payload = git.do_sync(action, body)
                 if payload.get("ok") and action in ("apply","fetch","pull","push","github-setup","target-save","switch"):
                     import attention
-                    attention.invalidate(config.active_repo())
+                    attention.invalidate(body.get("expectedRepo") or config.active_repo())
             except Exception as e:
                 code, payload = 500, {"ok": False, "error": str(e)}
             return self._json(payload, code)

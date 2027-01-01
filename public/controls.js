@@ -105,7 +105,7 @@ function inspect({name,call,refresh,edit,tab='files',file='',ref='',phone=false}
    if(!info.sources.some(x=>x[0]===right))right='work';
    marked.clear();hits=null;await render();
  };
- const diffKind=r=>r.same?'Same':r.before==null?'Right only':r.after==null?'Left only':'Different';
+ const diffKind=r=>r.same?'Same':r.modeChanged?'Executable mode differs':r.before==null?'Right only':r.after==null?'Left only':'Different';
  function rows(){
   const list=mode==='files'?info.files:data.rows;
   return list.filter(r=>r.path.toLowerCase().includes(word.toLowerCase())&&(!hits||hits.has(r.path))&&(showSame||!r.same))

@@ -17,6 +17,7 @@ _lock = threading.Lock()
 _cache = {}
 _quota = {}
 _pending = set()
+_tickets = {}
 _paths = {}
 _cooldowns = {}
 _workers = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="github-head")
@@ -29,9 +30,11 @@ def invalidate(path):
     with _lock:
         for key in _paths.pop(resolved,set()):
             _cache.pop(key,None)
+            _pending.discard(key)
+            _tickets.pop(key,None)
 
 
-def _probe(key, slug, branch, cid, revision):
+def _probe(key, slug, branch, cid, revision, ticket):
     # Only query GitHub's API, and only unlock the connection bound to this target.
     tip, error, repo_id = "", "", ""
     profile = {}
@@ -70,8 +73,10 @@ def _probe(key, slug, branch, cid, revision):
                 if rate:
                     _quota[(cid,revision)]=(rate.get("remaining"),rate.get("reset",0))
                     _cooldowns[(cid,revision)]=rate.get("until",0)
-            _cache[key] = (started, "" if error else tip, error, repo_id)
-            _pending.discard(key)
+            if _tickets.get(key) is ticket:
+                _cache[key] = (started, "" if error else tip, error, repo_id)
+                _tickets.pop(key,None)
+                _pending.discard(key)
             if len(_cache) > 1024:
                 del _cache[next(iter(_cache))]
 
@@ -112,7 +117,8 @@ def _remote(path, remote, branch, target, url, mode, row):
                 issue="GitHub request budget low. Checks paused."
         if mode != "local" and (age >= timeout or (mode == "refresh" and age >= 60)) and key not in _pending:
             _pending.add(key)
-            _workers.submit(_probe,key,slug,branch,cid,revision)
+            _tickets[key]=object()
+            _workers.submit(_probe,key,slug,branch,cid,revision,_tickets[key])
         row.update(reused=mode=="refresh" and age<60, checking=key in _pending, checked=int(when), issue=issue, slug=slug, repoId=repo_id, account=cid, stale=age>=timeout)
     return tip if age <= timeout and not issue else ""
 

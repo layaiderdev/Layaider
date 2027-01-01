@@ -171,6 +171,8 @@ def _revision(root, files):
     digest.update(_git(root, "symbolic-ref", "-q", "HEAD", allow_one=True) + b"\0")
     digest.update(_git(root, "rev-parse", "--quiet", "--verify", "HEAD", allow_one=True) + b"\0")
     for name in sorted(files):
+        if os.name == "posix":
+            digest.update(((root / name).lstat().st_mode & 0o777).to_bytes(2, "big"))
         digest.update(name.encode() + b"\0" + hashlib.sha256(files[name]).digest())
     return digest.hexdigest()
 
@@ -181,7 +183,7 @@ def _check_ignored(root, names):
         raise Unsafe("Remove Git-ignored files from the transfer.")
 
 
-def _replace(root, name, old, data, created):
+def _replace(root, name, old, data, created, mode=None):
     """Stage in the same directory and check the original again before replacement."""
     with _parent(root, name, create=data is not None, created=created) as (dest, fd):
         if _read(dest, fd) != old:
@@ -197,7 +199,9 @@ def _replace(root, name, old, data, created):
         try:
             with os.fdopen(handle, "wb") as out:
                 out.write(data)
-                if old is not None and hasattr(os, "fchmod"):
+                if mode is not None and hasattr(os, "fchmod"):
+                    os.fchmod(out.fileno(), mode & 0o777)
+                elif old is not None and hasattr(os, "fchmod"):
                     os.fchmod(out.fileno(), os.stat(dest, dir_fd=fd, follow_symlinks=False).st_mode & 0o777)
             if _read(dest, fd) != old:
                 raise Stale()
@@ -207,19 +211,21 @@ def _replace(root, name, old, data, created):
                 os.unlink(temp, dir_fd=fd)
 
 
-def _apply(root, files, changes):
+def _apply(root, files, changes, modes=None):
+    modes = modes or {}
+    original = {k:(root/k).lstat().st_mode & 0o777 for k in changes if files.get(k) is not None} if os.name=="posix" else {}
     _check_ignored(root, changes)
     created, written = [], []
     try:
         for path, data in sorted(changes.items()):
-            if data != files.get(path):
-                _replace(root, path, files.get(path), data, created)
+            if data != files.get(path) or (path in modes and original.get(path)!=modes[path]):
+                _replace(root, path, files.get(path), data, created, modes.get(path))
                 written.append(path)
     except (OSError, ValueError) as exc:
         partial = False
         for path in reversed(written):
             try:
-                _replace(root, path, changes[path], files.get(path), [])
+                _replace(root, path, changes[path], files.get(path), [], original.get(path))
             except (OSError, ValueError):
                 partial = True
         for folder in reversed(created):

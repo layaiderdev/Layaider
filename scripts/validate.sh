@@ -26,6 +26,13 @@ else
   echo "  skipped (no node)"
 fi
 
+echo "== Offline account integration =="
+if command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0])>=24?0:1)'; then
+  node --no-warnings scripts/check-accounts.mjs || fail=1
+else
+  echo "  Node 24 required for the SQLite harness. The PowerShell release gate runs this separately."
+fi
+
 echo "== Guardrail suite (tests/test_security.py) =="
 if command -v python3 >/dev/null 2>&1; then
   python3 tests/test_security.py || fail=1

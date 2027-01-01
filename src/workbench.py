@@ -1,4 +1,4 @@
-"""Repository-bound comparisons and reversible, content-only working file edits."""
+"""Repository-bound comparisons and reversible working file edits with executable metadata."""
 import datetime
 import hashlib
 import os
@@ -28,7 +28,12 @@ def _save(root, files):
                 os.fchmod(stream.fileno(), 0o600)
             with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
                 for key, data in files.items():
-                    archive.writestr(key, data)
+                    entry=zipfile.ZipInfo(key)
+                    entry.compress_type=zipfile.ZIP_DEFLATED
+                    if os.name=="posix":
+                        entry.comment=b"mode-v1"
+                        entry.external_attr=(0o100000|((root/key).lstat().st_mode & 0o777))<<16
+                    archive.writestr(entry, data)
         if _read_backup(root, name) != files:
             raise ValueError("Snapshot verification failed.")
         return name
@@ -37,7 +42,7 @@ def _save(root, files):
         raise
 
 
-def _read_backup(root, name):
+def _read_backup(root, name, modes=None):
     if not re.fullmatch(r"\d{8}-\d{6}-[a-f0-9]{10}", name):
         raise ValueError("Unknown snapshot.")
     path = _store(root) / (name + ".zip")
@@ -53,6 +58,8 @@ def _read_backup(root, name):
                         or total > wc.MAX_BYTES or len(files) >= wc.MAX_COUNT):
                     raise ValueError("Invalid snapshot contents.")
                 files[item.filename] = archive.read(item)
+                if modes is not None and item.comment==b"mode-v1":
+                    modes[item.filename]=bool((item.external_attr>>16)&0o100)
             wc._validate(files)
             return files
     except zipfile.BadZipFile as exc:
@@ -64,7 +71,7 @@ def _index(root):
     return "index/"+hashlib.sha256(entries).hexdigest(),entries
 
 
-def _tree(root, ref):
+def _tree(root, ref, modes):
     if ref.startswith("index/"):
         current,entries=_index(root)
         if ref!=current:
@@ -79,6 +86,7 @@ def _tree(root, ref):
                 raise ValueError("Resolve conflicting index entries before comparing the staging area.")
             key=name.decode()
             if mode in (b"100644",b"100755") and wc._allowed(key):
+                modes[key]=mode==b"100755"
                 result[key]=oid.decode()
         if len(result)>wc.MAX_COUNT:
             raise ValueError("The staging area exceeds the file limit.")
@@ -88,7 +96,7 @@ def _tree(root, ref):
             raise ValueError("The staging area exceeds the comparison limits.")
         return _blobs(root,result)
     if ref.startswith("backup/"):
-        return _read_backup(root, ref[7:])
+        return _read_backup(root, ref[7:], modes)
     if not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", ref):
         raise ValueError("Select a revision from this repository.")
     result = {}
@@ -104,6 +112,7 @@ def _tree(root, ref):
         total += int(size)
         if total > wc.MAX_BYTES or int(size)>wc.MAX_FILE or len(result)>=wc.MAX_COUNT:
             raise ValueError("Comparison exceeds 24 MiB total, 8 MiB per file or 2,000 files.")
+        modes[key]=mode==b"100755"
         result[key] = oid.decode()
     return _blobs(root,result)
 
@@ -181,20 +190,33 @@ def run(root, body):
         if not word:
             raise ValueError("Enter a search term.")
         return {"ok":True,"paths":[k for k,v in files.items() if b"\0" not in v and word in v.decode("utf-8","replace").casefold()]}
+    mode_sets={}
     def read(key):
         ref=body.get(key,"work")
         if not any(r[0]==ref for r in sources):
             raise wc.Stale()
-        return files if ref=="work" else _tree(root,ref)
+        mode_sets[key]={}
+        if ref=="work":
+            if os.name=="posix":
+                mode_sets[key]={k:bool((root/k).lstat().st_mode&0o100) for k in files}
+            return files
+        return _tree(root,ref,mode_sets[key])
     if task in ("compare","detail","restore"):
         left,right=read("left"),read("right")
+        lm,rm=mode_sets["left"],mode_sets["right"]
+        def differs(k):
+            return k in lm and k in rm and lm[k]!=rm[k]
         if task=="compare":
             return {"ok":True,"rows":[dict(path=k,before=len(left[k]) if k in left else None,
-                after=len(right[k]) if k in right else None,same=left.get(k)==right.get(k))
+                after=len(right[k]) if k in right else None,same=left.get(k)==right.get(k) and not differs(k),
+                modeChanged=differs(k),leftExecutable=lm.get(k),rightExecutable=rm.get(k))
                 for k in sorted(left.keys()|right.keys())]}
         if task=="detail":
             k=body["file"]
-            return dict(ok=True,before=_text(left.get(k)),after=_text(right.get(k)))
+            def detail(side,modes):
+                flag=("Executable" if modes[k] else "Regular file") if k in modes else "Mode unavailable"
+                return ("["+flag+"]\n" if differs(k) or k not in modes else "")+_text(side.get(k))
+            return dict(ok=True,before=detail(left,lm),after=detail(right,rm))
     if session.aider_status()["active"]:
         raise ValueError("Finish Aider before changing the working copy.")
     if task=="forget":
@@ -225,11 +247,15 @@ def run(root, body):
     if not isinstance(paths,list) or not paths or any(not wc._allowed(k) for k in paths):
         raise ValueError("Select eligible files first.")
     changes={}
+    modes={}
     if task=="restore" and right is files and left is not right:
         for k in paths:
             if k not in left:
                 raise ValueError("Use Delete separately for files absent from the source.")
             changes[k]=left[k]
+            if k in lm and os.name=="posix":
+                base=(root/k).lstat().st_mode & 0o777 if k in files else 0o600
+                modes[k]=(base|0o100) if lm[k] else (base&~0o111)
     elif task in ("move","copy","delete"):
         for k in paths:
             if k not in files:
@@ -239,6 +265,8 @@ def run(root, body):
                 if not wc._allowed(dest) or dest in files or dest in changes or os.path.lexists(root/dest):
                     raise ValueError("Choose an unused eligible destination.")
                 changes[dest]=files[k]
+                if os.name=="posix":
+                    modes[dest]=(root/k).lstat().st_mode & 0o777
             if task!="copy":
                 changes[k]=None
     else:
@@ -249,7 +277,7 @@ def run(root, body):
     backup=_save(root,files) if files else ""
     if _revision_changed(root,revision):
         raise wc.Stale()
-    wc._apply(root,files,changes)
+    wc._apply(root,files,changes,modes)
     return {"ok":True,"message":"Working files updated." + (" Recovery snapshot · "+backup if backup else "")}
 
 

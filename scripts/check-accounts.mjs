@@ -59,8 +59,23 @@ export async function selftest(){
  await assert.rejects(C.open(k,init.data,uid+'/2'));
  await assert.rejects(C.unwrap(init.box,uid,bob));
  await call({...A,op:'save',version:0,data},409);
+ // The only trusted device loses a reply, then loses the activation acknowledgement.
+ now+=11*60000;
+ const renew=async()=>call({...auth(await start(),alice,A.token),op:'renew',totp:await pin()});
+ const lost=await renew();assert(lost.pending&&!lost.data);
+ await call({...A,op:'read'});
+ await call({uid,op:'read',token:lost.token},401);
+ now+=6*60000;
+ const activate=(token,code=200)=>call({op:'activate',id:alice.id,uid,token},code);
+ await activate(lost.token,401);
+ const saved=await renew();
+ await activate(saved.token);await activate(saved.token);
+ await call({...A,op:'read'},401);
+ A.token=saved.token;
+ assert.equal((await call({...A,op:'read'})).data,data);
+ now+=60000;
  const other=await start();assert(!other.seed);
- await call({...auth(other,bob),totp:await pin()},400);
+ await call({...auth(other,bob),totp:'bad'},400);
  now+=60000;
  const pending=await call({...auth(other,bob),totp:await pin()});
  const B={uid,token:pending.token};assert(!pending.data&&!pending.box);
@@ -82,7 +97,12 @@ export async function selftest(){
  await call({...A,op:'rotate',version:1,target:bob.id,boxes,data:newData});
  await call({...B,op:'read'},401);
  assert(!(await call({...D,op:'read'})).backup);
+ now+=11*60000;
+ const pendingRemoval=await call({...auth(await start(),c,D.token),op:'renew',totp:await pin()});
  await call({...D,op:'signout'});
+ await call({op:'activate',id:c.id,uid,token:pendingRemoval.token},401);
+ now+=60000;
+ const again=await renew();await activate(again.token);A.token=again.token;
  await call({...D,op:'read'},401);
  assert(!(await call({...A,op:'read'})).devices.some(t=>t.id===c.id));
  const destroy=C.key();

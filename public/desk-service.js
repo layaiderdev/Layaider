@@ -183,7 +183,13 @@ window.ServiceDesk = ({quickCheck,backgroundSync,clearDraft,fold,copyStatus,load
     }
     if(!c.workState)throw Error(c.workError||'Update the server or refresh Git to review these files.');
     const title=({folder:'Ignore entire parent folders',extension:'Ignore extensions everywhere',ignore:'Add to .gitignore',discard:'Discard with backup',stash:'Stash changes',all:'Stash all changes',restoreStash:'Restore edits and index from stash',untrack:'Stage removal, keep files and ignore',stage:'Stage',unstage:'Unstage'})[op];
-    prompt(title+'?',small(path())+(restore?row(single,'The recovery stash stays available.'):files.map(f=>row(f)).join('')),
+    let preview='';
+    if(restore){
+      const review=await post('git/file-decision',{decision:'previewStash',state:c.workState,paths:[],stash:single});
+      preview=row(single,'The recovery stash stays available.')+
+        review.paths.map(x=>row(x.path,x.untracked?'New file':x.staged?'Includes staged changes':'Working change')).join('');
+    }
+    prompt(title+'?',small(path())+(restore?preview:files.map(f=>row(f)).join('')),
       title,async()=>{
         const data=await post('git/file-decision',{decision:all?'stash':op,state:c.workState,paths:files,stash:restore?single:''});
         await finish(data.output||'Updated files.');

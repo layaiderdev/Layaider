@@ -104,16 +104,18 @@ def verify_install(root,port):
 
 def prepare(root,folder,port,source,tag=""):
     verify_install(root,port)
+    identity=update.checkout_identity(root)
     files=update.files_in(source,folder/"source")
     incoming=version(folder/"source")
     if not re.fullmatch(TAG,incoming) or (tag and tag!=incoming):
         raise ValueError("Service version does not match the release.")
-    plan={"root":str(root),"port":port,"files":files,"git":None,"before":{},"version":incoming}
+    plan={"checkout":identity,"root":str(root),"port":port,"files":files,"git":None,"before":{},"version":incoming}
     if (root/".git").exists():
         if tag:
             plan["git"]=checkout(root,folder,tag,files)
-        elif update.git_run(root,"status","--porcelain","--untracked-files=all"):
-            raise ValueError("Commit or stash the install checkout before overlaying local files.")
+        else:
+            update.require_clean_overlay(root)
+    update.verify_checkout(root,plan)
     for name,digest in files.items():
         old=update.digest(update.install_path(root,name))
         if old!=digest:
@@ -147,6 +149,7 @@ def apply(root,folder,plan):
     update.save(folder/"journal.json",{"complete":False,"port":port})
     try:
         if plan["git"]:
+            update.verify_checkout(root,plan)
             update.git_run(root,"merge","--ff-only","--no-overwrite-ignore",plan["git"]["tip"])
             if update.git_run(root,"rev-parse","HEAD")!=plan["git"]["tip"]:
                 raise ValueError("Checkout changed.")
@@ -163,7 +166,7 @@ def apply(root,folder,plan):
         restarted=update.boot(root,folder,port,"rollback-"+folder.name)
         print("Previous files restored. Restart", "succeeded." if restarted else "failed. Inspect server.log.")
         raise
-    update.save(folder/"journal.json",{"complete":True,"port":port})
+    update.complete_journal(folder,port)
     print("Installed and restarted",plan["version"])
 
 

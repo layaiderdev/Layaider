@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2026.12.30.3"
+VERSION = "2027.01.01.1"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -247,6 +247,36 @@ def check_release(manual=False):
             "size":asset["size"],"environment":environment()}
 
 
+def checkout_identity(root):
+    """Bind a review to a worktree and its exact local reference, including detached HEAD."""
+    if not (root / ".git").exists():
+        return None
+    return {"ref": git_run(root, "rev-parse", "--symbolic-full-name", "HEAD"),
+            "directory": str(Path(git_run(root, "rev-parse", "--absolute-git-dir")).resolve())}
+
+
+def verify_checkout(root, plan, applying=True):
+    current = checkout_identity(root)
+    if current != plan.get("checkout") or (plan["git"] and not current):
+        raise ValueError("Installation checkout or branch changed. Return to the reviewed branch and preview again.")
+    if current and applying and not current["ref"].startswith("refs/heads/"):
+        raise ValueError("Select a local branch before installing or recovering a service update.")
+
+
+def require_clean_overlay(root):
+    if (root / ".git").exists():
+        dirty = git_run(root, "status", "--porcelain", "--untracked-files=all")
+        if dirty:
+            raise ValueError("Commit or stash local service edits before a ZIP or folder update. " +
+                             " · ".join(dirty.splitlines()[:6]))
+
+
+def complete_journal(folder, port):
+    paths = read(folder / "config-backup.json", {})
+    observed = {k: digest(Path(v)) for k, v in paths.items() if not Path(v).is_symlink()}
+    save(folder / "journal.json", {"port": port, "complete": True, "configuration": observed})
+
+
 def prepare(state, root, body):
     import config
     import git
@@ -257,6 +287,7 @@ def prepare(state, root, body):
         raise ValueError("An update is already in progress.")
     if (root / ".git").exists() and git._operation_in_progress(str(root)):
         raise ValueError("Finish the current Git operation before updating Layaider.")
+    identity = checkout_identity(root)
     previous = status(state).get("job")
     for old in parent.iterdir():
         if old.is_dir() and re.fullmatch(r"[0-9a-f]{32}", old.name) and old.name != previous:
@@ -316,7 +347,16 @@ def prepare(state, root, body):
             if source == root:
                 raise ValueError("Choose a source outside the running installation folder itself.")
             files = files_in(source, payload)
-            label = str(source)
+            require_clean_overlay(root)
+            import offline
+            incoming = offline.version(payload)
+            if not re.fullmatch(offline.TAG, incoming):
+                raise ValueError("Invalid Layaider version in local source.")
+            label = str(source) + " · v" + VERSION + " → " + incoming
+            if incoming == "v" + VERSION:
+                label += " (same-version replacement)"
+            elif not newer(incoming):
+                label += " (older release)"
         else:
             raise ValueError("Choose a local ZIP/folder or GitHub.")
         if git_plan:
@@ -326,8 +366,9 @@ def prepare(state, root, body):
             changed = {name: sha for name, sha in installed.items() if sha != files[name]}
         if not changed:
             raise ValueError("This source matches the installed files.")
-        plan = {"job": job, "root": str(root), "label": label, "files": files, "before": changed, "git": git_plan,
+        plan = {"checkout": identity, "job": job, "root": str(root), "label": label, "files": files, "before": changed, "git": git_plan,
                 "device_config": str(config._device_config_file())}
+        verify_checkout(root, plan, applying=False)
         save(folder / "plan.json", {**plan, "port": config.server_port()})
         return {"ok": True, "job": job, "source": label, "files": sorted(changed),
                 "commit": git_plan["tip"] if git_plan else None}
@@ -382,6 +423,9 @@ def dispatch(action, body):
 
 
 def check_plan(root, folder, plan):
+    verify_checkout(root, plan)
+    if not plan["git"]:
+        require_clean_overlay(root)
     for name, before in plan["before"].items():
         if digest(install_path(root, name)) != before:
             raise ValueError(f"{name} changed after preview.")
@@ -450,7 +494,8 @@ def boot(root, folder, port, token):
     return False
 
 
-def restore(root, folder, plan):
+def restore(root, folder, plan, manual=False):
+    verify_checkout(root, plan)
     if not (folder / "journal.json").is_file():
         raise ValueError("No installation changes were recorded.")
     if plan["git"]:
@@ -465,7 +510,10 @@ def restore(root, folder, plan):
             target.unlink(missing_ok=True)
         else:
             copy_atomic(folder / "backup" / name, target)
-    for name, destination in read(folder / "config-backup.json", {}).items():
+    # Manual recovery is source-only. Settings may have been added, edited or
+    # removed since the original boot. Keep the old copies for separate review.
+    paths = {} if manual else read(folder / "config-backup.json", {})
+    for name, destination in paths.items():
         path = Path(destination)
         saved = folder / "backup-config" / name
         if saved.is_file():
@@ -507,12 +555,14 @@ def install(folder, pid, port):
             raise ValueError("The original Layaider instance did not stop.")
         check_plan(root, folder, plan)
         save(folder / "journal.json", {"port": port, "complete": False})
+        verify_checkout(root, plan)
         if plan["git"]:
             git_run(root, "merge", "--ff-only", "--no-overwrite-ignore", plan["git"]["tip"])
         else:
             for name in plan["before"]:
                 copy_atomic(folder / "source" / name, install_path(root, name), preserve_mode=True)
         if plan["git"]:
+            verify_checkout(root, plan)
             if (git_run(root, "rev-parse", "HEAD") != plan["git"]["tip"]
                     or git_run(root, "status", "--porcelain", "--untracked-files=all")):
                 raise ValueError("The Git checkout differs from the reviewed commit.")
@@ -522,7 +572,7 @@ def install(folder, pid, port):
                     raise ValueError(f"The installed source differs from the preview: {name}.")
         if not boot(root, folder, port, folder.name):
             raise ValueError("The updated app did not become healthy.")
-        save(folder / "journal.json", {"port": port, "complete": True})
+        complete_journal(folder, port)
         report(folder, "installed", "Layaider updated and restarted successfully.")
     except Exception as error:
         if stopped:
@@ -553,8 +603,8 @@ def recover(directory):
             sys.exit("Installed files changed after this update. Back them up before restoring.")
         if previous["git"] and git_run(root, "status", "--porcelain", "--untracked-files=all"):
             sys.exit("The Git checkout has local changes. Preserve them before restoring.")
-    restore(root, directory, previous)
-    report(directory, "rolled-back", "Previous files restored. Start Layaider normally.")
+    restore(root, directory, previous, manual=True)
+    report(directory, "rolled-back", "Source restored. Current settings preserved. Review backup-config separately, then restart Layaider.")
 
 
 if __name__ == "__main__":

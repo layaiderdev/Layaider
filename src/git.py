@@ -14,6 +14,7 @@ import shutil
 import shlex
 import subprocess
 import threading
+import tempfile
 import urllib.error
 import urllib.request
 import uuid
@@ -1509,12 +1510,59 @@ def _pending_state(cwd):
     return digest.hexdigest(), names
 
 
+def _stash_paths(cwd, sid):
+    def names(*args):
+        ok, raw = sh_raw(["git", *args], cwd=cwd)
+        if not ok:
+            raise ValueError("Cannot inspect the selected stash. Review it in Git.")
+        return set(filter(None, raw.split("\0")))
+    diff = ("diff", "--name-only", "--no-renames", "-z", sid+"^1")
+    staged = names(*diff, sid+"^2")
+    edits = names(*diff, sid)
+    new = set()
+    if sh(["git","rev-parse","-q","--verify",sid+"^3"],cwd=cwd):
+        new = names("ls-tree","-r","-z","--name-only",sid+"^3")
+    paths = sorted(staged | edits | new)
+    if len(paths)>2000 or not paths:
+        raise ValueError("Review this stash in desktop Git.")
+    return [dict(path=k, staged=k in staged, untracked=k in new) for k in paths]
+
+
+def _selected_stash(cwd, args, files, old):
+    """Use an isolated index so path-limited stashes never snapshot unrelated staging."""
+    def call(*argv, env=None, data=None):
+        result=subprocess.run(["git","--literal-pathspecs",*argv],cwd=cwd,env=env,
+                              input=data,capture_output=True,timeout=60)
+        if result.returncode:
+            raise ValueError("Could not isolate these files. Inspect staging and recovery stashes before retrying.")
+        return result.stdout
+    index=call("ls-files","--stage","-z","--",*files)
+    staged=call("diff","--cached","--name-only","--no-renames","-z","--",*files)
+    with tempfile.TemporaryDirectory(prefix="layaider-index-") as tmp:
+        env=dict(_git_net_env(),GIT_INDEX_FILE=os.path.join(tmp,"index"))
+        call("read-tree","HEAD",env=env)
+        call("update-index","--force-remove","--",*files,env=env)
+        if index:
+            call("update-index","-z","--index-info",env=env,data=index)
+        # stash updates the working paths but only this temporary index.
+        call(*args[2:],env=env)
+    latest=sh(["git","rev-parse","--verify","refs/stash"],cwd=cwd)
+    if not latest or latest==old or {x["path"] for x in _stash_paths(cwd,latest)}!=set(files):
+        raise ValueError("Cannot confirm every selected path. Review the index and recovery stashes before continuing.")
+    if staged:
+        if call("ls-files","--stage","-z","--",*files)!=index:
+            raise ValueError("Staging changed during backup. Review the saved stash and index.")
+        call("reset","-q","HEAD","--",*files)
+    return latest
+
+
 def _save_pending(cwd, label, files=None):
     old=sh(["git","rev-parse","--verify","refs/stash"],cwd=cwd)
     args=["git","--literal-pathspecs","stash","push","--include-untracked","-m",label]
     if not files:args.remove("--literal-pathspecs")
     if files:
         args.extend(["--",*files])
+        return _selected_stash(cwd,args,files,old)
     ok,out=_run_net(args,cwd=cwd)
     latest=sh(["git","rev-parse","--verify","refs/stash"],cwd=cwd)
     if not ok or not latest or latest==old:
@@ -1534,10 +1582,12 @@ def _decide_files(body):
     token,changed=_pending_state(cwd)
     if token!=body.get("state"):
         return _remote_result(False,"The working files or index changed. Review again.")
-    if op=="restoreStash":
+    if op in ("previewStash","restoreStash"):
         sid=body.get("stash")
         if changed or not any(r["id"]==sid for r in _recovery_stashes()):
             return _remote_result(False,"Use a clean checkout and select an existing stash.")
+        if op=="previewStash":
+            return 200, {"ok":True,"paths":_stash_paths(cwd,sid)}
         ok,out=_run_net(["git","stash","apply","--index",sid],cwd=cwd)
         return _remote_result(ok,"Restored edits and staging. Backup retained." if ok else "Resolve conflicts in Git. Stash retained. "+out)
     if not paths or not set(paths)<=changed:
@@ -1609,7 +1659,7 @@ def _merge_profiles(body):
     if problem or not who or str(who.get("id"))!=a["githubId"]:
         return _remote_result(False,"Cannot verify this token against the reviewed GitHub ID.")
     code,result=_do_sync("connection-save",dict(label=label,method="https",host="github.com",name=name,email=email,
-                    username=who["login"],token=chosen["token"],verifyGithub=True,expectedGithubId=a["githubId"]))
+                    username=who["login"],token=chosen["token"],verifyGithub=True,expectedGithubId=a["githubId"]),verified=(chosen["token"],who))
     return (code,{"ok":True,"id":result["id"]}) if result.get("ok") else (code,result)
 
 
@@ -1839,7 +1889,7 @@ def do_sync(action, body):
         return _do_sync(action, body or {})
 
 
-def _do_sync(action, body):
+def _do_sync(action, body, *, verified=None):
 
     # Connections are device-wide (reusable host credentials, not repo-specific),
     # so they are managed with NO repo selected — this is what lets the Connections
@@ -1869,7 +1919,8 @@ def _do_sync(action, body):
                 or any(ch in token for ch in "\r\n")):
             return 400, {"ok": False, "error": "invalid connection host, method or token"}
         if token and fields["host"].lower()=="github.com" and body.get("verifyGithub") is True:
-            profile, issue=_github_api("/user",token)
+            # Only internal callers can supply a result, scoped to this exact token.
+            profile, issue=(verified[1],None) if verified and verified[0]==token else _github_api("/user",token)
             if issue or not profile or not profile.get("login"):
                 return 400, {"ok":False,"error":"GitHub could not verify this token. Check the login and token expiry."}
             if fields["username"] and fields["username"].casefold()!=profile["login"].casefold():
@@ -2405,7 +2456,7 @@ def vault_connection(body):
     if problem or not who:
         return {"error":"GitHub could not verify this token. Check access and expiry."}
     login=who["login"]
-    if ((c.get("username") and c["username"].casefold()!=login.casefold()) or
+    if (any(c.get(k) and c[k].casefold()!=login.casefold() for k in ("username","login")) or
             (c.get("githubId") and str(c["githubId"])!=str(who["id"]))):
         return {"error":"GitHub identity differs from the selected account."}
     item=dict(login=login,githubId=str(who["id"]),label=(c.get("label") or login)[:60],
@@ -2416,6 +2467,7 @@ def vault_connection(body):
         records=read_auths()
         if any(r.get("label")==item["label"] for r in records):
             return {"error":"That label is already in use. Choose a different name to preserve the existing connection."}
-        code,result=do_sync("connection-save",dict(label=item["label"],username=login,token=token,host="github.com",
-                            name=item["name"],email=item["email"],method="https",verifyGithub=True))
-        return {"ok":True} if code==200 else {"error":"Cannot save connection."}
+        code,result=_do_sync("connection-save",dict(label=item["label"],username=login,token=token,host="github.com",
+                            name=item["name"],email=item["email"],method="https",verifyGithub=True,
+                            expectedGithubId=item["githubId"]),verified=(token,who))
+        return {"ok":True} if code==200 and result.get("ok") else {"error":"Cannot save connection."}

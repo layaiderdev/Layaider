@@ -120,10 +120,14 @@ const draftKey=()=>JSON.stringify([ident(),isPhone()?summary?.branch:server.boot
 const saveDraft=()=>{const el=$('message')||$('svc-message');if(el)drafts.set(draftKey(),el.value)};
 const labels={refresh:'Refreshing workspace',profiles:'Loading accounts',wireReview:'Reviewing GitHub',wireApply:'Updating Git',
  commitPush:'Committing files',commitPull:'Committing files',makeCommit:'Committing files',saveAssignments:'Assigning repositories',
- finishMerge:'Saving connection',verifyLogin:'Verifying GitHub account',decision:'Updating working files',saveFile:'Saving file',
+ finishMerge:'Saving connection',verifyLogin:'Verifying GitHub account',decision:'Updating working files',save:'Saving file',saveAccount:'Saving account',apply:'Applying reviewed changes',makeDuplicate:'Copying repository',
+ ref:'Updating Git reference',ackRecovery:'Confirming recovery',
  'svc-confirm':'Applying reviewed action','svc-preview':'Comparing commits','svc-fetch':'Fetching Git data',
  'svc-decision':'Reviewing files',import:'Importing files',bundle:'Exporting bundle',connect:'Connecting to service',
  serviceRelease:'Checking release',serviceZip:'Saving service archive',openFile:'Opening file',compareRun:'Comparing files'};
+const writeActions=new Set(['makeCommit','commitPush','commitPull','saveAssignments','finishMerge','decision',
+ 'save','createRemote','wireApply','svc-confirm','svc-operation','import','clearPhone','useAccount','forgetAccount',
+ 'makeDuplicate','create','unlink','authorSave','apply','saveAccount','ref','ackRecovery']);
 const readOps=new Set(['summary','overview','accounts','directory','links','updates','diff','read','reviewFile','accountFor']);
 const opLabels={summary:'Reading working files',directory:'Reading folders',accounts:'Reading saved connections',links:'Reading repository links',
  gitReview:'Checking remote history',gitApply:'Applying reviewed Git action',pick:'Choose a file or folder',commit:'Recording selected changes',fileDecision:'Saving file decisions',review:'Preparing review',saveAccount:'Verifying connection',mergeAccounts:'Saving merged profile',useAccount:'Assigning connection'};
@@ -143,7 +147,7 @@ activity.configure({note:noteAt,developer:()=>load('workspaceDev',false),visit:j
 async function run(fn,action='',route=''){
  if(busy){toast('An action is in progress. Open Activity for details.');return}
  busy=true;page.setAttribute('aria-busy','true');
- const writing=['makeCommit','commitPush','commitPull','saveAssignments','finishMerge','decision','saveFile','createRemote'].includes(action);
+ const writing=writeActions.has(action);
  const label=route?'Opening '+(nav[route]?.[0]||'workspace'):labels[action]||(!booted?'Opening Layaider':'Updating workspace');
  const job=foreground=activity.start(label,{page:true,type:route?'Page loading':label,scope:ident(),location:locationName(),route:route||current,recover:writing,quiet:!action||!!route});
  const timer=setTimeout(()=>{if(modal.open)modal.classList.add('pending');activity.paint()},240);
@@ -170,6 +174,7 @@ function backgroundSync(task,phone,action='push'){
    await work;sent=true;job.step('Checking local tracking state');
    if(phone){
     const v=await rpc('overview',{workspace:scope,project:location,online:false});
+    overview.delete(key);
     updateRow(key,v,false,true);
    }else{
     const data=await apiAt(ctx,'attention',{mode:'local',path:location});
@@ -269,8 +274,19 @@ function updateRow(key,r,live,phone){
  const detail=r.localOnly||phone&&only(key)?'Local only':phone&&!r.linked?'No remote':
   r.checking?'Checking GitHub…':issue||(r.reused?'Recent result':phone?live?'Compared with GitHub':'Local check':r.source||'Local check');
  const checkText=detail+stamp+budget;
- const sync=phone?(only(key)||!r.linked?'':r.tracked?gitCounts(r):live&&r.moved?'GitHub changed':live&&!issue?'':prior.sync||''):syncLabel(r);
- overview.set(key,{...prior,changes:r.changes,localOnly:r.localOnly,sync,issue:detail,checkText});
+ const moved=!!(phone&&r.linked&&!only(key)&&r.tracked&&
+   (r.moved||prior.moved&&(!live||!!issue)&&(!r.remoteHead||r.remoteHead===prior.lastFetched)));
+ const sync=phone?(only(key)||!r.linked?'':moved?'Fetch to compare':r.tracked?gitCounts(r):live&&r.moved?'GitHub changed':live&&!issue?'':prior.sync||''):syncLabel(r);
+ overview.set(key,{...prior,changes:r.changes,localOnly:r.localOnly,sync,issue:detail,checkText,moved,
+   lastFetched:r.remoteHead||prior.lastFetched,branch:r.branch});
+ if(phone&&key===ident()&&summary&&(!r.branch||summary.branch===r.branch)&&$('phoneStatus')&&!!prior.moved!==moved){
+   const wasOpen=$('phoneStatus').querySelector('details')?.open;
+   $('phoneStatus').outerHTML=phoneStatus();
+   const detail=$('phoneStatus').querySelector('details');if(detail)detail.open=!!wasOpen;
+   for(const button of page.querySelectorAll('[data-act="wire"][data-arg="push"],[data-act="wire"][data-arg="fetch"]'))
+     button.classList.toggle('primary',button.dataset.arg===(moved?'fetch':'push'));
+ }
+ if(ident()===key&&$('trackingAdvice'))$('trackingAdvice').textContent=sync;
  if(ident()===key&&$('copyCheck'))$('copyCheck').textContent=checkText;
  return checkText;
 }
@@ -509,6 +525,7 @@ function catalogue(){
   return (native?dir.folders.map(path=>({kind:'phone',site:dir.workspace,path})):[]).concat(cached.map(r=>({kind:'server',path:r.path,site:String(number),branch:r.branch})));
 }
 function remember(r){
+  if(editorDirty()&&!confirm('Discard unsaved edits before switching repositories?'))throw Error('Cancelled. Your draft is still open.');
   selected=save('selected',r);summary=null;folder='';editor=null;
   if(!r)return;
   save('recent',[ident(),...load('recent',[]).filter(k=>k!==ident())].slice(0,24));
@@ -915,9 +932,9 @@ async function decidePhone(arg){
   }
   await reload();notify(result.stash?'Recovery stash saved · '+result.stash:'Review the pending changes to .gitignore.');
 }
-function copyStatus({branch,account,author,pending,staged,stashes,ahead,behind,remote,issue}){
-  const counts=ahead==null||behind==null?'Fetch to compare':ahead+' ahead · '+behind+' behind';
-  const next=issue?'Review required':only(ident())?(pending?'Review changes':'Local only'):!remote?'Connect GitHub':ahead&&behind?'Reconcile branches':behind&&pending?'Safe rebase':behind?'Pull':ahead?'Push commits':pending?'Review changes':'Check remote';
+function copyStatus({branch,account,author,pending,staged,stashes,ahead,behind,remote,issue,moved}){
+  const counts=moved||ahead==null||behind==null?'Fetch to compare':ahead+' ahead · '+behind+' behind';
+  const next=issue?'Review required':moved?'Fetch to compare':only(ident())?(pending?'Review changes':'Local only'):!remote?'Connect GitHub':ahead&&behind?'Reconcile branches':behind&&pending?'Safe rebase':behind?'Pull':ahead?'Push commits':pending?'Review changes':'Check remote';
   return '<section class="la-summary">'+actions(btn('pickProject',title()+' · '+branch,'link'),btn('profiles',account||'Choose account','link'),
     go('git',pending+' pending'),go('sync',counts))+
     fold('Repository status · '+next,row('Location',locationText(),btn('pickProject','Switch','link'))+
@@ -926,11 +943,15 @@ function copyStatus({branch,account,author,pending,staged,stashes,ahead,behind,r
       row('GitHub',remote||'Unlinked',go('sync','Sync'))+(issue?hint(issue,true):'')+
       fold('All workspace tools',toolStrip()+actions(btn('profiles','Accounts'),go('repos','Repositories'),go('services','Connections'),go('updates','Updates'))))+'</section>';
 }
+function needsFetch(){
+ const row=overview.get(ident());
+ return row?.moved&&!only(ident())&&(!row.branch||row.branch===summary.branch);
+}
 function phoneStatus(){
   const c=phoneProfiles.find(x=>x.id===summary.account),p=authorFor(c),omitted=leftOut();
-  return copyStatus({branch:summary.branch,account:c&&'@'+c.login,author:[p.author,p.email].filter(Boolean).join(' · '),
+  return '<div id="phoneStatus">'+copyStatus({moved:needsFetch(),branch:summary.branch,account:c&&'@'+c.login,author:[p.author,p.email].filter(Boolean).join(' · '),
     pending:summary.changes.length,staged:summary.changes.filter(r=>!omitted.has(r.path)).length,stashes:summary.stashes.length,
-    ahead:summary.ahead,behind:summary.behind,remote:summary.remote,issue:summary.recovery});
+    ahead:summary.ahead,behind:summary.behind,remote:summary.remote,issue:summary.recovery})+'</div>';
 }
 function phoneGit(){
   const s=summary,review=phoneReview(s.changes),omitted=leftOut();
@@ -962,13 +983,13 @@ function phoneSync(){
     btn('hub','Create private repository','link','create'),action('sibling','Clone alongside'),s.remote?btn('unlink','Disconnect','link'):'')+
     hint('Replace keeps a recovery branch and a stash of eligible pending work. Review removals before confirming.')+
     fold('File exchange · legacy',small('Copies individual files and can create a separate GitHub commit.')+actions(btn('hub','Receive files','','pull'),btn('hub','Publish files','','push')));
-  const controls=actions(action('fetch',s.remote?'Fetch':'Connect & fetch'),action('pull','Pull'),action('push','Push commits','primary'))+
+  const controls=actions(action('fetch',s.remote?'Fetch':'Connect & fetch',needsFetch()?'primary':''),action('pull','Pull'),action('push','Push commits',needsFetch()?'':'primary'))+
     small('Push publishes commits only. Pending files stay here.')+
     fold('More sync options',actions(action('rebase','Safe rebase'),action('park','Stash & pull'),btn('syncCommit','Commit & pull with rebase'),btn('syncPush','Commit & push'))+
       small('Safe rebase replays local commits, then restores eligible pending edits. Stash & pull keeps them in a stash.')+
       fold('All sync options',advanced));
   return head('Sync',locationText(),source(selected))+phoneStatus()+grid(
-    card('GitHub',target+quickCheck()+(overview.get(ident())?.sync?hint(overview.get(ident()).sync):'')+
+    card('GitHub',target+quickCheck()+'<small id="trackingAdvice">'+E(overview.get(ident())?.sync||'')+'</small>'+
       (l.tracked&&!s.upstream&&l.localBranch!==s.branch?hint('Choose an upstream for this branch.',true):'')+
       (s.embedded?hint('This checkout has a separate .git directory. Use the server or clone alongside.',true)+action('sibling','Clone alongside'):controls)),
     card('Account & author',phoneIdentity()+fold('Backup & transfer',actions(btn('bundle','Export Git bundle','','','git',!s.head),btn('import','Import files','','existing','folder'),btn('export','Export ZIP'))+
@@ -1111,7 +1132,7 @@ async function openFile(path){
       text=f.content;revision=f.revision;
     }
   }
-  editor={target,path,revision,phone,original:text};
+  editor={target,path,revision,phone,original:text,raw:text,copy:ident()};
   page.innerHTML='<section>'+head(path||'New file',locationText(),source(selected))+
     '<div class="card">'+(!path?field('filename','Relative path',folder?folder+'/':''):'')+
     '<textarea id="editor" aria-label="File contents" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea><div id="editHint"></div>'+
@@ -1119,9 +1140,19 @@ async function openFile(path){
   LC.editorTools($('editor'));
   $('editor').value=text;editor.original=value('editor');window.scrollTo(0,0);
 }
+function editorDirty(){
+  return !!editor&&(!$('editor')||value('editor')!==editor.original||(!editor.path&&$('filename')&&value('filename').trim()!==''));
+}
+window.addEventListener('beforeunload',e=>{if(editorDirty()){e.preventDefault();e.returnValue=true}});
 async function saveFile(){
   const {target,path,revision,phone}=editor;
-  const name=path||value('filename').trim(),text=value('editor');
+  required(editor.copy===ident()&&$('editor'),'Reopen the original copy before saving.');
+  const name=path||value('filename').trim(),raw=editor.raw;
+  let text=value('editor');
+  if(path&&text===editor.original)return toast('No changes to save.');
+  if(/\r(?!\n)/.test(raw)||(/\r\n/.test(raw)&&/(^|[^\r])\n/.test(raw))){
+    if(!confirm('This file has mixed or legacy line endings. Convert the edited file to LF? Cancel keeps your draft open.'))return;
+  }else if(raw.includes('\r\n'))text=text.replace(/\n/g,'\r\n');
   required(name,'Enter a relative path.');
   if(phone)await rpc('save',{...target,path:name,text,create:!path});
   else{
@@ -1590,14 +1621,15 @@ async function refreshUpdates(op='updates',args={}){
   if(app.busy){
     if(!updateJob){
       updateStart=Date.now();
-      updateJob=activity.start(app.total?'Downloading Android update':op==='install'?'Android installer':'Checking Android updates',
-         {type:'Android updates',route:'updates',recover:!!app.total,location:'Phone'});
+      updateJob=activity.start(app.total?'Downloading Android update':(op==='install'||app.installPhase==='waiting')?'Android installer':'Checking Android updates',
+         {type:'Android updates',route:'updates',recover:!!app.total||app.installPhase==='waiting',location:'Phone'});
     }
     const n=Number(app.received)||0,total=Number(app.total)||0,ms=Date.now()-updateStart;
     const eta=n&&n<total&&ms>2500?' · about '+Math.ceil((total-n)*ms/n/1000)+'s left':'';
     updateJob.step(total?(n>=total?'Verifying installer':Math.floor(n*100/total)+'% downloaded'+eta):'Waiting for Android','Processing',n,total);
   }else if(updateJob){
-    updateJob.finish(app.failed?'Failed':'Completed',app.failed?'See Updates for details.':app.downloaded?'APK verified':'Check finished');
+    const outcome=({cancelled:'Cancelled',unknown:'Unknown',failed:'Failed',installed:'Completed'})[app.installPhase];
+    updateJob.finish(outcome||(app.failed?'Failed':'Completed'),outcome?app.status:app.failed?'See Updates for details.':app.downloaded?'APK verified':'Check finished');
     updateJob=null;
   }
   refreshMarkers();
@@ -1650,6 +1682,8 @@ function diffView(before,after){
 const keyOfView=()=>JSON.stringify([current,ident()]);
 function clearDraft(){const el=$('message')||$('svc-message');if(el)el.value='';drafts.delete(draftKey())}
 async function reload(read=true){
+  // Account and header refreshes must not destroy the active text area, cursor or undo history.
+  if(editor&&$('editor')){chrome();return}
   const view=keyOfView(),expanded=rendered===view?[...page.querySelectorAll('details[open]>summary')].map(x=>x.textContent.split(' · ')[0]):[];
   const scroll=rendered===view?window.scrollY:0;
   chrome();
@@ -1719,7 +1753,7 @@ async function navigate(key){
   if(!navigation.state(key,availability()).open&&!editor){
     menu(false);close();return accessInfo(key);
   }
-  if(editor&&value('editor')!==editor.original&&!window.confirm('Discard unsaved edits in this file?'))return;
+  if(editorDirty()&&!window.confirm('Discard unsaved edits in this file?'))return;
   menu(false);close();editor=null;
   if(current!==key){folder='';query='';}
   current=key;
@@ -1838,7 +1872,7 @@ async function act(name,arg){
     case 'compareFile':return workbench('compare',arg);
     case 'compareCommit':return workbench('compare','',arg);
     case 'projectActions':{
-      if(editor&&value('editor')!==editor.original)return toast('Save or close the current draft first.');
+      if(editorDirty())return toast('Save or close the current draft first.');
       if(editor)await navigate('repos');
       return dialog('Add a working copy',(native&&dir.label?card('Phone',actions(btn('new','New on phone'),btn('hub','Get from GitHub','primary','get'),btn('import','Import ZIP or folder','','new'))):native?setupPhone():'')+
         (active()?card('Server',actions(btn('svc-new','New on server'),btn('svc-clone','Clone GitHub'),toolLink('serverRepos','Add existing'))):hint('Connect the server to manage its folders.')));
@@ -1856,7 +1890,7 @@ async function act(name,arg){
     case 'checkLocal':return enqueueScan(false);
     case 'jump-files':case 'jump-git':case 'jump-sync':case 'choose':case 'pin':{
       const dest=name.startsWith('jump-')?name.slice(5):name==='choose'&&!load('followWork',false)?current:'';
-      if(name!=='pin'&&editor&&value('editor')!==editor.original&&!window.confirm('Discard unsaved edits before switching?'))return;
+
       const r=catalogue().find(r=>keyOf(r)===arg);
       required(r,'Repository list changed. Refresh the list.');
       if(name==='pin'){
