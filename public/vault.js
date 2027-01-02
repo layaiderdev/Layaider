@@ -11,7 +11,18 @@ const el=(tag,text,cls)=>{const x=document.createElement(tag);if(cls)x.className
 const dialog=el('dialog'),main=el('div',null,'lv-main'),status=el('div'),top=el('div',null,'lv-top');
 dialog.id='lv';dialog.setAttribute('aria-label','Layaider account and devices');status.setAttribute('role','status');
 dialog.append(top,main,status);document.body.append(dialog);
-const say=t=>status.textContent=t;
+const say=t=>{
+ status.textContent=t;
+ if(!t||!window.LayaGuidance)return;
+ const find=pattern=>[...main.querySelectorAll('button')].find(b=>pattern.test(b.textContent));
+ const fields=/enter your email address and a device label/i.test(t)?[['Email address',main.querySelector('input[type=email]')],['Device label',main.querySelector('input[type=text]')]]:
+   /enter six digits/i.test(t)?[['Authenticator code',main.querySelector('input[inputmode=numeric]')]]:
+   /refresh|reload before/i.test(t)?[['Refresh',find(/^Refresh|^Retry/)]]:
+   /reopen the vault|sign in again/i.test(t)?[['Verify again',find(/Verify again|Verify email|Sign in|Retry/)]]:
+   /check devices/i.test(t)?[['Devices',find(/^Devices$/)]]:[];
+ LayaGuidance.local(status,fields);
+ if(!status.querySelector('.la-guide'))status.insertAdjacentHTML('beforeend',LayaGuidance.markup(t));
+};
 function fail(t){throw Error(t)}
 function close(){dialog.close()}
 function btn(text,fn,style=''){

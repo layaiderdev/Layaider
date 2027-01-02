@@ -1,6 +1,6 @@
 const prefix='layaider-desktop-'+new URL(self.registration.scope).pathname+'-';
 const cacheName=prefix+'__RELEASE__';
-const files=['./','index.html','desktop.js','desktop.css','manifest.json','icon-192.png','icon-512.png','palette.js','colours.js','colours.css','type.css','controls.js','controls.css'];
+const files=['./','index.html','desktop.js','desktop.css','manifest.json','icon-192.png','icon-512.png','palette.js','colours.js','colours.css','type.css','guidance.js','controls.js','controls.css'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(files.map(f=>new Request(new URL(f,self.registration.scope),{cache:"reload"}))))));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith(prefix)&&k!==cacheName).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('message',e=>{if(e.data==='apply-update')e.waitUntil(self.skipWaiting())});

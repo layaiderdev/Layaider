@@ -188,7 +188,7 @@
   }
   new MutationObserver(()=>{mirror.textContent=note.textContent}).observe(note,{childList:true,subtree:true,characterData:true});
   info().then(s=>{installed.textContent='Windows x64 · v'+s.version}).catch(()=>{installed.textContent='Windows · server unreachable'});
-  buttons2[0].onclick=()=>{const p=path.value.trim().replace(/^"|"$/g,'');if(!/^[a-z]:[\\/].+\.exe$/i.test(p)){mirror.textContent='Enter a local drive path to the Windows EXE. Source ZIPs and folders are for Python service installations.';path.focus();return}stable(false,p)};
+  buttons2[0].onclick=()=>{const p=path.value.trim().replace(/^"|"$/g,'');if(!/^[a-z]:[\\/].+\.exe$/i.test(p)){mirror.textContent='Enter a local drive path to the Windows EXE. Source ZIPs and folders are for Python service installations.';LayaGuidance.local(mirror,[['Installer path',path]]);path.focus();return}stable(false,p)};
   buttons2[1].onclick=()=>stable(false);
   buttons2[2].onclick=()=>stable(true);
   path.oninput=()=>{buttons2[2].hidden=true;install.hidden=true;localPath=''};
@@ -206,10 +206,10 @@
       const r=await fetch(apply?'/desktop/upgrade':'/desktop/release',{method:'POST',headers:{'X-Release-Check':automatic?'auto':'manual','X-Desktop-Boot':String(data.boot),'X-Local-Installer':apply?encodeURIComponent(localPath):'','X-Install-Version':apply?latest.tag:'','X-Install-Checksum':apply?latest.checksum:''}});
       const out=await r.json();
       if(!r.ok)throw Error(out.error);
-      if(apply){note.textContent='Complete setup in Windows. Leave Open Layaider checked to restart. If cancelled, use Check now to retry.';install.hidden=true;shortcut.textContent='Windows updates';localStorage.removeItem(pref+'.checked');return;}
+      if(apply){note.textContent='Complete setup in Windows. Leave Open Layaider checked to restart. If cancelled, use Check now to retry.';LayaGuidance.local(note,[['Check now',check]]);install.hidden=true;shortcut.textContent='Windows updates';localStorage.removeItem(pref+'.checked');return;}
       displayRelease(out);
       localStorage.setItem(pref+'.checked',JSON.stringify({time:out.checkedAt||Date.now(),tag:out.tag,newer:out.newer,boot:data.boot,result:out}));
-    }catch(e){releaseJob?.finish('Failed');install.hidden=true;shortcut.textContent='Windows updates';note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';}
+    }catch(e){releaseJob?.finish('Failed');install.hidden=true;shortcut.textContent='Windows updates';note.textContent=(e.message||'Could not check releases.')+' Use Check now to retry.';LayaGuidance.local(note,[['Check now',check]]);}
     finally{releaseJob?.finish('Completed',apply?'Installer opened. Finish setup in Windows.':'Release checked');releaseJob=null;check.disabled=install.disabled=path.disabled=false;buttons2.forEach(b=>b.disabled=false);buttons2[2].hidden=install.hidden;mark()}
   }
   check.onclick=()=>stable(false);install.onclick=()=>stable(true);

@@ -17,7 +17,8 @@ const actions = (...b) => '<div class="actions">'+b.join('')+'</div>';
 const field = (id,label,initial='',type='text',placeholder='') => '<label class="field">'+E(label)+'<input autocomplete="off" spellcheck="false" id="'+E(id)+'" value="'+E(initial)+'" type="'+E(type)+'" placeholder="'+E(placeholder)+'"></label>';
 const check = (id,label,yes) => '<label class="check"><input type="checkbox" id="'+E(id)+'" '+(yes?'checked':'')+'>'+E(label)+'</label>';
 const badge = (text,cls='') => '<span class="badge '+E(cls)+'">'+E(text)+'</span>';
-const hint = (t,w=false) => '<div class="hint'+(w?' alert':'')+'">'+E(t)+'</div>';
+const guidance=window.LayaGuidance;
+const hint = (t,w=false) => '<div class="hint'+(w?' alert':'')+'">'+E(t)+guidance.markup(t,ident())+'</div>';
 const head = (title,sub='',extra='') => '<div class="head"><div><h1>'+E(title)+'</h1>'+(sub?'<small>'+E(sub)+'</small>':'')+'</div>'+extra+'</div>';
 const card = (title,body,extra='') => '<div class="card"><div class="head"><h2>'+E(title)+'</h2>'+extra+'</div>'+body+'</div>';
 const row = (title,sub='',extra='',img='') => '<div class="row">'+(img?'<span class="marker">'+I(img)+'</span>':'')+'<div class="grow"><b>'+E(title)+'</b><small>'+E(sub)+'</small></div>'+extra+'</div>';
@@ -119,25 +120,74 @@ function close(){
 function dialog(title,html,footer=''){
   saveDraft();activeDraft='';activeDraft=draftKey();modal.innerHTML='<div><div class="head"><h2 id="modalTitle">'+E(title)+'</h2>'+icon('close','Close','x')+'</div>'+html+
     '<div id="dialogError" role="alert" hidden></div></div>'+(footer?'<footer>'+footer+'</footer>':'');
+  for(const notice of modal.querySelectorAll('.hint')){
+    const t=notice.textContent;
+    const fields=/open other copies & access/i.test(t)?[['Other copies & access',$('relatedCopies')]]:
+      /enter a name or a full server path|choose a new folder under/i.test(t)?[['Server folder',$('svc-path')]]:
+      /save a login for setup/i.test(t)?[['Server connection',$('svc-account')]]:[];
+    if(fields.length&&fields[0][1]){notice.querySelector('.la-guide')?.remove();guidance.local(notice,fields)}
+  }
   if(!modal.open)modal.showModal();
   modal.scrollTop=0;
   const field=$('message')||$('svc-message');if(field&&!field.value)field.value=drafts.get(draftKey())||'';
 }
-function toast(text,undo=false){
+function toast(text,undo=false,scope=ident(),guides){
   clearTimeout(toastTimer);
-  $('toast').innerHTML=E(text)+(undo?btn('undo','Undo','link'):'');
+  const links=guidance.markup(text,scope,guides);
+  $('toast').innerHTML=E(text)+links+(undo?btn('undo','Undo','link'):'');
   $('toast').hidden=false;
-  toastTimer=setTimeout(()=>{$('toast').hidden=true;undoNote=null;},undo?6500:4000);
+  const expire=()=>{
+    if($('toast').matches(':focus-within,:hover')){toastTimer=setTimeout(expire,1200);return;}
+    $('toast').hidden=true;undoNote=null;
+  };
+  toastTimer=setTimeout(expire,links?12000:undo?6500:4000);
 }
-function notify(text,sourceName){
-  notes.unshift({id:Date.now()+'-'+serial,when:Date.now(),text,repo:sourceName||(selected?keys[selected.kind]+' · '+title():'Layaider'),read:false});
-  save('notes',notes=notes.slice(0,75));chrome();toast(text);
+function notify(text,sourceName,scope=ident(),guides){
+  notes.unshift({id:Date.now()+'-'+serial,when:Date.now(),text,scope,guides,repo:sourceName||(selected?keys[selected.kind]+' · '+title():'Layaider'),read:false});
+  save('notes',notes=notes.slice(0,75));chrome();toast(text,false,scope,guides);
 }
 function showError(e){
   const text=e.message||String(e);
   if(text==='Cancelled')return;
   if(modal.open&&$('dialogError')){
-    $('dialogError').hidden=false;$('dialogError').innerHTML=hint(text,true);$('dialogError').scrollIntoView({block:'nearest'});
+    const error=$('dialogError');
+    error.hidden=false;error.innerHTML=hint(text,true);
+    const fields=[
+      [/enter a commit message|nonempty commit message|keep the message to/i,['message','svc-message']],
+      [/choose a (?:saved account|github profile) or public access/i,['svc-account']],
+      [/use owner\/repository/i,['svc-url']],
+      [/choose a project folder|new local folder for the clone/i,['svc-path']],
+      [/choose a new name|stash name|branch name/i,['project','cloneName','newName','ref','svc-branch']],
+      [/use the full commit id/i,['svc-hash']],
+      [/at least one repository|one working copy/i,['filterCopies','groupCopies','relatedCopies']],
+      [/enter (?:owner\/(?:repository|name)|a github repository url)/i,['remote','svc-repository','svc-url']],
+      [/confirm the exact local branch/i,['confirmBranch']],
+      [/confirm the (?:exact )?destination/i,['confirmRemote']],
+      [/separate backup branch|different stash name|select a branch first/i,['ref','publishAs','svc-ref']],
+      [/new (?:phone )?folder|review the folder name/i,['cloneName','newName','bundleFolder','project','svc-path']],
+      [/commit author and email/i,['author','email']],
+      [/authentication or commit identity/i,['applyLogin','applyAuthor']],
+      [/enable replacement/i,['replaceBindings']],
+      [/check the label, name and email/i,['mergeLabel','mergeAuthor','mergeEmail']],
+      [/choose a connection again|select a saved connection or add a token/i,['phoneAccount','token']],
+      [/enter a github token/i,['token']],
+      [/select an existing phone project/i,['phoneCopy']],
+      [/select a connected server project/i,['serverCopy']],
+      [/folder name does not match/i,['eraseName']],
+      [/path readable by this service/i,['servicePath']],
+      [/enter a port/i,['port']]
+    ];
+    const ids=e.field?[e.field]:fields.find(([rx])=>rx.test(text))?.[1]||[];
+    const controls=ids.map($).filter(f=>f&&modal.contains(f)&&!f.closest('[hidden]'));
+    if(/select at least one section|select files to transfer|choose files|select ignored files|select at least one repository/i.test(text)){
+      const first=modal.querySelector(/repository/i.test(text)?'[data-binding]:not([hidden]) input:not(:disabled)':'input[type=checkbox]:not(:disabled)');
+      if(first)controls.push(first);
+    }
+    if(controls.length){
+      error.querySelector('.la-guide')?.remove();
+      guidance.local(error,controls.map(f=>['Go to '+(f.labels?.[0]?.firstChild?.textContent.trim().slice(0,44)||'selection'),f]));
+    }
+    $('dialogError').scrollIntoView({block:'nearest'});
   }else dialog('Couldn’t finish',hint(text,true),btn('close','Close'));
 }
 const activity=window.LayaActivity, inFlight=new Set(),drafts=new Map();
@@ -161,7 +211,7 @@ const opLabels={summary:'Reading working files',directory:'Reading folders',acco
 function stage(label,state){
  if(foreground&&label)foreground.step(label,state);
 }
-function noteAt(text,location){notify(text,location||'Layaider')}
+function noteAt(text,location,scope,guides){notify(text,location||'Layaider',scope,guides)}
 activity.configure({note:noteAt,developer:()=>load('workspaceDev',false),visit:j=>{
  if(busy||modal.open||document.querySelector('dialog[open]'))return toast('Finish the current action first.');
  if(j.scope&&ident()!==j.scope){
@@ -179,11 +229,17 @@ async function run(fn,action='',route=''){
  const job=foreground=activity.start(label,{page:true,type:route?'Page loading':label,scope:ident(),location:locationName(),route:route||current,recover:writing,quiet:!action||!!route});
  const timer=setTimeout(()=>{if(modal.open)modal.classList.add('pending');activity.paint()},240);
  try{await fn();job.finish('Completed','')}
- catch(e){job.finish(/^Cancelled/.test(e.message)?'Cancelled':'Failed','Review the result before retrying.');showError(e);}
+ catch(e){
+   // Keep only known navigation IDs in task history. Raw errors may include
+   // paths, filenames and other private data.
+   job.guides=guidance.options(e.message);
+   job.finish(/^Cancelled/.test(e.message)?'Cancelled':'Failed',job.guides.length?'Review the available options.':'Review the result before retrying.');
+   showError(e);
+ }
  finally{
   clearTimeout(timer);foreground=null;busy=false;page.removeAttribute('aria-busy');modal.classList.remove('pending');
   const next=pendingNavigation;pendingNavigation='';
-  if(next&&!modal.open&&!editor&&!document.querySelector('dialog[open]'))run(()=>navigate(next),'',next);
+  if(next&&!modal.open&&!editor&&!document.querySelector('dialog[open]'))run(()=>guidance.parse(next)?returnGuide(guidance.parse(next)):navigate(next),'',next);
  }
 }
 function backgroundSync(task,phone,action='push'){
@@ -824,11 +880,11 @@ async function pickProject(){
     ['refresh','Refresh',actOn('refresh')]
   ],$('switcher'));
 }
-function workbench(tab,file='',ref=''){
+function workbench(tab,file='',ref='',spotlight=''){
   required(ready(),'Select a working copy first.');
   const key=ident(),phone=isPhone(),copy=phone?phoneRef(selected.path,null):{...bound};
   const check=()=>required(ready()&&ident()===key&&(phone||same(copy,server)),'Working copy changed. Reopen repository tools.');
-  LC.inspect({name:locationText(),phone,tab,file,ref,
+  return LC.inspect({name:locationText(),phone,tab,file,ref,spotlight,
     call:async args=>{check();return phone?rpc('controls',{...copy,...args}):apiAt(copy,'git/workbench',{...args,expectedRepo:copy.active})},
     refresh:async()=>{check();overview.delete(key);await reload()},
     edit:path=>run(async()=>{check();await navigate('files');await openFile(path)})});
@@ -1024,7 +1080,7 @@ function phoneGit(){
     fold('File integrity · '+FileReview.summary(review.report),actions(btn('phoneReview','Review working files')))+
       fold('All Git actions',actions(btn('profiles','GitHub account'),btn('authorEdit','Commit identity'),btn('workbench','Compare','','compare'),go('files','Files'),go('sync','Sync'))));
   const branches=s.branches.map(r=>row(r,r===s.branch?'Current':'',r===s.branch?I('check'):actions(btn('switch','Switch','link',r),btn('merge','Merge','link',r)),'git')).join('')+
-    (!s.head?small('Commit first to create branches.'):actions(btn('branch','New branch')));
+    (!s.head?hint('Commit first to create branches.'):actions(btn('branch','New branch')));
   const stashes=s.stashes.map(r=>row(r,'',btn('restore','Review restore','link',r),'archive')).join('')||small('No saved changes.');
   return phoneStatus()+gitSections(changes,history(s.history)||small('No commits yet.'),branches,
     stashes+actions(s.head&&s.changes.length?btn('stash','Stash all'):''),s.head?btn('bundle','Export Git bundle'):'');
@@ -2040,11 +2096,18 @@ async function refreshUpdates(op='updates',args={}){
   if(current==='updates'&&!modal.open&&!document.querySelector('dialog[open]'))page.innerHTML='<section>'+updates()+'</section>';
   if(app.busy)updateTimer=setTimeout(()=>refreshUpdates().catch(showError),1300);
 }
+function noticeScope(n){
+  if(n.scope!=null)return n.scope;
+  // Earlier releases persisted just a display label, sometimes shared by
+  // several working copies. Never guess between same-named repositories.
+  const matches=catalogue().filter(r=>keys[r.kind]+' · '+leaf(r.path)===n.repo);
+  return matches.length===1&&keyOf(matches[0])===ident()?ident():'unknown';
+}
 function inbox(){
   return head('Notifications','Activity on this device.',actions(btn('readAll','Mark all read'),btn('clearNotes','Clear')))+
     (notes.length?notes.map((n,i)=>'<div class="note" data-note="'+i+'"><div class="head"><div class="grow">'+
       (!n.read?'<i class="dot on"></i> ':'')+'<b>'+E(n.repo)+'</b>'+small(new Date(n.when).toLocaleString())+'</div>'+
-      icon('dismissNote','Dismiss','x',i)+'</div><p>'+E(n.text)+'</p></div>').join(''):hint('You’re all caught up.'));
+      icon('dismissNote','Dismiss','x',i)+'</div><p>'+E(n.text)+'</p>'+guidance.markup(n.text,noticeScope(n),n.guides)+'</div>').join(''):hint('You’re all caught up.'));
 }
 function removeNote(index){
   const deleted=index===null?notes.splice(0):notes.splice(index,1);
@@ -2164,7 +2227,77 @@ async function reload(read=true){
   },350);
   chrome();
 }
+// Preserve the original copy when a notification outlives a repository switch.
+// Only direct taps in this workspace may follow a stored copy key. Links from
+// service panels can only focus the currently selected server copy.
+function lostCopy(){
+  dialog('Check the working copy',small('The original repository is unavailable or the selection changed. Select the intended copy and check its current status.'),go('repos','Choose repository','primary'));
+}
+async function followGuide(id,scope,origin=null,external=false){
+  const [label,route,selector,tab]=guidance.targets[id];
+  if(route==='editor'&&editor){close();guidance.reveal(page,selector);return;}
+  const owner=origin?.closest('dialog');
+  if(route==='activity'){activity.open();return;}
+  if(route==='current'||route==='editor'){
+    if(owner&&guidance.reveal(owner,'[data-lc=refresh],[data-job=check],[data-job=connect],[data-act=refresh]'))return;
+    if(owner&&owner!==modal)owner.close();
+    if(modal.open)close();
+    menu(false);guidance.reveal(document,'#tools [data-act=refresh]');return;
+  }
+  if(owner&&owner!==modal)owner.close();
+  const scoped=['git','files','sync'].includes(route)||id==='account';
+  if(scoped&&native&&(!dir.workspace||!ready()))await directory();
+  const key=scoped&&scope?scope:ident();
+  if(scoped&&scope&&key!==ident()){
+    if(external||!catalogue().some(r=>keyOf(r)===key)||editor)return lostCopy();
+    if(route==='accounts'){
+      await accountsView(key);
+      const account=[...modal.querySelectorAll('[data-act=assignCopy]')].find(el=>el.dataset.arg===key);
+      if(account)guidance.highlight(account);else lostCopy();
+      return;
+    }
+    await act('jump-'+route,key);
+  }else await navigate(route);
+  const root=route==='accounts'?modal:page;
+  if(route==='accounts'?!modal.open:current!==route||modal.open||editor){
+    if(modal.open&&route!=='accounts')guidance.reveal(modal,'[data-go=repos],[data-go=services],[data-act=retryTool]');
+    return;
+  }
+  if(scoped&&route!=='accounts'&&(!ready()||key!==ident())){
+    guidance.reveal(page,'[data-go=repos],[data-go=services]');return;
+  }
+  if(tab)selectTab(tab);
+  if(id==='move'||id==='copy'){
+    if(page.querySelector(selector))return workbench('files','','',id);
+  }
+  if(id==='rebase'&&guidance.reveal(root,'details [data-act=wire][data-arg=rebase],details [data-act=svc-preview][data-arg=safe]'))return;
+  if(guidance.reveal(root,selector))return;
+  // A newer state may have removed a control. Surface the prerequisite without
+  // offering a force action or repeating a stale operation.
+  const unavailable=document.createElement('div');
+  unavailable.className='hint alert';unavailable.setAttribute('role','status');
+  const paused=route==='sync'&&only(ident());
+  unavailable.textContent=label+' isn’t available for this copy right now. '+
+    (paused?'Sync is paused for this copy.':route==='git'?'Check the selected files and current Git state.':
+      route==='sync'?'Check the destination, branch and current sync status.':'Check this page for the current requirements.');
+  (root.querySelector('section')||root.firstElementChild||root).prepend(unavailable);
+  if(!guidance.reveal(root,paused?'[data-act=only]':'[data-go=git][class=primary],[data-act=svc-setup],[data-act=refresh]'))guidance.highlight(unavailable);
+}
+guidance.bind((id,key,button)=>{
+  $('toast').hidden=true;
+  if(id==='activity')return activity.open();
+  run(()=>followGuide(id,key,button));
+});
+async function returnGuide({id,repo}){
+  const route=guidance.targets[id][1];
+  if(['git','sync','files'].includes(route)||id==='account'){
+    if(!selected||isPhone()||repo==='none'||guidance.stamp(selected.path)!==repo)return lostCopy();
+  }
+  await followGuide(id,ident(),null,true);
+}
+
 async function navigate(key){
+  guidance.clear();
   if(!Object.prototype.hasOwnProperty.call(nav,key))return;
   if(key==='devices'){
     menu(false);close();
@@ -2567,7 +2700,7 @@ document.addEventListener('click',e=>{
   const action=el.dataset.act||'';
   if(inFlight.size&&(/^(saveAssignments|useAccount|forgetAccount|editAccount|clearPhone|setPort|off|legacy|advancedAccounts)$/.test(action)||
     inFlight.has(ident())&&!el.dataset.go&&!/^(close|menu|dismiss|refresh|choose|pickProject|jump-|profiles|checkCopy|assign|assignCopy|assignSingle|copyProfile|diff|fileHistory|fileCompare|phoneReview|folder|openFile|all|none|toggleFile|colours|reminders|projectActions|scanScope|checkProjects|checkLocal|activityPrefs)$/.test(action)&&!action.startsWith('jump-'))){
-   return toast('This copy is syncing. See Activity for progress.');
+   return toast('This copy is syncing. Open Activity for details.');
   }
   run(()=>el.dataset.go?navigate(el.dataset.go):act(el.dataset.act,el.dataset.arg||''),action,el.dataset.go||'');
 });
@@ -2666,6 +2799,7 @@ async function start(){
   if(current==='devices')current='home';
   await reload();booted=true;
   if(initial==='devices')await navigate('devices');
+  if(guidance.parse(initial))await returnGuide(guidance.parse(initial));
   if(native)setTimeout(()=>startupCheck().catch(showError),450);
   if(activity.interrupted)enqueueScan(false);
   if(active())serverVersion();
@@ -2685,15 +2819,16 @@ async function start(){
       save('lastAuto.'+k,Date.now());enqueueScan(true,k);break;
     }
   },60000);
-  if(firstRoute&&firstRoute!==current)setTimeout(()=>run(()=>navigate(firstRoute)),0);
+  if(firstRoute&&!guidance.parse(firstRoute)&&firstRoute!==current)setTimeout(()=>run(()=>navigate(firstRoute)),0);
   if(native&&enabled)setTimeout(background,0);
 }
 window.deskReturn=key=>{
-  if(!Object.prototype.hasOwnProperty.call(nav,key)||navigation.isTool(key))return;
+  const guide=guidance.parse(key);
+  if(!guide&&(!Object.prototype.hasOwnProperty.call(nav,key)||navigation.isTool(key)))return;
   if(!booted){firstRoute=key;return;}
   // Explicit route names only. A server page cannot issue operations through this path.
   if(busy){pendingNavigation=key;return;}
-  run(async()=>{if(enabled)await probe();await navigate(key);});
+  run(async()=>{if(enabled)await probe();if(guide)return returnGuide(guide);await navigate(key);});
 };
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden||!booted)return;

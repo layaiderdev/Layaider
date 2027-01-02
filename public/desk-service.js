@@ -10,7 +10,7 @@ window.ServiceDesk = ({gitSections,syncView,setContext,muted,quickCheck,backgrou
   const post = (route, body = {}) => api(route, {...body, expectedRepo:path()});
   const required = (id, label) => {
     const text = value(id).trim();
-    if (!text) throw new Error('Enter ' + label + '.');
+    if (!text) throw Object.assign(new Error('Enter ' + label + '.'),{field:id});
     return text;
   };
   const author = s => [s.name,s.email].filter(Boolean).join(' · ') || 'Identity unset';
@@ -165,7 +165,7 @@ window.ServiceDesk = ({gitSections,syncView,setContext,muted,quickCheck,backgrou
   }
   function stashList(s){
     return fold('Stashes · '+(s.stashes?.length||0),(s.stashes||[]).map(x=>row(x.title,x.id.slice(0,10),btn('svc-decision','Restore with staging','link','restoreStash|'+x.id))).join('')||
-      small('Stash a selection or use Safe rebase to protect pending work.'));
+      hint('Stash a selection or use Safe rebase to protect pending work.'));
   }
   async function git(){
     if(!path())return empty('Git');

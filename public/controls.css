@@ -182,3 +182,22 @@ dialog.la-activity{box-sizing:border-box;width:min(540px,96vw);max-width:96vw;ma
  header.bar .title{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
  header.bar .la-pulse{flex:none;min-width:36px;width:36px}
 }
+
+/* Navigation shortcuts in notifications, task history and inline results. */
+.la-guide{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;min-width:0;max-width:100%;margin:.6rem 0 .15rem;white-space:normal;text-align:start}
+.la-guide:is(span)>:is(button,a){
+ display:inline-flex;gap:.4em;align-items:center;justify-content:center;min-height:42px;
+ min-width:0;max-width:100%;padding:.52em .8em;margin:0;border-radius:.65em;
+ font:600 .91rem/1.3 system-ui,sans-serif;border:1px solid currentColor;color:inherit;
+ text-decoration:none;overflow-wrap:anywhere;white-space:normal;background:transparent;cursor:pointer
+}
+.la-guide>:is(button,a):is(:focus-visible,:hover){outline:2px solid currentColor;outline-offset:2px}
+.la-guide [aria-hidden]{flex:none}
+.n-slot .notif-item>.la-guide{grid-column:1/-1;margin:2px 0 4px}
+#toast:has(.la-guide){pointer-events:auto;max-height:55vh;overflow-y:auto;overscroll-behavior:contain}
+#toast .la-guide button{color:inherit;text-decoration:none}
+.la-target.la-target{outline:3px dashed var(--accent,Highlight)!important;outline-offset:3px;
+ box-shadow:0 0 0 3px var(--bg,Canvas),0 0 0 7px var(--accent,Highlight)!important;
+ scroll-margin:6rem;position:relative;z-index:1}
+@media(pointer:coarse){.la-guide:is(span)>:is(button,a){min-height:46px}}
+@media(forced-colors:active){.la-target.la-target{outline-color:Highlight!important}}

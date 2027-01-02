@@ -43,7 +43,7 @@ def site(out):
     out.mkdir(parents=True, exist_ok=True)
     for name in update.SITE_FILES:
         shutil.copy2(ROOT / name, out / Path(name).name)
-    for name in ("palette.js", "colours.js", "colours.css", "type.css", "controls.js", "controls.css"):
+    for name in ("palette.js", "colours.js", "colours.css", "type.css", "guidance.js", "controls.js", "controls.css"):
         shutil.copy2(ROOT / "public" / name, out / name)
     html=out/"index.html"
     html.write_text(html.read_text(encoding="utf-8").replace("__VERSION__",update.VERSION), encoding="utf-8")

@@ -1,6 +1,29 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const statusText = text => { $('state').textContent = text; };
+function siteNotice(node,text){
+  node.textContent=text;
+  const shortcuts=[];
+  const link=(label,selector)=>shortcuts.push([label,document.querySelector(selector)]);
+  if(/pair(?:ing code| your pc| again)|connect this pc/i.test(text)){
+    link('Get pairing code','[href="layaider://pair"]');link('Enter code','#pair [name=code]');
+  }
+  if(/verify its port|check the address and port|desktop setup/i.test(text)){
+    link('Desktop setup','[href="layaider://settings"]');link('Desktop port','#pair [name=port]');
+  }
+  if(/use start server|check that it is running/i.test(text))link('Start server','#wake');
+  if(/separate window/i.test(text))link('Separate window','[href="layaider://start"]');
+  if(/then reconnect/i.test(text))link('Reconnect','#connect');
+  if(/enter an http/i.test(text))link('Server address','#address input');
+  if(/select (?:the|a project) folder|choose a smaller|open a local folder/i.test(text))link('Open folder','#folder');
+  if(/new offline project|create a browser project/i.test(text))link('New offline project','#scratch');
+  if(/recent projects/i.test(text))link('Recent projects','#resume');
+  if(/save a snapshot/i.test(text)){
+    if($('workspace').hidden){link('Open folder','#folder');link('New project','#scratch')}
+    else link('Save snapshot','#checkpoint');
+  }
+  LayaGuidance.local(node,shortcuts);
+}
+const statusText = text => siteNotice($('state'),text);
 const repo = 'layaiderdev/Layaider';
 let installEvent, activeTab = 'status', pulse, waiting, attempt = 0;
 function palette(theme){
@@ -177,7 +200,7 @@ $('pair').onsubmit=async e=>{
   }catch(error){statusText(await describe(error));}
 };
 for(const tool of document.querySelectorAll('[data-tool]'))tool.onclick=()=>{
-  $('tool-note').textContent=tool.dataset.tool==='devices'?'Connect this PC to review signed-in devices. Sharing Wi-Fi alone grants no access.':tool.dataset.tool==='live'?'Aider needs a running desktop server, an Aider installation and a configured blueprint.':'Connect your desktop server to work on repositories in its workspace.';
+  siteNotice($('tool-note'),tool.dataset.tool==='devices'?'Connect this PC to review signed-in devices. Sharing Wi-Fi alone grants no access.':tool.dataset.tool==='live'?'Aider needs a running desktop server, an Aider installation and a configured blueprint.':'Connect your desktop server to work on repositories in its workspace.');
   connect(tool.dataset.tool);
 };
 $('workspaceNav').onclick=async event=>{
@@ -194,7 +217,7 @@ $('workspaceNav').onclick=async event=>{
   }
   $('workspaceTools').scrollIntoView({block:'center'});
   if(key!=='tools'){
-    $('tool-note').textContent=(key==='git'?'Git commits and branches':'GitHub transfers')+' require the desktop service. Pair your PC to work with Git. Offline projects support local files, snapshots, comparison and export.';
+    siteNotice($('tool-note'),(key==='git'?'Git commits and branches':'GitHub transfers')+' require the desktop service. Pair your PC to work with Git. Offline projects support local files, snapshots, comparison and export.');
     $('pair-box').open=true;
   }
 };
@@ -266,7 +289,8 @@ async function downloads(manual=false){
  let project,files=new Map(),openPath='',initial='',busy=false;
  const dirty=()=>openPath&&area.value!==initial;
  const leave=()=>!dirty()||confirm('Discard unsaved edits to '+openPath+'?');
- const report=s=>{info.textContent=s};
+ const report=s=>siteNotice(info,s);
+ siteNotice(info,info.textContent);
  addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.returnValue=true}});
  async function run(fn){
   if(busy)return;
@@ -390,7 +414,7 @@ async function downloads(manual=false){
    if(!leave())return;
    const rows=(await all()).sort((a,b)=>b.time-a.time),d=lc.pop('Recent projects','Saved in this Chrome profile',true);
    const body=d.querySelector('section');body.className='lc-profiles';
-   if(!rows.length)body.textContent='Open a local folder or create a browser project first.';
+   if(!rows.length)siteNotice(body,'Open a local folder or create a browser project first.');
    for(const p of rows){
      const box=document.createElement('div');box.className='lc-bar';
      box.innerHTML=lc.button('open',p.name+' · '+(p.root?'Folder':'Browser'))+lc.button('forget',p.root?'Forget folder':'Delete browser copy');
@@ -520,7 +544,11 @@ async function downloads(manual=false){
      reg=r;state();r.onupdatefound=()=>r.installing?.addEventListener('statechange',()=>setTimeout(state,200));
      navigator.serviceWorker.ready.then(()=>{$('install-note').textContent='Offline files ready. Install from Chrome to open Layaider in its own window.'});
      setInterval(state,60000);setInterval(check,3600000);
-   }).catch(()=>report('Offline cache unavailable. Check site permissions.'));
+   }).catch(()=>{
+     const note=$('install-note');
+     note.textContent='Offline cache unavailable. Check site permissions in Chrome, then review Updates.';
+     LayaGuidance.local(note,[['Updates',$('siteUpdate')]]);
+   });
  }
 })();
 downloads();

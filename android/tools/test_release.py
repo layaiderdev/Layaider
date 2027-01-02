@@ -114,6 +114,66 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected"):
                 release.stage_assets(dest, "owner/repo")
 
+    def test_notice_guidance_navigation(self):
+        # Exercise the published client, including messages retained by older installs.
+        subprocess.run(["node", "-e", r"""
+          const assert=require('node:assert/strict');
+          global.window=global;
+          let desk=true;
+          global.document={documentElement:{hasAttribute:()=>desk},addEventListener(){}};
+          require('./public/guidance.js');
+          const g=LayaGuidance;
+          const dirty='Commit, stash, or move local changes and untracked files before pulling. Safe rebase can preserve pending work.';
+          for(const [msg,expected] of [
+            [dirty,'commit stash move rebase'],
+            ['Non-fast-forward push blocked. Pull or merge first.','pull merge'],
+            ['Update the server or refresh Git to review these files.','service changes'],
+            ['Stage files before committing.','stage'],
+            ['Commit before merging.','commit'],
+            ['Select a GitHub connection to push.','account'],
+            ['Committed locally. Review Sync before pushing.','sync'],
+            ['Save or close the current draft first.','editor closefile'],
+            ['Refresh Sync and validate the existing remote first.','sync connect'],
+            ['Commit or stash your pending changes first.','commit stash'],
+            ['Histories diverged. Review Safe rebase or Merge.','rebase merge'],
+            ['Choose Safe rebase to retain pending work, or Stash & pull.','rebase park'],
+            ['Choose a separate backup branch or use Push commits.','publish push'],
+            ['Finish or abort the current Git operation first.','resume abort'],
+            ['Resolve and stage conflicts before continuing.','conflicts stage'],
+            ['Select a connection and reconnect.','account connect'],
+            ['Make the first commit before creating a branch.','commit'],
+            ['Review the index and recovery stashes before continuing.','changes stashes'],
+            ['Commit identity differs from the selected account.','identity account'],
+            ['Open Updates to check the result.','updates'],
+            ['Choose a repository folder first.','storage'],
+            ['No new remote commits to pull.',''],
+            ['Working copy is clean.','']
+          ]){
+            const ids=g.options(msg);
+            assert.equal(ids.join(' '),expected,msg);
+            for(const id of ids)assert.ok(Object.hasOwn(g.targets,id),id);
+          }
+          const html=g.markup(dirty,'phone|abc|"><img src=x>');
+          assert.equal((html.match(/data-guide=/g)||[]).length,4);
+          assert.doesNotMatch(html,/data-act=|<img|onclick|data-go=/);
+          desk=false;
+          const stamp=g.stamp('/my/repo');
+          assert.ok(g.markup(dirty,stamp).includes('#guide-rebase-'+stamp));
+          assert.equal(g.parse('guide-commit-'+stamp).id,'commit');
+          for(const bad of ['guide-constructor-none','guide-wireApply-none','guide-commit-123/extra','guide-delete-0123'])
+            assert.equal(g.parse(bad),null);
+          let focused=0,scrolled=0,highlighted=false;
+          const fold={tagName:'DETAILS',dataset:{pref:'false'},open:false};
+          const target={isConnected:true,closest:()=>null,parentElement:fold,tabIndex:0,
+             classList:{add(){highlighted=true},remove(){highlighted=false}},
+             focus(){focused++},scrollIntoView(){scrolled++},click(){throw Error('Must never execute an operation')}};
+          assert(g.highlight(target));
+          assert(fold.open&&highlighted&&focused===1&&scrolled===1);
+          g.clear();assert(!highlighted);
+          assert(!g.highlight({...target,isConnected:false}));
+          for (const [id] of Object.entries(g.targets)) assert(g.parse('guide-'+id+'-none'),id);
+        """], cwd=release.ROOT, check=True)
+
     def test_dashboard_access_decisions(self):
         # Exercise the exact script shipped on both sides of the Android boundary.
         subprocess.run(["node", "-e", r"""

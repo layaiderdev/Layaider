@@ -146,7 +146,21 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
     let detailsChecked=0,cfg=defaults(ctx.number), tab=tabs[ctx.tab]?ctx.tab:'guide', data, activity, conflict, available, working=false;
     try{cfg=validate(JSON.parse(localStorage.getItem(store)));}catch{}
     const get=k=>d.querySelector('#sg-'+k);
-    const tell=s=>{if(d.open)d.querySelector('[role=status]').textContent=s;};
+    const tell=s=>{
+      if(!d.open)return;
+      const out=d.querySelector('[role=status]');out.textContent=s;
+      if(!s||!window.LayaGuidance)return;
+      const setup=d.querySelector('[data-job=tab][data-key=guide]');
+      const config=d.querySelector('[data-job=tab][data-key=config]');
+      const fields=/open setup|review the setup commands/i.test(s)?[['Setup commands',setup]]:
+        /127\.0\.0\.1 and port/i.test(s)?[['IP address',get('ip')],['Port',get('port')],['Configuration',config]]:
+        /folders relative|folders separate/i.test(s)?[['Service folder',get('install')],['Workspace',get('workspace')],['Configuration',config]]:
+        /provider\/model/i.test(s)?[['Model',get('model')]]:
+        /passphrase/i.test(s)?[['Transfer passphrase',d.querySelector('input[type=password]')],['Import profile',d.querySelector('[data-job=import]')]]:
+        /check the service log/i.test(s)?[['Startup log',d.querySelector('[data-job=tab][data-key=startup]')]]:[];
+      LayaGuidance.local(out,fields);
+      if(!out.querySelector('.la-guide'))out.insertAdjacentHTML('beforeend',LayaGuidance.markup(s));
+    };
     const checked=k=>localStorage.getItem(store+'.'+cfg.platform+'.'+k)==='yes';
     const mark=(k,name)=>'<label><input type="checkbox" data-step="'+k+'" '+(checked(k)?'checked':'')+'> '+esc(name)+'</label>';
     const check=async()=>{data=await ctx.check();activity=null;conflict=null;};

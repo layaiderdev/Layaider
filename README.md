@@ -1,6 +1,14 @@
 # Layaider
 
-## Layaider 2027.01.02.1
+## Layaider 2027.01.02.2
+
+### Follow a notification
+
+Use the arrow buttons under a notice to open the relevant screen. Layaider expands the section, scrolls to the control and marks it with a dashed outline. A shortcut never runs a Git operation. Inspect the selected copy and confirm the operation in the usual way.
+
+When a pull stops because of pending work, choose **Review commit**, **Stash changes**, **Move files** or **Safe rebase**. Move / rename works inside the working copy. Use a file manager to move an untracked file outside the repository. Moving a tracked file leaves a Git change.
+
+If the state has changed since a notification arrived, check the current copy and available actions before continuing.
 
 ### Managing this copy
 
@@ -134,7 +142,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2027.01.02.1
+## Harbour · 2027.01.02.2
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -162,7 +170,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2027.01.02.1` service
+`127.0.0.1` (default port `7070`). Use the matching `2027.01.02.2` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

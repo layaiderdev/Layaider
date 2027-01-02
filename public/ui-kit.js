@@ -343,7 +343,7 @@
       + '<button class="ntoast-pin">' + notificationIcon('M15 2l7 7m-2-2-5 6v4l-1 1-8-8 1-1h4l6-5M10 14l-8 8') + '</button>'
       + '<button class="ntoast-x" title="Close popup and keep in inbox" aria-label="Close popup">' + notificationIcon('M6 6l12 12M6 18L18 6') + '</button>'
       + '</div>'
-      + '<div class="ntoast-msg" role="button" tabindex="0" aria-expanded="false" title="Expand or collapse">' + toastBody(entry) + '</div>';
+      + '<div class="ntoast-msg" role="button" tabindex="0" aria-expanded="false" title="Expand or collapse">' + toastBody(entry) + '</div>' + LayaGuidance.markup(entry.msg,entry.copyStamp||'none');
     entry._el = el;
     el._entryArm = function () { armToast(el, entry, rule, override); };
     var slot = document.createElement('div');
@@ -381,7 +381,7 @@
     // Click anywhere on the toast (header or body, but not the pin/dismiss
     // buttons) expands it and read-pins it; the body is also keyboard-focusable.
     el.addEventListener('click', function (e) {
-      if (e.target.closest('.ntoast-pin, .ntoast-x')) return;
+      if (e.target.closest('.ntoast-pin, .ntoast-x, .la-guide')) return;
       e.stopPropagation(); toggle();
     });
     body.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
@@ -416,6 +416,7 @@
     var source = String(spec.source || '');
     var repo = noticeRepo(spec, source);
     var rule = PREFS.types[type] || DEFAULT_PREFS.types[type] || DEFAULT_PREFS.types.info;
+    var copyStamp=LayaGuidance.stamp(spec.repo || window.REPO_CACHE?.active);
     var msg = String(spec.msg == null ? '' : spec.msg)
       .replace(/(https?:\/\/)[^/@\s]+@/g, '$1[redacted]@')
       .replace(/\b(?:gh[pousr]_|github_pat_|sk-or-v1-)[A-Za-z0-9_-]+/g, '[redacted]')
@@ -432,7 +433,7 @@
       var now = Date.now();
       for (var i = NOTIF.log.length - 1; i >= 0 && i > NOTIF.log.length - 40; i--) {
         var e = NOTIF.log[i];
-        if (!e.archived && !e.dismissed && e.msg === msg && e.type === type && e.source === source && (e.repo || '') === repo && (now - e.ts) < PREFS.coalesceWindow) {
+        if (!e.archived && !e.dismissed && e.copyStamp === copyStamp && e.msg === msg && e.type === type && e.source === source && (e.repo || '') === repo && (now - e.ts) < PREFS.coalesceWindow) {
           e.count = (e.count || 1) + 1; e.ts = now; e.read = false; e.long = isLong; e.channel = channel;
           notifSave(e);
           if (channel === 'toast' && (e._el || throttleOk())) showToast(e, rule, spec.ttl);
@@ -446,7 +447,7 @@
 
     var entry = {
       id: (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2)), ts: Date.now(), level: level, type: type, source: source, repo: repo,
-      msg: msg, count: 1, read: false, pinned: !!spec.pinned, channel: channel, long: isLong
+      msg: msg, copyStamp:copyStamp, count: 1, read: false, pinned: !!spec.pinned, channel: channel, long: isLong
     };
     NOTIF.log.push(entry);
     notifTrim(); notifSave(entry);
@@ -478,6 +479,7 @@
       + (open ? '<span class="notif-meta">' + _esc([title, n.type, status, new Date(n.ts).toLocaleString()].join(' · ')) + '</span>' : '')
       + '</button>'
       + '<button type="button" class="n-primary" data-note-action="' + action + '">' + (action === 'archive' ? 'Archive' : 'Restore') + '</button>'
+      + LayaGuidance.markup(n.msg,n.copyStamp||'none')
       + (open ? '<div class="notif-row-controls">'
         + '<button type="button" class="notif-pin" data-note-action="pin">' + (n.pinned ? 'Unpin' : 'Pin') + '</button>'
         + '<button type="button" data-note-action="copy">Copy</button>'
@@ -494,6 +496,7 @@
     list.querySelectorAll('.notif-item').forEach(function (it) {
       var id = it.dataset.nid;
       it.addEventListener('click', function (e) {
+        if(e.target.closest('.la-guide'))return;
         var button = e.target.closest('button');
         var action = button && button.dataset.noteAction;
         var notice = findN(id);
@@ -694,7 +697,7 @@
       if (activeSwipe || e.isPrimary === false || e.button !== 0) return;
       suppressClick = false;
       var main = e.target.closest('.notif-main');
-      var control = !main && e.target.closest('button');
+      var control = !main && e.target.closest('button,a');
       var capture = main || el;
       var slot = el.parentNode;
       var threshold = Math.max(56, Math.min(82, Math.round(el.offsetWidth * 0.20)));

@@ -2812,6 +2812,12 @@ function wireGithubSetup() {
   function show(text, ok) {
     result.textContent = text;
     result.className = 'conn-result ' + (ok ? 'ok' : 'bad');
+    if(/choose a saved github|choose an available connection|choose an https connection/i.test(text)){
+      LayaGuidance.local(result,[['GitHub connection',picker]]);
+    }else if(/enter a github .*url/i.test(text)){
+      LayaGuidance.local(result,[['Repository URL',document.getElementById('ghUrl')],['Review connection',submit]]);
+    }else if(/review the next task/i.test(text))LayaGuidance.local(result,[['Choose task',task]]);
+    else result.insertAdjacentHTML('beforeend',LayaGuidance.markup(text,LayaGuidance.stamp(panel.dataset.repo)));
   }
   var preference = document.getElementById('ghPreference');
   var previous = SYNC.last && SYNC.last.preferredId;
@@ -2948,7 +2954,7 @@ function maskUrl(u) {
 function syncResultHTML(m) {
   if (!m) return '';
   return '<div class="sync-result ' + (m.ok ? 'ok' : 'bad') + '">'
-    + (m.ok ? '✓ ' : '✗ ') + esc(m.text) + '</div>';
+    + (m.ok ? '✓ ' : '✗ ') + esc(m.text) + LayaGuidance.markup(m.text,LayaGuidance.stamp(m.repo||SYNC.last?.repoPath||REPO_CACHE.active)) + '</div>';
 }
 
 function maskToken(t) { if (!t) return ''; return t.length <= 8 ? '\u2022\u2022\u2022\u2022' : (t.slice(0, 4) + '\u2026' + t.slice(-4)); }
@@ -3041,7 +3047,11 @@ function renderSyncStatus(s, br, inc, out) {
     ? '<div class="state-next"><span class="state-nextl">Do next</span>' + nextBtns + '</div>'
     : (info.steps.length ? '<ul class="state-steps">' + info.steps.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ul>' : '');
   var stateBlock = '<div class="syncstate ' + info.cls + '">' + esc(info.label) + '</div>'
-    + '<p class="state-text">' + info.text + '</p>' + guidance;
+    + '<p class="state-text">' + info.text + '</p>' + guidance
+    + (s.conflict ? LayaGuidance.markup('',LayaGuidance.stamp(s.repoPath),['conflicts','resume','abort']) :
+       s.unrelated ? LayaGuidance.markup('',LayaGuidance.stamp(s.repoPath),['clone','copy','changes','commit','push']) :
+       s.ahead && s.behind ? LayaGuidance.markup('',LayaGuidance.stamp(s.repoPath),['rebase','push']) :
+       !s.hasCommits && !s.tracking ? LayaGuidance.markup('',LayaGuidance.stamp(s.repoPath),['fetch','add','commit','push']) : '');
 
   // Each section is its own top-level panel now (Connection / Branch / Pull /
   // Push) so each gets its own sticky/collapsible header.
@@ -3240,7 +3250,7 @@ function wireSync(s) {
         control.disabled = true;
         var j = await syncPost(action, {expectedRepo: s.repoPath}, true);
         if (epoch !== repoEpoch) return;
-        SYNC.pullMsg = {ok: j.ok, text: j.output};
+        SYNC.pullMsg = {repo:s.repoPath,ok: j.ok, text: j.output};
         loadSync();
       };
       if (action === 'abort') repoDialogClose = lkConfirm({heading: 'Abort the current Git operation?',
@@ -3260,7 +3270,7 @@ function wireSync(s) {
     var j = await syncPost('test-write', { expectedRepo: s.repoPath }, true);
     if (epoch !== repoEpoch) return;
     tw.disabled = false; tw.textContent = old;
-    SYNC.pushMsg = {ok: !!(j && j.ok), text: j && j.ok ? 'Push dry run completed. GitHub rules are checked on publish.' : j.output};
+    SYNC.pushMsg = {repo:s.repoPath,ok: !!(j && j.ok), text: j && j.ok ? 'Push dry run completed. GitHub rules are checked on publish.' : j.output};
     loadSync();
   });
   document.querySelectorAll('[data-next]').forEach(function (button) {
@@ -3297,7 +3307,7 @@ async function reviewSync(operation, mode, button) {
     var j = await syncPost('preview', body, true);
     if (epoch !== repoEpoch) return;
     if (!j || !j.ok) {
-      SYNC[field] = { ok: false, text: (j && j.output) || 'Could not validate the update.' };
+      SYNC[field] = { repo:s.repoPath, ok: false, text: (j && j.output) || 'Could not validate the update.' };
       loadSync();
       return;
     }
@@ -3324,7 +3334,7 @@ async function reviewSync(operation, mode, button) {
         if (epoch !== repoEpoch) return;
         var applied = await syncPost('apply', Object.assign({}, body, { preview: p }), true);
         if (epoch !== repoEpoch) return;
-        SYNC[field] = { ok: !!(applied && applied.ok), text: (applied && applied.output) || 'Update failed.' };
+        SYNC[field] = { repo:s.repoPath, ok: !!(applied && applied.ok), text: (applied && applied.output) || 'Update failed.' };
         loadSync();
       }
     });

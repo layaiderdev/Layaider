@@ -25,7 +25,7 @@ function pop(title,sub,compact=false){
   d.onclick=e=>{if(e.target===d&&(!e.offsetX||e.offsetX<0||e.offsetY<0||e.offsetX>d.clientWidth||e.offsetY>d.clientHeight))d.close()};
   document.body.append(d);d.onclose=()=>d.remove();d.showModal();return d;
 }
-const status=(d,msg)=>{const p=d.querySelector('[role=status]');p.textContent=msg;p.hidden=!msg};
+const status=(d,msg)=>{const p=d.querySelector('[role=status]');p.textContent=msg;p.hidden=!msg;if(msg&&window.LayaGuidance)p.insertAdjacentHTML('beforeend',LayaGuidance.markup(msg))};
 function switcher(items,open,actions,anchor){
  const d=pop('Switch repository','Select a working copy or jump directly to a tool.',true);
  if(anchor){
@@ -86,7 +86,7 @@ function editorTools(area){
  };
 }
 const fmt=x=>x==null?'—':x<1024?x+' B':(x/1024).toFixed(1)+' KB';
-function inspect({name,call,refresh,edit,tab='files',file='',ref='',phone=false}){
+function inspect({name,call,refresh,edit,tab='files',file='',ref='',phone=false,spotlight=''}){
  const d=pop('Repository tools',name),body=d.querySelector('section'),$=s=>body.querySelector(s);
  let info,left=ref,right='work',data,mode=tab,word=file,sort='path',hits=null,marked=new Set(),locked=false,showSame=false;
  const label=k=>info.sources.find(x=>x[0]===k)?.[1]||k;
@@ -199,7 +199,16 @@ function inspect({name,call,refresh,edit,tab='files',file='',ref='',phone=false}
    const result=await request(k,args);await refresh();await load();status(d,result.message);
   });
  };
- body.innerHTML=tabs();run(load);
+ body.innerHTML=tabs();
+ return run(load).then(()=>{
+  if(!d.open||mode!=='files'||!['move','copy'].includes(spotlight))return;
+  const tool=body.querySelector(spotlight==='move'?'[data-lc=move]':'[data-lc=copy]');
+  if(!tool)return;
+  const help=document.createElement('small');help.setAttribute('role','status');
+  help.textContent=spotlight==='move'?'Select the files to move. Moving within this copy still leaves Git changes. For a clean pull, move untracked files outside the repository with your file manager. Commit or stash tracked edits.':
+   'Select the files to copy. Copy works within this repository. Use your file manager to bring in files from another folder.';
+  tool.parentElement.before(help);LayaGuidance.highlight(tool);
+ });
 }
 return {inspect,editorTools,layout,toolbar,read,put,switcher,esc,button,pop};
 })();
@@ -254,7 +263,7 @@ window.LayaActivity=(()=>{
  const previous=read('running',[],tabOnly);
  for(const j of previous)past.unshift({...j,status:'Unknown',end:now(),detail:'View closed before confirmation. Check the result before repeating this operation.'});
  const snapshot=j=>({id:j.id,type:j.type,title:j.title,scope:j.scope,location:j.location,route:j.route,start:j.start,
-   end:j.end,status:j.status,detail:j.detail,stages:j.stages,done:j.done,total:j.total,results:j.results});
+   end:j.end,status:j.status,guides:j.guides,detail:j.detail,stages:j.stages,done:j.done,total:j.total,results:j.results});
  function persist(){
   past=past.filter(j=>j.end>cutoff()).slice(0,80);
   store('past',past,true);
@@ -345,7 +354,10 @@ window.LayaActivity=(()=>{
    }
    if((important(j)||!muted&&(mode==='notify'||j.notify))&&!j.quiet){
     const message=j.title+' · '+status;
-    if(hooks.note)hooks.note(message,j.location);
+    if(hooks.note){
+      const detail=window.LayaGuidance?.options(j.detail).length?j.detail:'';
+      hooks.note(detail?message+' · '+detail:message,j.location,j.scope,j.guides);
+     }
     else{
      const notice=D.createElement('div');notice.className='la-peek la-note';notice.setAttribute('role','status');notice.textContent=message;
      D.querySelector('.la-note')?.remove();D.body.append(notice);setTimeout(()=>notice.remove(),5000);
@@ -369,7 +381,7 @@ window.LayaActivity=(()=>{
   const totals=j.total?'<progress max="'+j.total+'" value="'+j.done+'"></progress>':'';
   const tags=hidden(j)?' · Hidden':'';
   return '<details class="la-task" data-job="'+id+'"><summary><span><strong>'+esc(j.title)+'</strong><small>'+
-   esc([j.location,j.detail].filter(Boolean).join(' · '))+'</small></span><span class="la-state '+(important(j)?'warn':running?'live':'')+'">'+esc(j.status+tags)+'</span></summary>'+totals+
+   esc([j.location,j.detail].filter(Boolean).join(' · '))+'</small></span><span class="la-state '+(important(j)?'warn':running?'live':'')+'">'+esc(j.status+tags)+'</span></summary>'+totals+(window.LayaGuidance?.markup(j.detail,j.scope,j.guides)||'')+
    '<div class="la-inner"><small>Started '+clock(j.start)+' · <span data-elapsed>'+time+'</span></small><small data-delay>'+esc(notice)+'</small>'+
    '<div class="la-commands">'+(j.route&&hooks.visit?button('open','Open page'):'')+
    (running&&j.cancel?button('cancel','Stop after current step'):'')+(retries.has(j.id)?button('retry','Retry check'):'')+

@@ -104,7 +104,8 @@ final class ShellHost {
     static boolean workspaceRoute(String route) {
         return route != null && route.matches("home|repos|files|git|sync|tools|services|inbox|settings|updates|devices"
                 + "|aider|live|chathistory|servers|security|system|bashrc|dev|accounts|serviceSettings"
-                + "|serverGit|serverSync|serverFiles|serverRepos");
+                + "|serverGit|serverSync|serverFiles|serverRepos"
+                + "|guide-[a-z]{1,16}-(?:[0-9a-f]{1,8}|none)");
     }
     void panelResult(String route) {
         // A result can arrive before onResume or before the new shell has
