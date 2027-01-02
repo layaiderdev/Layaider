@@ -24,7 +24,7 @@ final class ServiceLink {
         "maintenance","ping","status","repos","files/list","files/read","git/log","git/changes","git/diff",
         "sync/status","sync/branches","sync/incoming","sync/outgoing","update/status","themes","themes/read"));
     private static final Set<String> WRITE = new HashSet<>(Arrays.asList(
-        "maintenance","update/check","attention","git/workbench","git/history-action","git/ignored-review","git/hunks","git/stage-reviewed","git/file-decision","sync/merge-profiles","sync/abort","sync/continue","repo","repo/init","repo/lifecycle","files/save","git/stage","git/unstage","git/commit","git/integrity","sync/preview","sync/apply",
+        "termux-setup","maintenance","update/check","attention","git/workbench","git/history-action","git/ignored-review","git/hunks","git/stage-reviewed","git/file-decision","sync/merge-profiles","sync/abort","sync/continue","repo","repo/init","repo/lifecycle","files/save","git/stage","git/unstage","git/commit","git/integrity","sync/preview","sync/apply",
         "sync/fetch","sync/create","sync/switch","sync/connection-list","sync/targets-all","sync/verify-profile","sync/assign-profile","sync/prefer-connection","sync/github-clone","sync/github-setup","sync/github-create","sync/disconnect",
         "sync/identity","sync/target-test","sync/target-save","themes","aider/input","aider/interrupt","aider/exit","update/preview","update/apply"));
 
@@ -73,6 +73,7 @@ final class ServiceLink {
             c.setUseCaches(false);
             c.setRequestProperty("Accept","application/json");
             c.setRequestProperty("Origin",host);
+            if(path.equals("termux-setup"))c.setRequestProperty("X-Layaider-Termux","1");
             if(copy)c.setRequestProperty("X-Layaider-Copy","1");
             if(copy||scoped||body!=null) {
                 c.setRequestProperty("X-Layaider-Boot",boot);

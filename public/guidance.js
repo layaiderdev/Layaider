@@ -53,6 +53,7 @@ const targets={
  server:['Server connection','services','[data-act=connect],[data-act=refresh]'],
  updates:['Check versions','updates','[data-act=check],#windowsUpdate button,[data-act=serviceRelease],[data-act=previewService]'],
  service:['Server update','updates','[data-act=previewService],[data-act=maintainService],#windowsUpdate button,[data-act=serviceRelease]'],
+ termux:['Server setup','updates','[data-act=tx-panel]'],
  start:['Start server','updates','[data-act=launchService],[data-act=connect]'],
  profile:['Startup profile','updates','[data-act=guide][data-arg=config]'],
  refresh:['Refresh view','current','[data-act=refresh]'],
@@ -61,6 +62,7 @@ const targets={
 // Match whole instructions or distinctive clauses. More specific alternatives
 // come first so a prerequisite ("before pushing") never becomes a push CTA.
 const rules=[
+ [/command access|external apps|server setup|(?:open|install|repair|check) termux|termux (?:settings|blocked|command|rejected|check)|missing (?:maintenance|startup) launcher|android (?:command )?permission/i,'termux profile'],
  [/refresh sync and validate/i,'sync connect'],
  [/refresh sync/i,'sync'],
  [/review this stash in desktop git/i,'stashes'],

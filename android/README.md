@@ -1,4 +1,10 @@
-# Layaider Android release guide · 2027.01.02.2
+# Layaider Android release guide · 2027.01.02.3
+
+### Android server setup
+
+Go to **Home → Server setup → Set up automatically**. You can also open Server setup from Servers or Updates. Review the profile, approve Android command access, then paste the prepared command once in a regular Termux shell. A compatible foreground server can offer a single-use code instead. Come back to check both launchers and the server. Existing service installations keep their version until you review and apply a server update.
+
+External command access in Termux affects all apps granted the command permission. Enable it only if you trust those apps. Phone Git works offline with it disabled. See [setup, repair and how to revoke access](../docs/SETUP.md#android-guided-server-setup).
 
 This folder builds a single signed APK for Android 9 or later. Its package is `dev.layaider.app`. A push to the default branch `main` starts **Layaider stable release**. Complete the signing setup before pushing a release version. The published files use the version in `src/update.py`.
 
@@ -7,7 +13,7 @@ This folder builds a single signed APK for Android 9 or later. Its package is `d
 Harbour opens directly in the signed APK. The installed interface shares **Repositories**, **Files**, **Git**, **Sync** and the palette in **Settings → Colours & themes** across phone and server projects. Check the location label before each operation.
 
 - **Phone** works offline for editing, commits, history, branches, simple merges and named stashes. Choose Documents for the default `Documents/Layaider/Repositories` workspace. Use GitHub smart HTTP to fetch branches and publish commits. For unrelated file-based histories use **Clone alongside** and review an optional overlay.
-- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2027.01.02.2` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
+- **Server** uses the optional Python service on the same device at `127.0.0.1` (default port `7070`). Install the matching `2027.01.02.3` service for this release. Use **Tools** or the main menu to open each server feature directly. Tap any grey entry to check requirements. Home offers **Open server in browser**. The server can run directly in Termux or in an existing Debian setup. Server and Aider availability are reported separately.
 
 **Back up phone projects before clearing data, uninstalling, moving or renaming a folder.** Use **Export ZIP** for working files and, after the first commit, **Export bundle** for the Git history stored privately in the app. Store both outside the project. See [Android workspace and migration](../docs/ANDROID_WORKSPACE.md) for recovery commands and transfer limits.
 
@@ -70,7 +76,7 @@ Protect your default branch. Review changes to the workflow and signing scripts 
 
 ## Stage 4 · Subsequent releases
 
-Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2027.01.02.2` use `2027.01.02.3` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
+Change only the application version in `src/update.py` when assigning a release number. Use a valid date in 2000–2099 and a sequence of 1–999 with no leading zero. For example, after `2027.01.02.3` use `2027.01.02.4` on the same date. The release tag starts with `v`. The Android version code is generated from the date and sequence and remains stable across workflow retries.
 
 Commit and push the complete update first. On GitHub, check that the default branch shows your new commit and the intended version in `src/update.py`. Check **Actions → Layaider stable release** for the new run. If the repository variable `LAYAIDER_AUTO_RELEASE` is `off`, use **Run workflow** on the default branch. Re-running an older job uses its original commit.
 

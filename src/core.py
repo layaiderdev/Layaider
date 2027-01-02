@@ -439,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Cannot check services. Check storage and repository access."}, 500)
         if path == "/api/ping":
             return self._json({"ok": True, "pid": os.getpid(), "boot": START_TS,
-                               "unifiedVersion": 1, "copyVersion": 1, "lifecycle": 1, "reviewPaths": True, "scopedCheck": True, "activeRepo": config.active_repo(),
+                               "termuxSetup": config.native_termux() and config.server_host()=="127.0.0.1", "unifiedVersion": 1, "copyVersion": 1, "lifecycle": 1, "reviewPaths": True, "scopedCheck": True, "activeRepo": config.active_repo(),
                                "version": update.VERSION, "updateBoot": os.environ.get("LAYAIDER_UPDATE_BOOT")})
         if path == "/api/update/status":
             details={}
@@ -619,6 +619,26 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return self._json({"ok": False, "error": "Expected a JSON object."}, 400)
+        if path == "/api/termux-setup":
+            # No LAN, web page, generic command or file-edit endpoint.
+            if (self.client_address[0] != "127.0.0.1" or
+                    self.connection.getsockname()[0] != "127.0.0.1" or
+                    self.headers.get("Host") != "127.0.0.1:" + str(config.server_port()) or
+                    self.headers.get("Origin") != "http://" + self.headers["Host"] or
+                    self.headers.get("Content-Type","").split(";")[0] != "application/json" or
+                    self.headers.get("X-Layaider-Termux") != "1" or
+                    self.headers.get_all("X-Layaider-Boot") != [str(START_TS)]):
+                return self._json({"error":"Use Server setup in the local Android app."},403)
+            import termux_setup
+            with _MUTATION_LOCK:
+                if update.status(config.state_dir()).get("phase") in update.IN_PROGRESS:
+                    return self._json({"error":"Wait for the update to finish."},409)
+                try:
+                    return self._json(termux_setup.local_request(body))
+                except ValueError as error:
+                    return self._json({"error":str(error)},400)
+                except Exception:
+                    return self._json({"error":"Check private storage and retry from Termux."},409)
         if path == "/api/account-connection":
             # Loopback only. A web session alone cannot approve release of a token.
             if (self.client_address[0] not in ("127.0.0.1","::1") or

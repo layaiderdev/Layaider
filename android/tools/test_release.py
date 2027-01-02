@@ -114,6 +114,60 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected"):
                 release.stage_assets(dest, "owner/repo")
 
+    def test_termux_commands_and_setup_controller(self):
+        subprocess.run(["node","-e",r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),cp=require('node:child_process');
+global.window=global;global.document={addEventListener(){},hidden:false};
+require('./public/setup.js');
+const source=fs.readFileSync('public/desk.js','utf8'),helper=fs.readFileSync('src/termux_setup.py','utf8');
+const p=SetupGuide.profile(7070);
+for(const platform of ['termux','debian']){
+  for(const action of ['setup','enable','disable','restore']){
+    const script=SetupGuide.automatic({...p,platform},helper,action);
+    assert.ok(!script.includes('def approve('));
+    assert.ok(script.includes('python3 -I - '+action+' '+platform+' layaider-service 7070'));
+    assert.equal(script.includes('pkg install'),action==='setup');
+    assert.equal(script.includes('api.github.com'),action==='setup');
+    assert.equal(script.includes('proot-distro login debian -- bash -se'),action==='setup' && platform==='debian');
+    cp.execFileSync('bash',['-n'],{input:script});
+    cp.execFileSync('bash',['-n'],{input:script.split('\n').slice(1,-2).join('\n')});
+  }
+}
+for(const install of ['../a','x; exit','a/../../b','bad$HOME','d\ne','/absolute'])
+  assert.throws(()=>SetupGuide.automatic({...p,install},helper));
+assert.throws(()=>SetupGuide.automatic(p,helper,'shell'));
+assert.throws(()=>SetupGuide.automatic(p,'','setup'));
+const part=source.slice(source.indexOf('const startupId='),source.indexOf('function phoneService()'));
+const pref={},calls=[];
+let screen='',native=true,number=7070,enabled=true,online=true,server={termuxSetup:true,version:'current'};
+let state={installed:true,granted:false},test={},detail={platform:p.platform,installFolder:p.install,port:7070};
+let serverRelease=null,commandResult='ok',launchAllowed=false;
+const save=(k,v)=>pref[k]=v,load=(k,d)=>pref[k]??d,active=()=>online,probe=async()=>{},stage=()=>{},confirm=()=>true;
+const btn=(k,v)=>v,row=(...b)=>b.join(' '),small=String,E=String,hint=String,actions=row,fold=row,dialog=(...a)=>{screen=a.join(' ')};
+const required=(v,m)=>assert.ok(v,m),rpc=async op=>{
+  calls.push(op);
+  if(op==='termuxAllow')state.granted=true;
+  if(op==='termuxState')return state;
+  if(op==='termuxTest')return test;
+  if(op==='termuxHelper')return helper;
+};
+const apiAt=async (ctx,url,body)=>{calls.push(url);return url==='update/status'?detail:{waiting:true}};
+const controls=eval(part+'\n;({txAction,txMark,txPanel,startupId})');
+(async()=>{
+  await controls.txPanel();assert.match(screen,/Allow and test/);assert.ok(!calls.includes('termuxTest'));
+  await controls.txAction('tx-auto');assert.ok(calls.includes('termuxAllow'));assert.match(screen,/Approval code/);
+  online=false;
+  await controls.txAction('tx-auto');assert.match(screen,/Copy and open Termux/);
+  online=true;
+  test={start:controls.txMark(p),maintain:controls.txMark(p),python:true,git:true,tmux:true};
+  await controls.txAction('tx-test');assert.match(screen,/Verified/);
+  assert.equal(pref.verifiedLauncher,controls.startupId(p));
+  test.start='missing';await controls.txPanel(true);assert.equal(pref.verifiedLauncher,'');
+  assert.equal(pref.startup.mode,'never');assert.match(screen,/Missing/);
+  state.installed=false;await controls.txPanel(true);assert.match(screen,/Get Termux/);
+})().catch(e=>{console.error(e);process.exitCode=1});
+        """],cwd=release.ROOT,check=True)
+
     def test_notice_guidance_navigation(self):
         # Exercise the published client, including messages retained by older installs.
         subprocess.run(["node", "-e", r"""

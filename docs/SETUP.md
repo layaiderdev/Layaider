@@ -3,6 +3,27 @@
 These instructions are for the optional Python dashboard and shell tools on Android.
 You can run them directly in Termux. Debian remains an option for existing users.
 
+## Android guided server setup
+
+Open **Server setup** from Home, Servers or Updates. Phone repositories work without Termux. Leave startup off if you only need local Git.
+
+1. Install and open [Termux](https://github.com/termux/termux-app#installation) once. Use a current build with command results. In Layaider, check the installation folder and port under **Configure profile**. The default is native Termux, ~/layaider-service and 127.0.0.1 on port 7070. Select Debian only if it is already installed in proot-distro.
+2. Choose **Set up automatically**. Android asks for permission to run commands in Termux. With permission denied, use **Android permissions** to review it or continue manually.
+3. For first use, read the command, press **Copy and open Termux**, paste it into a regular Termux shell and press Enter. Use a second shell tab if a server already occupies the current one. The command installs missing packages, verifies the stable release size and SHA-256 digest for a new installation, prepares both private launchers and sets allow-external-apps=true. It preserves existing service code and config. It starts the server if the port is free.
+4. For a compatible foreground server running directly in Termux, read the eight-digit code in that terminal and enter it in Layaider within two minutes. This path can repair both launchers and change the setting without a paste. Approve only the operation and installation you requested. An older service, a background process or a Debian session can use the command instead.
+5. Return to Layaider and use **Test access** if the automatic check has not finished. Check the running service matches the saved profile. If it differs, inspect **Installation details**, use the running installation where appropriate and repair the launchers. The startup log is ~/.local/state/layaider.log. The server update and the APK update are separate.
+
+**External command access applies across Termux.** Every app you grant the Android command permission can run commands with Termux access, including access to private files. Grant it only to trusted apps. Layaider uses a fixed diagnostic and the private layaider-start and layaider-maintain launchers. Review your installation and launchers before enabling automatic startup.
+
+### Alternatives, repair and undo
+
+- **Repair and alternative setup** includes enable-only, disable and restore commands. With an accessible Termux document provider you can select the existing ~/.termux/termux.properties instead. This edits the setting only. If the picker hides that folder, use the command. Run termux-reload-settings in Termux if needed, then test again.
+- **Stop automatic startup** leaves the current process alone. To revoke Layaider access, use Android permissions. **Disable for all apps** affects every external Termux client.
+- Restore from the same method that changed the file. The command and foreground server share the last backup under ~/.local/state/layaider-integration. The file picker stores its own backup in private app storage. Restore stops when the current contents no longer match the last write. Restore changes Termux settings only. It keeps packages, service files, launchers and repositories.
+- Automatic startup is opt-in. After verification, choose to start when stopped, check stable releases or prepare an update for review. Installing a prepared update requires your approval.
+
+See [Termux command permissions](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent) for platform requirements.
+
 ## 1. Prerequisites
 
 Install Python 3.9+, Git, Bash and tmux. Encrypted storage on Termux and Linux needs libsodium. Windows uses the built-in user credential protection API.

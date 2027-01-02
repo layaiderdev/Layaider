@@ -70,7 +70,7 @@ fi`;
       'else echo "Keeping existing config.json. Check the port and paths in Settings."; fi','python3 main.py'];
     const direct='cd '+dir+' && exec python3 main.py', launch=deb?"exec proot-distro login debian -- bash -lc '"+direct+"'":direct;
     const launcher=['mkdir -p "$HOME/.local/bin" "$HOME/.local/state"','cat > "$HOME/.local/bin/layaider-start" <<\'LAYAIDER\'',
-      '#!/data/data/com.termux/files/usr/bin/bash','set -eu','umask 077','exec >> "$HOME/.local/state/layaider.log" 2>&1','date',launch,'LAYAIDER','chmod 700 "$HOME/.local/bin/layaider-start"'].join('\n');
+      '#!/data/data/com.termux/files/usr/bin/bash','# Layaider '+c.platform+' '+c.install+' '+c.port,'set -eu','umask 077','exec >> "$HOME/.local/state/layaider.log" 2>&1','date',launch,'LAYAIDER','chmod 700 "$HOME/.local/bin/layaider-start"'].join('\n');
     const setup=`set -eu
 umask 077
 mkdir -p "$HOME/.local/share/layaider-maintain"
@@ -92,6 +92,7 @@ mkdir -p "$HOME/.local/bin"
 ${deb?"proot-distro login debian -- bash -s <<'DEBIAN'\n"+setup+"\nDEBIAN":"(\n"+setup+"\n)"}
 cat > "$HOME/.local/bin/layaider-maintain" <<'LAUNCHER'
 #!/data/data/com.termux/files/usr/bin/bash
+# Layaider ${c.platform} ${c.install} ${c.port}
 set -eu
 ${deb?"exec proot-distro login debian -- bash -lc '"+command+"'":command}
 LAUNCHER
@@ -99,7 +100,7 @@ chmod 700 "$HOME/.local/bin/layaider-maintain"
 echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped."
 )`;
     return {
-      maintenance,
+      prepare:init.slice(0,-1).join("\n"),maintenance,
       termux:'pkg update && pkg install python git tmux bash openssh libsodium'+(deb?' proot-distro':''),
       debian:'proot-distro install debian\nproot-distro login debian',
       packages:'apt-get update && apt-get install -y python3 python3-venv git tmux openssh-client libsodium-dev',
@@ -193,7 +194,7 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
     function startup(){
       const s=scripts(cfg);
       return block('Launch order','<p>Start Termux, then '+(cfg.platform==='debian'?'Debian, then ':'')+'Layaider. Managed services start in dependency order. Start a model session in Live when its repository is ready.</p>'+
-        (ctx.native?button('terminal','Open Termux')+button('launch','Start installed service','',true):'')+
+        (ctx.native?(ctx.serverSetup?button('serverSetup','Server setup'):'')+button('terminal','Open Termux')+button('launch','Start installed service','',true):'')+
         button('connect','Retry connection')+button('check','Refresh startup log'))+
         (ctx.native?code('Install both launchers','Run once in regular Termux after setting up the server. Replaces the private start and maintenance scripts for '+cfg.platform+' · ~/'+cfg.install+' · port '+cfg.port+'. Review and run again after a profile change.','(\nset -eu\n'+s.maintenance+'\n'+s.launcher+'\n)'):'')+
         automation()+(data?data.managed.map((r,i)=>block(r.name+' · '+(r.up?'Running':'Stopped'),
@@ -319,6 +320,7 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
     }
     async function run(b){
       const op=b.dataset.job,k=b.dataset.key;
+      if(op==='serverSetup'&&ctx.serverSetup){d.close();return ctx.serverSetup();}
       if(op==='tab'){
         tab=k;draw();
         if(tab==='health'||tab==='startup'){
@@ -346,7 +348,7 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
       }
       if(op==='launch'){
         if(!confirm('Run ~/.local/bin/layaider-start in Termux? Only continue if you installed and trust this script.'))return;
-        await ctx.rpc('startTermuxService');tell('Launch requested. Waiting for the local service…');
+        await ctx.rpc('startTermuxService',{expected:'# Layaider '+cfg.platform+' '+cfg.install+' '+cfg.port});tell('Launch requested. Waiting for the local service…');
         await new Promise(ok=>setTimeout(ok,2800));
       }
       if(op==='connect'||op==='launch'){
@@ -460,5 +462,45 @@ echo "Ready. Run bash ~/.local/bin/layaider-maintain when the service is stopped
       ...(info.workspaceFolder?{workspace:info.workspaceFolder}:{})});
     localStorage.setItem(store,JSON.stringify(p));
   }
-  return {open,profile,match};
+  // Assemble only from the bundled Python module, validated profile fields and fixed commands.
+  function automatic(profile,helper,action='setup'){
+    const c=validate(profile),s=scripts(c),deb=c.platform==='debian';
+    if(!['setup','enable','disable','restore'].includes(action))throw Error('Unknown setup action.');
+    const cut=helper.indexOf('\n_pending = None'),entry=helper.lastIndexOf('\nif __name__');
+    if(cut<100||entry<=cut)throw Error('Reinstall the signed app to repair the setup helper.');
+    const engine=helper.slice(0,cut)+helper.slice(entry);
+    const cmd=["bash <<'LAYAIDER_SETUP'",'set -eu','umask 077',
+      'case "$PREFIX" in */com.termux/files/usr) ;; *) echo "Open the regular Termux shell outside Debian."; exit 1;; esac',
+      'cd "$HOME"'];
+    if(action==='setup'){
+      cmd.push('missing=""','for p in python git tmux bash openssh libsodium'+(deb?' proot-distro':'')+'; do',
+        '  dpkg-query -W -f=\'$'+'{Status}\' "$p" 2>/dev/null | grep -qx "install ok installed" || missing="$missing $p"',
+        'done','if [ -n "$missing" ]; then pkg update -y </dev/tty && pkg install -y $missing </dev/tty || exit 1; fi');
+      if(deb)cmd.push("proot-distro login debian -- bash -se <<'LAYAIDER_DEBIAN'",
+        'umask 077','if ! command -v python3 >/dev/null || ! command -v git >/dev/null || ! command -v tmux >/dev/null || ! dpkg -s libsodium-dev >/dev/null 2>&1; then',
+        s.packages+' </dev/tty || exit 1','fi');
+      else cmd.push('(');
+      cmd.push("python3 -I - <<'CHECK_PATHS'",'from pathlib import Path','home=Path.home().resolve()',
+        'for rel in '+JSON.stringify(['.layaider/device.json',c.install,c.install+'/config.json',c.install+'/src/config.py',c.install+'/main.py',c.workspace,'.local/share/layaider-maintain'])+':',
+        '    path=home','    for part in rel.split("/"):','        path=path/part',
+        '        if path.is_symlink(): raise ValueError("Linked path. Review "+str(path))','import json','device=home/".layaider/device.json"',
+        'if device.is_file() and not (home/"'+c.install+'/config.json").exists():',
+        '    prior=json.loads(device.read_text()).get("paths",{}).get("install_path")',
+        '    if prior and Path(prior).expanduser().resolve()!=home/"'+c.install+'" and Path(prior).expanduser().is_dir():',
+        '        raise ValueError("Existing installation at "+prior+". Match your profile before installing.")','CHECK_PATHS',
+        s.prepare.replaceAll('python3 - ','python3 -I - '));
+      if(deb)cmd.push("python3 -I - <<'CHECK_DEBIAN'",engine.slice(0,engine.indexOf('\nif __name__')),
+        'root=Path.cwd()','check_install(root,'+c.port+')','for name in ("offline.py","update.py"):',
+        '    data=read(root/"src"/name)','    compile(data,name,"exec")',
+        '    write(private_path(Path.home(),".local/share/layaider-maintain/"+name),data)','CHECK_DEBIAN','LAYAIDER_DEBIAN');
+      else cmd.push(')');
+    }else cmd.push('command -v python3 >/dev/null || { echo "Use the Android file picker or install Python first."; exit 1; }');
+    cmd.push("python3 -I - "+action+" "+c.platform+" "+c.install+" "+c.port+" <<'LAYAIDER_HELPER'",engine,'LAYAIDER_HELPER');
+    if(action==='setup')cmd.push('if python3 -I -c \'import socket; s=socket.socket(); s.settimeout(2); raise SystemExit(s.connect_ex(("127.0.0.1",'+c.port+')) != 0)\'; then',
+      '  echo "Port already in use. Return to Layaider to verify the running server."','else',
+      '  echo "Starting server. Return to Layaider for verification. Check ~/.local/state/layaider.log if needed."',
+      '  exec bash "$HOME/.local/bin/layaider-start" </dev/tty','fi');
+    return cmd.concat('LAYAIDER_SETUP','').join('\n');
+  }
+  return {open,profile,match,automatic};
 })();

@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private int port;
     private String namespace;
     private WorkspaceBridge bridge;
+    private final TermuxAccess integration = new TermuxAccess(this,local);
     private ShellHost shell;
     private ShellHost.Palette palette;
     private FrameLayout stage;
@@ -232,31 +233,9 @@ public final class MainActivity extends Activity {
                 if(terminal==null){reply.error("Install Termux first.");return;}
                 startActivity(terminal);reply.ok(true);return;
             }
-            case "maintainTermux":
-            case "startTermuxService": {
-                boolean maintenance="maintainTermux".equals(operation);
-                String permission="com.termux.permission.RUN_COMMAND";
-                if(getPackageManager().getLaunchIntentForPackage("com.termux")==null){
-                    reply.error("Install and open Termux first.");return;
-                }
-                if(checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
-                    requestPermissions(new String[]{permission},596);
-                    reply.error("Allow Termux command access and tap Start again, or run the launch command in Termux.");return;
-                }
-                String prefix="/data/data/com.termux/files/";
-                Intent start=new Intent("com.termux.RUN_COMMAND");
-                start.setClassName("com.termux","com.termux.app.RunCommandService");
-                start.putExtra("com.termux.RUN_COMMAND_PATH",prefix+"usr/bin/bash");
-                start.putExtra("com.termux.RUN_COMMAND_ARGUMENTS",new String[]{prefix+"home/.local/bin/"+(maintenance?"layaider-maintain":"layaider-start")});
-                start.putExtra("com.termux.RUN_COMMAND_WORKDIR",prefix+"home");
-                start.putExtra("com.termux.RUN_COMMAND_BACKGROUND",!maintenance);
-                if(maintenance)start.putExtra("com.termux.RUN_COMMAND_SESSION_ACTION","0");
-                try {
-                    if(startService(start)==null)throw new IllegalStateException();
-                    reply.ok(true);
-                } catch(RuntimeException e){reply.error("Open Termux, check command permission and run the saved launcher manually.");}
-                return;
-            }
+            case "termuxState": case "termuxTest": case "termuxAllow": case "termuxSettings":
+            case "termuxHelper": case "termuxFile": case "maintainTermux": case "startTermuxService":
+                integration.request(operation,args,reply);return;
             case "recovery":
                 reply.ok(true);
                 showRecovery("Recovery tools are available while the workspace is hidden.");
@@ -339,7 +318,12 @@ public final class MainActivity extends Activity {
         if (shell != null) shell.pause();
         super.onPause();
     }
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request,permissions,results);
+        if(request==TermuxAccess.PERMISSION_REQUEST)integration.permissionResult(results);
+    }
     @Override protected void onDestroy() {
+        integration.close();
         if (shell != null) shell.close();
         if (bridge != null) bridge.close();
         local.shutdownNow();
@@ -540,6 +524,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if(request==TermuxAccess.FILE_REQUEST){integration.fileResult(result,data);return;}
         if (request == SERVICE_PANEL) {
             if (result == RESULT_OK && data != null && shell != null)
                 shell.panelResult(data.getStringExtra("route"));

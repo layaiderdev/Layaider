@@ -941,6 +941,27 @@ class StaticServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn(b"ok", body)
 
+    def test_termux_settings_require_local_context_and_current_service(self):
+        import termux_setup
+        host="http://127.0.0.1:%d"%self.port
+        def request(**extra):
+            req=urllib.request.Request(host+"/api/termux-setup",data=b'{"operation":"setup"}',
+                 headers={"Origin":host,"Content-Type":"application/json",**extra})
+            try:
+                with urllib.request.urlopen(req,timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        headers={"X-Layaider-Termux":"1","X-Layaider-Boot":str(core.START_TS)}
+        with mock.patch.object(config,"server_port",return_value=self.port), \
+             mock.patch.object(termux_setup,"local_request",return_value={"ok":True}) as call:
+            self.assertEqual(request(),403)
+            self.assertEqual(request(**{**headers,"Origin":"https://example.invalid"}),403)
+            self.assertEqual(request(**{**headers,"X-Layaider-Boot":"old"}),403)
+            self.assertFalse(call.called)
+            self.assertEqual(request(**headers),200)
+            call.assert_called_once_with({"operation":"setup"})
+
     def test_api_ping(self):
         code, _ = self._get("/api/ping")
         self.assertEqual(code, 200)
@@ -3876,6 +3897,110 @@ class IntegrityReviewTests(unittest.TestCase):
         self.assertFalse(self.scan()["items"][0]["decision"])
         self.assertTrue(self.scan()["critical"])
 
+
+
+class TermuxSetupTests(unittest.TestCase):
+    def setUp(self):
+        import termux_setup as tx
+        self.tx=tx
+        tx._pending=tx._last=None
+        self.addCleanup(setattr,tx,"_pending",None)
+        self.addCleanup(setattr,tx,"_last",None)
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home=Path(folder.name)
+        self.properties=self.home/tx.PROPS
+        self.properties.parent.mkdir()
+        self.old=b"# allow-external-apps=true\r\ncolor=blue\r\n allow-external-apps : false\r\nallow-external-apps=false"
+        self.properties.write_bytes(self.old)
+        self.root=self.home/"service"
+        (self.root/"src").mkdir(parents=True)
+        for f in ["main.py","src/vault.py","src/update.py","src/offline.py"]:
+            (self.root/f).write_text("pass\n")
+        (self.root/"config.json").write_text('{"server":{"host":"127.0.0.1","port":7070}}')
+        self.launch=self.home/".local/bin/layaider-start"
+        reload=mock.patch.object(tx.subprocess,"run")
+        self.reload=reload.start()
+        self.addCleanup(reload.stop)
+
+    def run_action(self,action="setup",port=7070):
+        return self.tx.configure(self.home,action,"termux","service",port)
+
+    def test_repair_is_repeatable_and_restore_preserves_settings(self):
+        self.run_action()
+        new=self.properties.read_bytes()
+        self.assertEqual(new,b"# allow-external-apps=true\r\ncolor=blue\r\nallow-external-apps=true\r\n")
+        self.assertIn("# Layaider termux service 7070",self.launch.read_text())
+        self.assertEqual(self.launch.stat().st_mode & 0o777,0o700)
+        self.assertTrue((self.home/".local/share/layaider-maintain/offline.py").is_file())
+        self.launch.unlink()
+        self.run_action()
+        self.assertTrue(self.launch.is_file())
+        self.run_action("restore")
+        self.assertEqual(self.properties.read_bytes(),self.old)
+        with self.assertRaises(ValueError):
+            self.run_action("restore")
+
+    def test_toggle_and_missing_file_restore(self):
+        self.properties.unlink()
+        self.run_action("enable")
+        self.assertEqual(self.properties.read_bytes(),b"allow-external-apps=true\n")
+        self.run_action("restore")
+        self.assertFalse(self.properties.exists())
+        self.run_action("disable")
+        self.assertEqual(self.properties.read_bytes(),b"allow-external-apps=false\n")
+        self.assertFalse(self.launch.exists())
+
+    def test_dont_overwrite_later_user_edit(self):
+        self.run_action()
+        self.properties.write_bytes(b"other=changed")
+        with self.assertRaises(ValueError):
+            self.run_action("restore")
+        self.assertEqual(self.properties.read_bytes(),b"other=changed")
+
+    def test_reject_link_invalid_port_and_complex_file(self):
+        with self.assertRaises(ValueError): self.run_action(port=7071)
+        with self.assertRaises(ValueError): self.tx.property_bytes(b"other=text\\\ncontinued",True)
+        self.assertFalse(self.launch.exists())
+        self.properties.unlink()
+        self.properties.symlink_to(self.root/"main.py")
+        with self.assertRaises(ValueError): self.run_action()
+        self.assertEqual((self.root/"main.py").read_text(),"pass\n")
+
+    def test_rollback_mid_write_failure(self):
+        write=self.tx.write
+        def fail(p,*args):
+            if p==self.properties: raise OSError("disk full")
+            return write(p,*args)
+        with mock.patch.object(self.tx,"write",side_effect=fail), self.assertRaises(OSError):
+            self.run_action()
+        self.assertFalse(self.launch.exists())
+        self.assertFalse((self.home/self.tx.STATE/"properties.json").exists())
+        self.assertEqual(self.properties.read_bytes(),self.old)
+
+    def test_code_is_short_lived_single_use_rate_limited_and_action_bound(self):
+        import re
+        messages=[]
+        def post(t,action="setup",**body):
+            return self.tx.approve(dict(operation=action,**body),self.home,"service",7070,messages.append,t)
+        def request(t):
+            self.assertEqual(post(t),{"ok":True,"waiting":True})
+            return re.search(r"\b[0-9]{8}\b",messages[-1]).group()
+        code=request(1)
+        with self.assertRaises(ValueError): post(2)
+        with self.assertRaises(ValueError): post(3,"disable",code=code)
+        with self.assertRaises(ValueError): post(4,code=code)
+        code=request(21)
+        with self.assertRaises(ValueError): post(22,code="00000000" if code!="00000000" else "11111111")
+        with self.assertRaises(ValueError): post(23,code=code)
+        code=request(41)
+        with self.assertRaises(ValueError): post(161,code=code)
+        with self.assertRaises(ValueError): post(162,shell="invalid")
+        self.assertEqual(self.properties.read_bytes(),self.old)
+        code=request(181)
+        self.assertTrue(post(182,code=code)["ok"])
+        with self.assertRaises(ValueError): post(183,code=code)
+        self.assertTrue(self.launch.exists())
 
 
 if __name__ == "__main__":

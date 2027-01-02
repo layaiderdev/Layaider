@@ -56,6 +56,7 @@ final class ShellHost {
             if (web != null) {
                 web.setVisibility(View.VISIBLE);
                 web.onResume();
+                if (ready && trusted(web.getUrl())) web.evaluateJavascript("window.dispatchEvent(new Event('desk-resume'))",null);
                 return;
             }
             web = new WebView(activity);

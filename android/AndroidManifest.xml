@@ -25,6 +25,7 @@
         <activity android:name=".DashboardActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"/>
+        <receiver android:name=".TermuxResult" android:exported="false"/>
         <receiver android:name=".InstallResult" android:exported="false"/>
     </application>
 </manifest>

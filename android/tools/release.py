@@ -21,7 +21,7 @@ APP_ID = "dev.layaider.app"
 APP_SOURCES = {
     "android/src/dev/layaider/app/" + name + ".java"
     for name in ("ConnectionVault", "DashboardActivity", "Hub", "InstallResult", "MainActivity", "PhoneGit", "GitWire", "ReleaseClient",
-                 "RepoFolder", "ServiceLink", "ShellHost", "UpdatePolicy", "WorkspaceActivity",
+                 "RepoFolder", "TermuxAccess", "TermuxResult", "TermuxProperties", "ServiceLink", "ShellHost", "UpdatePolicy", "WorkspaceActivity",
                  "WorkspaceBridge", "WorkspaceFiles")
 }
 # Only these files may be served on the WebView origin with the native message port.
@@ -31,9 +31,9 @@ HARBOUR_ASSETS = {
     "palette.js", "colours.css", "colours.js", "harbour.js",
 }
 REQUIRED_FILES = update.REQUIRED | APP_SOURCES | {"public/" + name for name in HARBOUR_ASSETS} | {
-    "src/lifecycle.py", "src/workbench.py", "src/offline.py", "public/attention.js", ".gitignore", ".github/workflows/mobile.yml", ".github/workflows/pages.yml", ".github/workflows/windows.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "src/vault.py", "src/maintenance.py", "src/github_ops.py", "src/localtools.py", "src/attention.py", "docs/SETUP.md", "docs/WORKSPACE_CONTROLS.md", "docs/ANDROID_WORKSPACE.md",
+    "src/termux_setup.py", "src/lifecycle.py", "src/workbench.py", "src/offline.py", "public/attention.js", ".gitignore", ".github/workflows/mobile.yml", ".github/workflows/pages.yml", ".github/workflows/windows.yml", "src/update.py", "src/workcopy.py", "src/integrity.py", "src/vault.py", "src/maintenance.py", "src/github_ops.py", "src/localtools.py", "src/attention.py", "docs/SETUP.md", "docs/WORKSPACE_CONTROLS.md", "docs/ANDROID_WORKSPACE.md",
     "android/AndroidManifest.xml", "android/README.md", "android/tests/UpdatePolicyTest.java", "android/tests/WorkspaceFilesTest.java",
-    "android/tests/PhoneGitTest.java",
+    "android/tests/PhoneGitTest.java", "android/tests/TermuxPropertiesTest.java",
     "android/tests/GitWireTest.java",
     "android/res/drawable/ic_layaider.xml", "android/res/values/styles.xml",
     "android/res/xml/network_security_config.xml", "android/tools/assemble.sh", "android/tools/sign.sh",

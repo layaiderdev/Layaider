@@ -14,10 +14,12 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work"/{classes,dex,policy} "$RUNNER_TEMP/layaider-output"
 out="$RUNNER_TEMP/layaider-output"
 javac --release 8 -encoding UTF-8 -d "$work/policy" \
+    android/src/dev/layaider/app/TermuxProperties.java android/tests/TermuxPropertiesTest.java \
     android/src/dev/layaider/app/UpdatePolicy.java android/tests/UpdatePolicyTest.java \
     android/src/dev/layaider/app/WorkspaceFiles.java android/tests/WorkspaceFilesTest.java \
     android/src/dev/layaider/app/PhoneGit.java android/tests/PhoneGitTest.java \
     android/src/dev/layaider/app/GitWire.java android/tests/GitWireTest.java
+java -cp "$work/policy" dev.layaider.app.TermuxPropertiesTest
 java -cp "$work/policy" dev.layaider.app.WorkspaceFilesTest
 java -cp "$work/policy" dev.layaider.app.PhoneGitTest
 java -cp "$work/policy" dev.layaider.app.GitWireTest

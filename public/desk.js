@@ -195,7 +195,7 @@ let foreground=null,updateJob=null,updateStart=0,rendered='',lastDelay=0;
 const locationName=()=>selected?keys[selected.kind]+' · '+title():'Layaider';
 const draftKey=()=>activeDraft||JSON.stringify([ident(),isPhone()?summary?.branch:context?.branch||server.active]);
 const saveDraft=()=>{const el=$('message')||$('svc-message');if(el)drafts.set(draftKey(),el.value)};
-const labels={refresh:'Refreshing workspace',profiles:'Loading accounts',wireReview:'Reviewing GitHub',wireApply:'Updating Git',
+const labels={'tx-panel':'Reading Termux setup','tx-auto':'Preparing server setup','tx-test':'Testing command access','tx-confirm':'Applying approved Termux settings','tx-file':'Checking Termux properties',refresh:'Refreshing workspace',profiles:'Loading accounts',wireReview:'Reviewing GitHub',wireApply:'Updating Git',
  commitPush:'Committing files',commitPull:'Committing files',makeCommit:'Committing files',saveAssignments:'Assigning repositories',
  finishMerge:'Saving connection',verifyLogin:'Verifying GitHub account',decision:'Updating working files',save:'Saving file',saveAccount:'Saving account',apply:'Applying reviewed changes',makeDuplicate:'Copying repository',
  ref:'Updating Git reference',ackRecovery:'Confirming recovery',
@@ -636,7 +636,7 @@ async function probe(heartbeat=false){
   waiting=true;if(!online)chrome();
   try{
     const p=await apiAt({port},'ping');
-    const ctx={port,active:p.activeRepo||'',boot:String(p.boot||''),version:p.version};
+    const ctx={port,termuxSetup:p.termuxSetup===true,active:p.activeRepo||'',boot:String(p.boot||''),version:p.version};
     ctx.lifecycle=p.lifecycle===1;ctx.reviewPaths=p.reviewPaths===true;ctx.scopedCheck=p.scopedCheck===true;ctx.global=ctx.active;ctx.copyVersion=p.copyVersion||0;
     if(ctx.copyVersion)ctx.active=scopedPath??(selected?.kind==='server'&&selected.site===String(port)?selected.path:ctx.global);
     required(p.ok===true&&p.version&&p.boot,'Unrecognised server.');
@@ -766,7 +766,7 @@ if(native)window.phoneVault={
  }
 };
 function services(){
-  return (desktop?'<div id="windowsHost"></div>':'')+head('Layaider servers','Host access and optional services.',btn('refresh','Recheck','','','reset'))+
+  return (desktop?'<div id="windowsHost"></div>':'')+head('Layaider servers','Host access and optional services.',txButton()+btn('refresh','Recheck','','','reset'))+
     grid(serverInfo()+card('GitHub',row(githubCheck?'Last checked '+new Date(githubCheck).toLocaleTimeString():'Check a repository in Sync',github||'No account checked this session.','','link')+
       actions(btn('profiles','Accounts & working copies','primary'),go('sync','Open Sync'),active()?btn('advancedAccounts','Server profiles','link'):''))+
       (native?card('Service software','<p>Save the bundled service or check for a new signed release.</p>'+actions(go('updates','Updates'),toolLink('serviceSettings','Server settings'))):''),
@@ -791,7 +791,7 @@ function home(){
     E(!selected?(native?'Start on your phone or connect a server.':'Select a repository to get started.'):
     !working?'Select this working copy to resume.':phone?summary.branch+' · '+(summary.head?short(summary.head):'No commits yet'):server.active)+
     '</p>'+actions(go(selected&&working?'files':'repos',working?'Open files':'Repositories','primary',working?'folder':'repo'),
-      working?go('git','Git','','git'):go('services','Connections'),working?btn('lifeManage','Manage copy'):'',go('devices'),go('updates','Updates'))+'</div></div>';
+      working?go('git','Git','','git'):go('services','Connections'),working?btn('lifeManage','Manage copy'):'',go('devices'),txButton(),go('updates','Updates'))+'</div></div>';
   if(!working)return hero+card('Repositories',actions(btn('projectActions','Add repository','primary'),go('repos','View all'),btn('profiles','GitHub accounts')))+
     (desktop?'<div id="windowsHost"></div>':'')+(!load('setupSeen',false)?card('Get started',small('Use a local project or set up optional services.')+actions(btn('guide','Open setup','primary'),btn('hideGuide','Dismiss','link'))):'')+commonTools()+grid(native&&!dir.label?setupPhone():card('Working copies',repoRows(true)||small('No repositories yet.'),go('repos','View all','link')),serverInfo())+browserOption();
   const s=phone?phoneModel():context?.key===ident()?context:null;
@@ -1939,6 +1939,172 @@ function startupChoice(p){
   const saved=load('startup',{});
   return saved.id===startupId(p)?saved.mode:'never';
 }
+const txMark=p=>'# Layaider '+p.platform+' '+p.install+' '+p.port;
+const txMatches=(p,d)=>!!d&&d.platform===p.platform&&d.installFolder===p.install&&d.port===p.port;
+const txAutomatic=m=>['auto','check','maintain'].includes(m);
+const txWarning='External access applies to all apps with Android’s Termux command permission. Those apps can run commands and read private Termux files. Only grant it to apps you trust.';
+const txButton=()=>native?btn('tx-panel','Server setup'):'';
+let txCodeSession=null,txTimer;
+function txOff(){
+  save('verifiedLauncher','');save('startup',{mode:'never'});save('txPending',null);
+}
+function txChoice(p,id){
+  const mode=startupChoice(p);
+  const choices=[['never','Leave server alone'],['ask','Offer to start'],['auto','Start if stopped'],
+    ['check','Start and check stable releases'],['maintain','Start and prepare an update for review']];
+  return '<label class="field">When opening Layaider<select id="'+id+'">'+choices.map(([k,text])=>
+    '<option value="'+k+'"'+(k===mode?' selected':'')+'>'+E(text)+'</option>').join('')+'</select></label>'+
+    small('Automatic start needs a verified launcher. Release checks use the cache. Preparing a new stable release downloads files. You approve installation separately.');
+}
+async function txPanel(test=false,message=''){
+  const p=SetupGuide.profile(number),state=await rpc('termuxState');
+  let result=null,issue='',info=null;
+  if(test&&state.installed&&state.granted){
+    try{stage('Testing Termux access');result=await rpc('termuxTest')}
+    catch(e){issue=e.message;}
+  }
+  if(test&&number===p.port&&enabled)await probe();
+  if(active())info=await apiAt(server,'update/status').catch(()=>null);
+  const matches=active()&&txMatches(p,info),canApprove=matches&&server.termuxSetup&&p.platform==='termux';
+  const good=result&&result.start===txMark(p)&&result.maintain===txMark(p);
+  const verified=good&&matches;
+  if(verified){save('verifiedLauncher',startupId(p));save('txPending',null);}
+  else if(!state.granted||!state.installed||result&&result.start!==txMark(p))txOff();
+  const previous=!test&&state.granted&&load('verifiedLauncher','')===startupId(p);
+  const status=verified?'Verified · server and launchers match':!state.installed?'Install Termux first':
+    !state.granted?'Android permission required':issue?'Command access unavailable':previous?'Previously verified · test again to refresh':!result?'Ready to test':
+    !good?'Command access works · check launchers':!matches?'Launchers match · verify the server':'Ready';
+  const desc=p.platform+' · ~/'+p.install+' · 127.0.0.1:'+p.port;
+  const detail=v=>v===txMark(p)?'Matches profile':v==='legacy'?'Older launcher · repair to verify':v==='missing'?'Missing':'Different profile';
+  const permission=state.installed&&!state.granted?btn('tx-allow','Allow and test')+btn('tx-settings','Android permissions'):'';
+  const repair=btn('tx-command','Copy setup or repair command','','setup');
+  const files=actions(btn('tx-file','Enable via file','','enable'),btn('tx-file','Disable via file','','disable'),state.backup?btn('tx-file','Restore picker backup','','restore'):'');
+  const direct=canApprove?actions(btn('tx-server','Repair via server','','setup'),btn('tx-server','Disable via server','','disable'),btn('tx-server','Restore via server','','restore')):'';
+  dialog('Server setup','<div id="txPanel">'+row(status,desc)+
+    (message?hint(message):'')+(issue?hint(issue,true):'')+
+    (!state.installed?actions(btn('tx-install','Get Termux','primary'),btn('tx-panel','Check again')):
+    actions(!verified&&!previous?btn('tx-auto','Set up automatically','primary'):'',permission,state.granted?btn('tx-test','Test access',!verified&&!previous?'':'primary'):'',
+      btn('tx-terminal','Open Termux'),!matches?btn('tx-start',online?'Connect saved profile':'Start server',good?'primary':''):'')+
+    (!verified&&!previous?small('Automatic setup asks for Android permission, then uses a compatible running server or prepares one command to paste in regular Termux. Return here for a check.'):'')+
+    row('Termux installed',state.granted?'Android command permission granted':'Android command permission off')+
+    (result?row('Start launcher',detail(result.start))+row('Maintenance launcher',detail(result.maintain))+
+      row('Termux packages',['python','git','tmux'].map(k=>k+(result[k]?' ✓':' missing')).join(' · ')):'')+
+    row(matches?'Server connected · '+server.version:online?'Different or unverified server':'Server disconnected',
+      matches?'Installation folder and port match.':online?'Check the installation details before changing launchers.':'Phone repositories remain available offline.')+
+    actions(btn('guide','Configure profile','','config'),active()?btn('serviceDetails','Installation details'):'',active()&&!matches&&info?.installFolder?btn('matchService','Use running installation'):'')+
+    txChoice(p,'txMode')+
+    (active()?actions(btn('tx-check','Check stable releases'),serverRelease?.newer?btn('previewService','Review stable update','primary','stable'):'')+
+      (serverRelease?small(serverRelease.ok?'Installed '+serverRelease.current+' · Stable '+serverRelease.tag+(serverRelease.newer?' · Update available':' · Up to date'):serverRelease.error):''):'')+
+    fold('Repair and alternative setup',small('The setup command installs or repairs both private launchers. A running native Termux server can repair these with a code from its foreground terminal.')+
+      actions(previous||verified?btn('tx-auto','Repair automatically'):'',repair,btn('guide','Step-by-step guide','','startup'))+direct+
+      small('To change only external access, select the existing .termux/termux.properties in the Termux document provider. If hidden or unavailable, use a command instead.')+files+
+      actions(btn('tx-command','Enable only','','enable'),btn('tx-command','Disable for all apps','','disable'),btn('tx-command','Restore previous settings','','restore'))+
+      small('Restore uses the last backup made by that method. Later settings edits block restore. Server files and launchers stay installed.'),!!issue)+
+    fold('Stop automatic access',actions(btn('tx-off','Stop automatic startup'),btn('tx-settings','Android permissions'))+
+      small('Revoke Run commands in Termux for Layaider in Android permissions. To disable all clients, use Disable for all apps under Repair. Neither option stops an already running server.'))+
+    hint(txWarning,true))+'</div>',btn('close','Done'));
+}
+async function txCommand(p,action){
+  const script=SetupGuide.automatic(p,await rpc('termuxHelper'),action);
+  const label={setup:'Set up or repair',restore:'Restore last settings',enable:'Enable external apps',disable:'Disable external apps'}[action];
+  dialog(label,row(p.platform+' · ~/'+p.install,'127.0.0.1:'+p.port)+
+    hint(action==='disable'?'This turns off external commands for every Termux client.':txWarning,true)+
+    (action==='setup'?small('Installs missing packages and a verified stable service if absent. Keeps existing code and config. Replaces both launchers and maintenance tools, enables external commands and starts the server if the port is free. Continue only with a trusted installation.'+
+      (p.platform==='debian'?' An existing Debian installation in proot-distro is required.':'')+
+      ' Backups are under ~/.local/state/layaider-integration.'):'')+
+    '<p>Paste once into a regular Termux shell outside Debian. Use a new shell tab if another process is running. Press Enter and wait for the result. Switch back here to verify.</p>'+
+    '<textarea id="txText" readonly rows="5" aria-label="Setup command">'+E(script)+'</textarea>',
+    btn('tx-panel','Back')+btn('tx-copy','Copy and open Termux','primary',action));
+}
+async function txApproval(p,operation){
+  const ctx={...server};
+  required(active()&&ctx.termuxSetup&&p.platform==='termux'&&txMatches(p,await apiAt(ctx,'update/status')),'Match the running installation or use the setup command.');
+  const answer=await apiAt(ctx,'termux-setup',{operation});
+  required(answer.waiting,'Use the setup command in regular Termux.');
+  txCodeSession={ctx,operation};
+  dialog('Approve in Termux',hint(operation==='disable'?'Disable external commands for every Termux client.':txWarning,true)+
+    row(operation==='setup'?'Enable external apps and repair both launchers':operation==='restore'?'Restore the previous Termux settings':'Disable external apps','~/'+p.install+' · '+p.port)+
+    small('Read the eight digits in the terminal running Layaider. The code expires after two minutes and works once. If the terminal is unavailable, use the setup command.')+
+    '<label class="field">Approval code<input id="txCode" inputmode="numeric" autocomplete="off" maxlength="8"></label>'+
+    actions(btn('tx-terminal','Open Termux'),btn('tx-command','Use command instead','',operation)),
+    btn('tx-panel','Cancel')+btn('tx-confirm','Apply change','primary'));
+}
+async function txAction(name,arg){
+  const p=SetupGuide.profile(number);
+  switch(name){
+    case 'tx-panel':return txPanel();
+    case 'tx-test':return txPanel(true);
+    case 'tx-install':return rpc('guideLink',{link:'termux'});
+    case 'tx-terminal':return rpc('openTermux');
+    case 'tx-settings':save('txPending',{id:startupId(p),at:Date.now(),action:'permission'});return rpc('termuxSettings');
+    case 'tx-off':txOff();return txPanel(false,'Automatic startup is off. Use Android permissions to revoke access.');
+    case 'tx-check':await serverVersion(true);return txPanel();
+    case 'tx-start':close();await connectStartup(p);return txPanel(true);
+    case 'tx-file':{
+      if(!confirm('Select only .termux/termux.properties to '+arg+' Termux settings. '+txWarning))return;
+      const message=await rpc('termuxFile',{action:arg});
+      if(arg!=='enable')txOff();
+      return txPanel(arg==='enable',message);
+    }
+    case 'tx-allow':await rpc('termuxAllow');return txPanel(true);
+    case 'tx-auto':{
+      const state=await rpc('termuxState');
+      if(!state.granted){
+        if(!confirm('Allow Layaider to run commands in Termux? '+txWarning))return;
+        await rpc('termuxAllow');
+      }
+      if(!active()&&number===p.port&&enabled)await probe();
+      if(active()&&server.termuxSetup&&txMatches(p,await apiAt(server,'update/status').catch(()=>null))){
+        try{return await txApproval(p,'setup')}catch(e){toast(e.message)}
+      }
+      return txCommand(p,'setup');
+    }
+    case 'tx-command':return txCommand(p,arg);
+    case 'tx-copy':{
+      const area=$('txText');
+      required(area,'Review the setup command first.');
+      area.focus();area.select();area.setSelectionRange(0,area.value.length);
+      if(!document.execCommand('copy'))await navigator.clipboard.writeText(area.value);
+      if(['restore','disable'].includes(arg))txOff();
+      save('txPending',{id:startupId(p),at:Date.now(),action:arg});
+      dialog('Return after running the command',small('Paste in regular Termux and press Enter. Return here to check the result.'),btn('tx-panel','Back')+btn('tx-test','Test access','primary'));
+      return rpc('openTermux');
+    }
+    case 'tx-server':return txApproval(p,arg);
+    case 'tx-confirm':{
+      const s=txCodeSession;
+      required(s&&same(s.ctx,server)&&active(),'Server changed. Request a new approval.');
+      const code=value('txCode').trim();required(/^\d{8}$/.test(code),'Enter all eight digits.');
+      $('txCode').value='';txCodeSession=null;
+      const answer=await apiAt(s.ctx,'termux-setup',{operation:s.operation,code});
+      if(s.operation!=='setup')txOff();
+      return txPanel(s.operation==='setup',answer.message);
+    }
+  }
+}
+function txResume(){
+  if(!native||!booted||document.hidden)return;
+  clearTimeout(txTimer);
+  txTimer=setTimeout(()=>{
+    const due=load('txPending',null),p=SetupGuide.profile(number);
+    if(!due||document.hidden)return;
+    if(busy)return txResume();
+    save('txPending',null);
+    if(Date.now()-due.at>30*60000||due.id!==startupId(p))return;
+    if(modal.open&&!$('txPanel')&&!modal.querySelector('[data-act="tx-test"]'))return;
+    run(async()=>{
+      if(due.action==='setup'){
+        if(!enabled&&!online&&selected?.kind!=='server'&&p.port!==number){
+          number=save('port',p.port);cached=load('servers.'+number,[]);bound=null;scopedPath=undefined;serverRelease=null;
+        }
+        if(p.port===number)enabled=save('enabled',true);
+      }
+      const verify=['setup','enable','permission'].includes(due.action);
+      await txPanel(verify,verify?'Review the access and server checks below.':'Confirm the result in Termux. Automatic startup is off.');
+    },'tx-test');
+  },650);
+}
+
 function phoneService(){
   const p=SetupGuide.profile(number),mode=startupChoice(p);
   const profile=(p.platform==='debian'?'Debian in Termux':'Termux')+' · ~/'+p.install+' · 127.0.0.1:'+p.port;
@@ -1946,7 +2112,7 @@ function phoneService(){
     (number!==p.port?hint('The dashboard is using port '+number+'. Check the profile before starting.',true):'')+
     actions(!online?btn('launchService','Start server','primary')+btn('connect','Reconnect'):'',
       btn('guide','Configure','','config'),btn('guide','Install launchers','','startup'))+
-    '<label class="field">When opening Layaider<select id="openService">'+opts([['never','Leave server alone'],['ask','Offer to start'],['auto','Start if stopped']].map(([k,v])=>[k,v])).replace('value="'+mode+'"','value="'+mode+'" selected')+'</select></label>'+
+    txChoice(p,'openService')+
     actions(btn('maintainService','Open updater in Termux'),btn('serviceZip','Save matching ZIP'),btn('guide','Setup guide'))+
     small('Install the launchers once in Termux. The updater offers stable releases, local ZIP or folder, and rollback. Saving the APK’s ZIP alone leaves the service unchanged.');
 }
@@ -1969,10 +2135,11 @@ async function connectStartup(p,automatic=false){
   number=save('port',p.port);enabled=save('enabled',true);
   await probe();
   const launched=!online;
+  let launch;
   if(!online){
     if(automatic==='auto')required(load('verifiedLauncher','')===startupId(p),'Start this profile manually once before enabling automatic launch.');
     stage('Starting Layaider in Termux');
-    await rpc('startTermuxService');
+    launch=await rpc('startTermuxService',{automatic:automatic==='auto',expected:txMark(p)});
     for(let n=0;n<10&&!online;n++){
       await sleepService(500+Math.min(1800,n*300));await probe();
     }
@@ -1981,7 +2148,10 @@ async function connectStartup(p,automatic=false){
   if(active()){
     const details=await apiAt(server,'update/status').catch(()=>null);
     if(details?.installFolder===p.install&&details.platform===p.platform&&details.port===p.port){
-      if(launched)save('verifiedLauncher',startupId(p));
+      if(launched&&automatic!=='auto'){
+        if(launch?.marker===txMark(p))save('verifiedLauncher',startupId(p));
+        else save('verifiedLauncher','');
+      }
     }
     else{
       save('verifiedLauncher','');
@@ -1994,12 +2164,22 @@ async function connectStartup(p,automatic=false){
 }
 async function startupCheck(){
   const p=SetupGuide.profile(number),mode=startupChoice(p);
-  if(!['ask','auto'].includes(mode)||busy||document.hidden||modal.open||online||document.querySelector('dialog[open]'))return;
-  if(mode==='auto'&&load('verifiedLauncher','')===startupId(p)&&p.port===number)return run(()=>connectStartup(p,'auto'),'launchService');
+  if(busy||document.hidden||modal.open||document.querySelector('dialog[open]'))return;
+  if(txAutomatic(mode)&&load('verifiedLauncher','')===startupId(p)&&p.port===number){
+    return run(async()=>{
+      if(!online)await connectStartup(p,'auto');
+      else if(active()&&mode!=='auto')await serverVersion();
+      if(mode==='maintain'&&active()&&serverRelease?.ok&&serverRelease.newer&&!editorDirty()&&!modal.open&&
+         !inFlight.size&&!document.hidden&&txMatches(p,await apiAt(server,'update/status'))){
+        await previewService('stable');
+      }
+    },'launchService');
+  }
+  if(mode!=='ask'||online)return;
   if(p.port===number&&enabled){await probe();if(online||busy||modal.open)return;}
   dialog('Start Layaider server?',row(p.platform+' · ~/'+p.install,'127.0.0.1:'+p.port)+
       small('Start only your installed private Termux launcher. Phone repositories also work offline.'),
-      btn('close','Stay offline')+btn('startupApproved','Start server','primary'));
+      btn('close','Stay offline')+txButton()+btn('startupApproved','Start server','primary'));
 }
 async function inspectService(){
   const info=await apiAt(server,'update/status'),p=native?SetupGuide.profile(number):null;
@@ -2063,7 +2243,7 @@ function updates(){
   if(desktop)return head('Updates','Published releases only.')+'<div id="windowsUpdate"></div>'+
     (parent!==window?card('Chrome app',actions(btn('chromeUpdate','Check Chrome updates'))):'');
   if(!native)return head('Installation & updates')+serviceUpdateCard();
-  return head('Updates','Published releases only. Android asks before installing.')+grid(
+  return head('Updates','Published releases only. Android asks before installing.',txButton())+grid(
     card('Layaider for Android',row('Installed · '+app.version,app.repo,app.available?badge(app.available):'','phone')+
       hint(app.status||'Check GitHub for a newer release.')+
       check('automatic','Check automatically',app.automatic)+
@@ -2329,6 +2509,7 @@ async function navigate(key){
 }
 let themeContext;
 async function act(name,arg){
+  if(native&&name.startsWith('tx-'))return txAction(name,arg);
   if(name==='openBundle')return openBundle();
   if(name==='bundleRestore')return bundleRestore();
   if(name.startsWith('life')){menu(false);return lifeAction(name,arg);}
@@ -2368,7 +2549,7 @@ async function act(name,arg){
     }
     case 'maintainService':
       if(!confirm('Open the installed ~/.local/bin/layaider-maintain launcher? Finish Aider and stop the server before approving maintenance in Termux.'))return;
-      await rpc('maintainTermux');return toast('Check Termux for the maintenance menu.');
+      await rpc('maintainTermux',{expected:txMark(SetupGuide.profile(number))});return toast('Check Termux for the maintenance menu.');
     case 'localService':return dialog('Update from ZIP or folder',field('servicePath','Path on the service host')+small('Use only trusted Layaider sources. Local code runs with the privileges of this service.'),btn('close','Cancel')+btn('previewService','Review files','primary','local'));
     case 'previewService':return previewService(arg);
     case 'applyService':return applyService();
@@ -2627,7 +2808,7 @@ async function act(name,arg){
     case 'hideGuide':save('setupSeen',true);return reload();
     case 'guide':save('setupSeen',true);
       close();
-      return SetupGuide.open({native,app,number,tab:arg,rpc,
+      return SetupGuide.open({native,app,number,tab:arg,rpc,serverSetup:native?()=>run(()=>txPanel(),'tx-panel'):null,
         check:async()=>{if(enabled)await probe(true);required(active(),'Connect the Layaider service first, then check again.');return apiAt({...server},'maintenance');},
         connect:async port=>{if(native){number=save('port',port);enabled=save('enabled',true);}await probe();await reload();return active();},
         post:body=>apiAt({...server},'maintenance',body)});
@@ -2705,15 +2886,15 @@ document.addEventListener('click',e=>{
   run(()=>el.dataset.go?navigate(el.dataset.go):act(el.dataset.act,el.dataset.arg||''),action,el.dataset.go||'');
 });
 document.addEventListener('change',e=>{
- if(!native||e.target.id!=='openService')return;
+ if(!native||!['openService','txMode'].includes(e.target.id))return;
  const p=SetupGuide.profile(number),mode=e.target.value,prior=startupChoice(p);
- if(mode==='auto'&&(load('verifiedLauncher','')!==startupId(p)||p.port!==number)){
+ if(txAutomatic(mode)&&(load('verifiedLauncher','')!==startupId(p)||p.port!==number)){
    e.target.value=prior;return toast('Start and verify this profile manually first.');
  }
- if(mode==='auto'&&!confirm('Allow Layaider to run your installed Termux launcher on app open when this service is stopped?')){
+ if(txAutomatic(mode)&&!confirm('Allow Layaider to run your installed Termux launcher on app open when this service is stopped? Automatic update preparation may download files. Installation still requires approval.')){
    e.target.value=prior;return;
  }
- save('startup',{mode,id:startupId(p)});toast('Startup preference saved.');
+ save('startup',{mode,id:startupId(p)});if($('openService'))$('openService').value=mode;toast('Startup preference saved.');
 });
 function updatePicks(){
   const commit=page.querySelector('[data-act=commit]');if(!commit||!isPhone())return;
@@ -2800,9 +2981,9 @@ async function start(){
   await reload();booted=true;
   if(initial==='devices')await navigate('devices');
   if(guidance.parse(initial))await returnGuide(guidance.parse(initial));
-  if(native)setTimeout(()=>startupCheck().catch(showError),450);
+  if(native){if(load('txPending',null))txResume();else setTimeout(()=>startupCheck().catch(showError),450);}
   if(activity.interrupted)enqueueScan(false);
-  if(active())serverVersion();
+  if(active()&&!(native&&['check','maintain'].includes(startupChoice(SetupGuide.profile(number)))))serverVersion();
   setInterval(()=>{if(active()&&!document.hidden)serverVersion()},86400000);
   setInterval(()=>{if(!document.hidden&&!busy){
     if(native)refreshUpdates().catch(()=>{});
@@ -2830,7 +3011,9 @@ window.deskReturn=key=>{
   if(busy){pendingNavigation=key;return;}
   run(async()=>{if(enabled)await probe();if(guide)return returnGuide(guide);await navigate(key);});
 };
+window.addEventListener('desk-resume',txResume);
 document.addEventListener('visibilitychange',()=>{
+  txResume();
   if(document.hidden||!booted)return;
   if(enabled)setTimeout(background,200);
   if(native&&!busy)refreshUpdates().catch(showError);

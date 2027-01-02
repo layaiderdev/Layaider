@@ -1,6 +1,12 @@
 # Layaider
 
-## Layaider 2027.01.02.2
+## Layaider 2027.01.02.3
+
+### Android server setup
+
+Go to **Home → Server setup → Set up automatically**. You can also open Server setup from Servers or Updates. Review the profile, approve Android command access, then paste the prepared command once in a regular Termux shell. A compatible foreground server can offer a single-use code instead. Come back to check both launchers and the server. Existing service installations keep their version until you review and apply a server update.
+
+External command access in Termux affects all apps granted the command permission. Enable it only if you trust those apps. Phone Git works offline with it disabled. See [setup, repair and how to revoke access](docs/SETUP.md#android-guided-server-setup).
 
 ### Follow a notification
 
@@ -142,7 +148,7 @@ The Windows server runs in the **system tray** beside the clock. Click the Layai
 [Open Layaider for desktop](https://layaiderdev.github.io/Layaider/) to install in Chrome, download the Windows server or connect to an existing dashboard. Windows setup offers a recommended **127.0.0.1:7070** and your choice of IP, port and repository folder. See [Desktop setup and publishing](docs/DESKTOP.md).
 
 
-## Harbour · 2027.01.02.2
+## Harbour · 2027.01.02.3
 
 The [signed Android app](android/README.md) opens straight into Harbour.
 Use **Repositories**, **Files**, **Git** and **Sync** in one place. Check the
@@ -170,7 +176,7 @@ phone and server.
 ## Dashboard and optional service
 
 The Android app connects to a compatible service on the same device at
-`127.0.0.1` (default port `7070`). Use the matching `2027.01.02.2` service
+`127.0.0.1` (default port `7070`). Use the matching `2027.01.02.3` service
 ZIP for this release. You can run it directly in Termux or keep an existing
 Debian setup. Installing the APK leaves the service and its projects in place.
 

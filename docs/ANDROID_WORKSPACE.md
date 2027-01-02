@@ -1,4 +1,4 @@
-# Layaider on Android · 2027.01.02.2
+# Layaider on Android · 2027.01.02.3
 
 ### GitHub checks and Activity
 
@@ -96,7 +96,7 @@ Git objects live in app storage. The GitHub transport fetches one branch with it
 
 ## Connect the optional server
 
-Use the matching **2027.01.02.2** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
+Use the matching **2027.01.02.3** service for this APK. Follow [setup](SETUP.md) to start it directly in Termux or continue with Debian. Open **Connections** and enable the server connection on the same device at `127.0.0.1` using its configured port, normally `7070`. Start Python manually or use the optional Termux launcher under Tools → Open setup → Startup. Aider can remain off while the server runs.
 
 **Server off** means the APK connection is disabled. **Server offline** means the app could not reach the configured service. **Server older** indicates a server that predates shared workspaces. **Server partial** means the server replied but the app could not confirm its checks. Start or update the service and check the port if necessary. Selecting a phone project lets you continue locally.
 

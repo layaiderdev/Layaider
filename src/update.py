@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 import zipfile
 
-VERSION = "2027.01.02.2"
+VERSION = "2027.01.02.3"
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {"main.py", "README.md", "config.example.json", "src/config.py", "src/core.py",
             "src/git.py", "public/index.html", "public/app.js", "public/ui-kit.js"}
@@ -182,6 +182,8 @@ def validate(dest, files):
             raise ValueError("Missing the service updater.")
     if "import workbench" in (dest / "src/git.py").read_text() and not {"src/workbench.py", "src/workcopy.py"} <= files.keys():
         raise ValueError("Missing workspace tools. Use the complete update.")
+    if "import termux_setup" in (dest / "src/core.py").read_text() and "src/termux_setup.py" not in files:
+        raise ValueError("Missing Termux setup component.")
     if "import attention" in (dest / "src/core.py").read_text() and "src/attention.py" not in files:
         raise ValueError("Missing repository overview. Use the complete update.")
     # A partial folder transfer can leave the service healthy but the UI unusable.
